@@ -1,0 +1,396 @@
+import Foundation
+
+// Pure parts of the deep tools (see docs/deep-tools.md): no accessibility or
+// window server calls, so the unit tests in Tests/ can exercise every edge.
+// The Rust server implements the same rules in windows-linux/src/deep.rs.
+
+// MARK: - Structured results
+
+enum DeskhandErrorCode: String, CaseIterable, Sendable {
+    case foregroundRequired = "foreground_required"
+    case verificationFailed = "verification_failed"
+    case timeout
+    case permissionDenied = "permission_denied"
+    case policyBlocked = "policy_blocked"
+    case staleElement = "stale_element"
+    case notFound = "not_found"
+    case unsupported
+    case invalidArguments = "invalid_arguments"
+    case browserDisconnected = "browser_disconnected"
+    case cancelled
+    case shuttingDown = "shutting_down"
+    case conflict
+    case failed
+
+    var retryable: Bool {
+        switch self {
+        case .timeout, .staleElement, .browserDisconnected, .conflict, .failed:
+            return true
+        case .foregroundRequired, .verificationFailed, .permissionDenied, .policyBlocked,
+             .notFound, .unsupported, .invalidArguments, .cancelled, .shuttingDown:
+            return false
+        }
+    }
+}
+
+struct DeskhandFailure: Error, Equatable, Sendable {
+    let code: DeskhandErrorCode
+    let message: String
+    let operation: String?
+    let sessionID: String?
+    let underlying: String?
+
+    init(
+        code: DeskhandErrorCode,
+        message: String,
+        operation: String? = nil,
+        sessionID: String? = nil,
+        underlying: String? = nil
+    ) {
+        self.code = code
+        self.message = message
+        self.operation = operation
+        self.sessionID = sessionID
+        self.underlying = underlying
+    }
+
+    var retryable: Bool { code.retryable }
+    var text: String { "error: \(code.rawValue): \(message)" }
+}
+
+/// The machine-readable failure class of an error text. A text that names its
+/// code (`error: not_found: …`) gets that code; otherwise the first rule that
+/// matches wins. The order is part of the contract shared with the Rust server.
+func errorCode(_ text: String) -> String {
+    if text.hasPrefix("error: "), let colon = text.dropFirst(7).firstIndex(of: ":") {
+        let named = String(text[text.index(text.startIndex, offsetBy: 7)..<colon])
+        if DeskhandErrorCode(rawValue: named) != nil { return named }
+    }
+    let rules: [(String, [String])] = [
+        ("foreground_required", ["foreground_required"]),
+        ("verification_failed", ["verification_failed"]),
+        ("timeout", ["error: timeout"]),
+        ("permission_denied", ["permission is not granted"]),
+        ("policy_blocked", ["Computer Use policy", "declined to let the agent"]),
+        ("stale_element", ["unknown element_id", "no longer exists", "changed since get_app_state"]),
+        ("not_found", ["no running app matching", "not_found", "no installed app matching"]),
+        ("unsupported", ["unsupported"]),
+        ("invalid_arguments", ["missing required argument", "invalid_arguments", " must be "]),
+    ]
+    for (code, needles) in rules where needles.contains(where: { text.contains($0) }) {
+        return code
+    }
+    return "failed"
+}
+
+func structuredResult(_ failure: DeskhandFailure) -> [String: Any] {
+    var out: [String: Any] = [
+        "ok": false,
+        "text": failure.text,
+        "error_code": failure.code.rawValue,
+        "retryable": failure.retryable,
+    ]
+    if let operation = failure.operation { out["operation"] = operation }
+    if let sessionID = failure.sessionID { out["session_id"] = sessionID }
+    if let underlying = failure.underlying { out["underlying"] = underlying }
+    return out
+}
+
+func structuredResult(_ text: String, isError: Bool) -> [String: Any] {
+    var out: [String: Any] = ["ok": !isError, "text": text]
+    if isError {
+        let code = DeskhandErrorCode(rawValue: errorCode(text)) ?? .failed
+        out["error_code"] = code.rawValue
+        out["retryable"] = code.retryable
+    }
+    return out
+}
+
+// MARK: - Outline lines
+
+/// One element line of a get_app_state outline: `[e12] Button "Pause (k)" value="x"`.
+struct OutlineElement: Equatable {
+    let id: String?
+    let role: String
+    let label: String?
+    let value: String?
+}
+
+func parseOutlineLine(_ raw: String) -> OutlineElement? {
+    var rest = Substring(raw.trimmingCharacters(in: .whitespaces))
+    guard !rest.isEmpty, !rest.hasPrefix("──"), !rest.hasPrefix("…") else { return nil }
+    var id: String?
+    if rest.hasPrefix("[e"), let close = rest.firstIndex(of: "]") {
+        id = String(rest[rest.index(after: rest.startIndex)..<close])
+        rest = rest[rest.index(after: close)...].drop(while: { $0 == " " })
+    }
+    let roleEnd = rest.firstIndex(of: " ") ?? rest.endIndex
+    let role = String(rest[..<roleEnd])
+    guard !role.isEmpty, role.first?.isLetter == true else { return nil }
+    rest = rest[roleEnd...].drop(while: { $0 == " " })
+    var label: String?
+    var value: String?
+    // value="…" is always the last quoted part; the label is what precedes it.
+    if let valueRange = rest.range(of: " value=\"", options: .backwards) ?? (rest.hasPrefix("value=\"") ? rest.range(of: "value=\"") : nil) {
+        let after = rest[valueRange.upperBound...]
+        if let end = after.lastIndex(of: "\"") { value = String(after[..<end]) }
+        rest = rest[..<valueRange.lowerBound]
+    }
+    if rest.hasPrefix("\""), let end = rest.lastIndex(of: "\""), end > rest.startIndex {
+        label = String(rest[rest.index(after: rest.startIndex)..<end])
+    }
+    return OutlineElement(id: id, role: role, label: label, value: value)
+}
+
+// MARK: - Media state
+
+struct MediaControlRef: Equatable {
+    let id: String
+    let label: String
+}
+
+struct MediaState: Equatable {
+    var playing: Bool?
+    var muted: Bool?
+    var time: String?
+    var duration: String?
+    var volume: String?
+    var playControl: MediaControlRef?
+    var muteControl: MediaControlRef?
+
+    func describe(app: String) -> String {
+        func flag(_ value: Bool?, _ yes: String, _ no: String) -> String { value.map { $0 ? yes : no } ?? "unknown" }
+        var lines = ["media in \(app): playback=\(flag(playing, "playing", "paused")) muted=\(flag(muted, "yes", "no")) "
+            + "time=\(time ?? "unknown") duration=\(duration ?? "unknown") volume=\(volume ?? "unknown")"]
+        var controls: [String] = []
+        if let c = playControl { controls.append("play/pause [\(c.id)] \"\(c.label)\"") }
+        if let c = muteControl { controls.append("mute [\(c.id)] \"\(c.label)\"") }
+        lines.append(controls.isEmpty ? "controls: none found" : "controls: " + controls.joined(separator: ", "))
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Whether `label` starts with one of `words` as a whole word ("Pause (k)" yes, "Playlist" no).
+func startsWithWord(_ label: String, _ words: [String]) -> String? {
+    let lowered = label.lowercased().trimmingCharacters(in: .whitespaces)
+    for word in words where lowered.hasPrefix(word) {
+        let next = lowered.dropFirst(word.count).first
+        if next == nil || !(next!.isLetter || next!.isNumber) { return word }
+    }
+    return nil
+}
+
+let timePattern = "\\d{1,2}(?::\\d{2}){1,2}"
+
+func parseMediaState(_ outline: String) -> MediaState {
+    var state = MediaState()
+    var standaloneTimes: [String] = []
+    let pair = try! NSRegularExpression(pattern: "(\(timePattern))\\s*(?:/|of)\\s*(\(timePattern))")
+    let alone = try! NSRegularExpression(pattern: "^\(timePattern)$")
+    for line in outline.split(separator: "\n", omittingEmptySubsequences: true) {
+        guard let element = parseOutlineLine(String(line)) else { continue }
+        if let id = element.id, let label = element.label {
+            if state.playControl == nil, let word = startsWithWord(label, ["pause", "play"]) {
+                state.playControl = MediaControlRef(id: id, label: label)
+                state.playing = word == "pause"
+            }
+            if state.muteControl == nil, let word = startsWithWord(label, ["unmute", "mute"]) {
+                state.muteControl = MediaControlRef(id: id, label: label)
+                state.muted = word == "unmute"
+            }
+        }
+        if state.volume == nil, element.role.contains("Slider"),
+           element.label?.lowercased().contains("volume") == true, let value = element.value
+        {
+            state.volume = value
+        }
+        if state.time == nil {
+            for text in [element.label, element.value].compactMap({ $0 }) {
+                let range = NSRange(text.startIndex..., in: text)
+                if let match = pair.firstMatch(in: text, range: range),
+                   let t = Range(match.range(at: 1), in: text), let d = Range(match.range(at: 2), in: text)
+                {
+                    state.time = String(text[t])
+                    state.duration = String(text[d])
+                    break
+                }
+                let trimmed = text.trimmingCharacters(in: .whitespaces)
+                if alone.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil {
+                    standaloneTimes.append(trimmed)
+                    break
+                }
+            }
+        }
+    }
+    if state.time == nil, let first = standaloneTimes.first {
+        state.time = first
+        state.duration = standaloneTimes.count > 1 ? standaloneTimes[1] : nil
+    }
+    return state
+}
+
+enum MediaAction: String, CaseIterable {
+    case play, pause, togglePlay = "toggle_play", mute, unmute, toggleMute = "toggle_mute"
+
+    var isPlayback: Bool { [.play, .pause, .togglePlay].contains(self) }
+
+    /// The playing (or muted) state the action asks for, given the current one;
+    /// nil for a toggle whose current state is unknown.
+    func wanted(_ current: Bool?) -> Bool? {
+        switch self {
+        case .play, .mute: return true
+        case .pause, .unmute: return false
+        case .togglePlay, .toggleMute: return current.map { !$0 }
+        }
+    }
+}
+
+// MARK: - open_resource
+
+enum ResourceTarget: Equatable {
+    case web(URL, host: String?)
+    case file(URL)
+}
+
+func resolveResource(_ raw: String, home: String = NSHomeDirectory(),
+                     exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> Result<ResourceTarget, String> {
+    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty else { return .failure("error: missing required argument 'resource'") }
+    if let match = value.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:", options: .regularExpression) {
+        let scheme = value[match].dropLast().lowercased()
+        // A Windows drive letter is a path, not a scheme.
+        if scheme.count > 1 {
+            guard ["http", "https", "mailto", "file"].contains(scheme) else {
+                return .failure("error: invalid_arguments: unsupported URL scheme '\(scheme)' — open_resource opens http, https, mailto and file URLs")
+            }
+            guard let url = URL(string: value) else {
+                return .failure("error: invalid_arguments: \(value) is not a valid URL")
+            }
+            if scheme == "file" {
+                guard exists(url.path) else { return .failure("error: not_found: no file or folder at \(url.path)") }
+                return .success(.file(url))
+            }
+            if scheme == "mailto" { return .success(.web(url, host: nil)) }
+            // The host the policy checks must be the host a browser opens.
+            // Browsers read "\\" as "/" and decode %-escapes in hosts, which
+            // Foundation does not, so refuse anything they could read apart.
+            guard let host = strictHost(value), !host.isEmpty else {
+                return .failure(strictHost(value) == ""
+                    ? "error: invalid_arguments: \(value) has no host"
+                    : "error: invalid_arguments: \(value) is not a valid URL")
+            }
+            return .success(.web(url, host: host))
+        }
+    }
+    var path = value
+    if path == "~" { path = home } else if path.hasPrefix("~/") { path = home + path.dropFirst(1) }
+    guard path.hasPrefix("/") else {
+        return .failure("error: invalid_arguments: pass an absolute or ~ path, not a relative one")
+    }
+    guard exists(path) else { return .failure("error: not_found: no file or folder at \(path)") }
+    return .success(.file(URL(fileURLWithPath: path)))
+}
+
+/// The host of an http(s) URL as a browser reads it, "" when it has none, or
+/// nil when the URL could be read as pointing at another host. Same rule as
+/// the Rust server's `url_host`.
+func strictHost(_ value: String) -> String? {
+    // The authority starts right after "scheme:", never at a later "://".
+    guard let colon = value.firstIndex(of: ":") else { return nil }
+    let afterScheme = value[value.index(after: colon)...]
+    guard afterScheme.hasPrefix("//") else { return nil }
+    let rest = afterScheme.dropFirst(2)
+    let authority = rest.prefix { !"/?#\\".contains($0) }
+    let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~!$&'()*+,;=:@[]%")
+    guard !value.contains("\\"), authority.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+    let hostPort = authority.split(separator: "@", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+    guard !hostPort.contains("%") else { return nil }
+    let host: Substring
+    if hostPort.hasPrefix("[") {
+        host = hostPort.dropFirst().prefix { $0 != "]" }
+    } else {
+        host = hostPort.prefix { $0 != ":" }
+    }
+    let normalized = host.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+    // Foundation opens the URL, so it must read the same host.
+    let foundation = URL(string: value)?.host?.trimmingCharacters(in: CharacterSet(charactersIn: ".[]")).lowercased() ?? ""
+    return foundation == normalized ? normalized : nil
+}
+
+// MARK: - Site rules
+
+extension Policy {
+    /// The rule for a host: a pattern matches the host and its subdomains, the
+    /// longest matching pattern wins, and "*" is the default (otherwise allow).
+    func siteRule(host: String) -> PolicyRule {
+        if error != nil { return .block }
+        let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let matching = sites.filter { rule in
+            rule.pattern != "*" && (host == rule.pattern || host.hasSuffix("." + rule.pattern))
+        }
+        if let best = matching.max(by: { $0.pattern.count < $1.pattern.count }) { return best.rule }
+        return sites.first(where: { $0.pattern == "*" })?.rule ?? .allow
+    }
+}
+
+// MARK: - wait_for_state / edit_text arguments
+
+struct WaitPlan: Equatable {
+    let query: String
+    let appears: Bool
+    let timeoutMs: Int
+    let intervalMs: Int
+}
+
+func planWait(_ args: [String: Any]) -> Result<WaitPlan, String> {
+    guard args["app"] is String else { return .failure("error: missing required argument 'app'") }
+    let query = ((args["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return .failure("error: missing required argument 'query'") }
+    let condition = ((args["condition"] as? String) ?? "appears").lowercased()
+    guard condition == "appears" || condition == "disappears" else {
+        return .failure("error: invalid_arguments: condition must be appears or disappears")
+    }
+    let timeout = min(max((args["timeout_ms"] as? Int) ?? 5000, 100), 30_000)
+    let interval = min(max((args["interval_ms"] as? Int) ?? 250, 50), 5000)
+    return .success(WaitPlan(query: query, appears: condition == "appears", timeoutMs: timeout, intervalMs: interval))
+}
+
+/// Number of matches a filtered outline reports, from its `filter:` line.
+func filteredMatchCount(_ outline: String) -> Int? {
+    guard let range = outline.range(of: "filter: \"") else { return nil }
+    let tail = outline[range.upperBound...]
+    guard let dash = tail.range(of: "\" — ") else { return nil }
+    let digits = tail[dash.upperBound...].prefix(while: { $0.isNumber })
+    return Int(digits)
+}
+
+enum EditMode: String {
+    case replace, append, clear
+
+    var verb: String { self == .replace ? "replaced" : self == .append ? "appended to" : "cleared" }
+}
+
+func planEdit(_ args: [String: Any]) -> Result<(id: String, mode: EditMode, text: String, verify: Bool), String> {
+    guard let id = args["element_id"] as? String, !id.isEmpty else {
+        return .failure("error: missing required argument 'element_id'")
+    }
+    guard let mode = EditMode(rawValue: ((args["mode"] as? String) ?? "replace").lowercased()) else {
+        return .failure("error: invalid_arguments: mode must be replace, append or clear")
+    }
+    let text: String
+    if mode == .clear {
+        text = ""
+    } else {
+        guard let given = args["text"] as? String else { return .failure("error: missing required argument 'text'") }
+        text = given
+    }
+    return .success((id, mode, text, (args["verify"] as? Bool) ?? true))
+}
+
+func editTarget(_ mode: EditMode, current: String, text: String) -> String {
+    switch mode {
+    case .replace: return text
+    case .append: return current + text
+    case .clear: return ""
+    }
+}

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Frame parent</title></head>
+<body>
+  <form id="parent-form">
+    <label>Full name <input id="parent-name" value="Parent Person"></label>
+    <button type="submit" id="parent-apply">Apply</button>
+  </form>
+  <iframe id="a" title="Sibling A" src="child-a.html" style="width:480px;height:260px;border:0"></iframe>
+  <iframe id="b" title="Sibling B" src="child-b.html" style="width:480px;height:220px;border:0"></iframe>
+  <iframe id="srcdoc" title="Srcdoc form" style="width:480px;height:160px;border:0" srcdoc="&lt;label&gt;Full name &lt;input id=&quot;srcdoc-name&quot; value=&quot;Srcdoc Person&quot;&gt;&lt;/label&gt;"></iframe>
+  <iframe id="sandbox-same" title="Same-origin sandbox" sandbox="allow-scripts allow-same-origin" src="child-b.html" style="width:480px;height:120px"></iframe>
+  <iframe id="nested-parent" title="Nested parent" src="nested-parent.html" style="width:480px;height:120px"></iframe>
+  <iframe id="opaque" title="Opaque sandbox" sandbox style="width:480px;height:120px;border:0" srcdoc="&lt;label&gt;Full name &lt;input value=&quot;OPAQUE-SECRET&quot;&gt;&lt;/label&gt;"></iframe>
+  <iframe id="cross" title="Cross origin" style="width:480px;height:120px;border:0"></iframe>
+  <div id="shadow-host"></div>
+  <script>
+    window.parentSubmits = 0;
+    document.getElementById("parent-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      window.parentSubmits += 1;
+    });
+    const host = document.getElementById("shadow-host");
+    const root = host.attachShadow({ mode: "closed" });
+    const hidden = document.createElement("iframe");
+    hidden.title = "Closed shadow";
+    hidden.style.width = "480px";
+    hidden.style.height = "120px";
+    hidden.srcdoc = "<label>Full name <input value=\"SHADOW-SECRET\"></label>";
+    root.appendChild(hidden);
+  </script>
+</body>
+</html>

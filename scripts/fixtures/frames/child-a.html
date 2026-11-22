@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sibling A</title></head>
+<body>
+  <form>
+    <label>Full name <input id="full-name" value="Child A"></label>
+    <label>Notes <input id="notes" value=""></label>
+    <label>Visa needed <input id="visa" type="checkbox"></label>
+    <label>Password <input id="password" type="password" value="child-secret"></label>
+    <label>Verification code <input id="code" autocomplete="one-time-code" value="654321"></label>
+    <label>Resume <input id="resume" type="file"></label>
+    <button type="submit" id="apply">Apply</button>
+  </form>
+  <script>
+    window.formEvents = { input: 0, change: 0, submit: 0 };
+    for (const kind of ["input", "change", "submit"]) document.addEventListener(kind, () => { window.formEvents[kind] += 1; }, true);
+    document.getElementById("visa").addEventListener("change", () => {
+      if (document.getElementById("visa-country")) return;
+      const label = document.createElement("label");
+      label.append("Visa country ");
+      const input = document.createElement("input");
+      input.id = "visa-country";
+      input.required = true;
+      label.append(input);
+      document.body.append(label);
+    });
+  </script>
+</body>
+</html>

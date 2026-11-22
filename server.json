@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.all3n2601/deskhand",
+  "title": "Deskhand",
+  "description": "Accessibility-first desktop control for any agent: background input, agent pointer, zoom, Chrome.",
+  "repository": {
+    "url": "https://github.com/all3n2601/deskhand",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/all3n2601/deskhand",
+  "version": "0.10.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "deskhand",
+      "version": "0.10.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "COMPUTER_USE_BROWSER",
+          "description": "Set to 0 to hide the browser_* tools",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "COMPUTER_USE_AGENT_CURSOR",
+          "description": "Set to 0 to disable the agent pointer overlay",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

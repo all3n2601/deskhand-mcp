@@ -1,0 +1,4 @@
+interface:
+  display_name: "Deskhand"
+  short_description: "Operate desktop apps reliably in the background"
+  default_prompt: "Use Deskhand to complete this desktop or browser task without disrupting my foreground work."

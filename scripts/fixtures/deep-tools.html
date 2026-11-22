@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Deskhand deep tools fixture</title></head>
+<body>
+  <h1>Deep tools fixture</h1>
+  <label for="name">Full name</label>
+  <input id="name" aria-label="Full name" value="prefilled">
+  <label for="notes">Notes</label>
+  <textarea id="notes" aria-label="Notes"></textarea>
+  <p><span id="echo" aria-live="polite">echo=none</span></p>
+  <audio id="player" src="tone.wav" controls muted loop aria-label="Tone player" style="width: 640px"></audio>
+  <button id="later" aria-label="Reveal later">Reveal later</button>
+  <div id="slot"></div>
+  <script>
+    // The page's own state, as a framework would keep it: only real input events update it.
+    const echo = document.getElementById('echo');
+    document.getElementById('name').addEventListener('input', e => { echo.textContent = 'echo=' + (e.target.value || 'empty'); });
+    document.getElementById('later').addEventListener('click', () => {
+      setTimeout(() => {
+        const b = document.createElement('button');
+        b.textContent = 'Appeared after delay';
+        document.getElementById('slot').appendChild(b);
+      }, 1500);
+    });
+  </script>
+</body>
+</html>

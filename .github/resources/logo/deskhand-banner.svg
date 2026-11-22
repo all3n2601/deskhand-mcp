@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1244" height="323" viewBox="0 0 1244 323">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#7c3aed"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(12 12) scale(2.34)">
+    <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#g)"/>
+    <path d="M47 24 L47 82 L60 70 L69 90 L78 86 L69 66 L86 66 Z" fill="#ffffff" stroke="#1e1b4b" stroke-opacity="0.25" stroke-width="2" stroke-linejoin="round"/>
+    <rect x="30" y="96" width="68" height="9" rx="4.5" fill="#ffffff" fill-opacity="0.9"/>
+  </g>
+  <text x="340" y="185" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="150" font-weight="800" fill="#2f6fe4">Deskhand</text>
+  <text x="346" y="252" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="42" font-weight="500" fill="#7d8590">Background computer use for any agent</text>
+</svg>

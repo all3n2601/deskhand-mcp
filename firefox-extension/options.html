@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Deskhand indicator cleanup</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <div class="eyebrow">Deskhand Zen Capture</div>
+    <h1>Indicator cleanup</h1>
+    <p class="lede">Deskhand normally removes its capture glow immediately. This failsafe checks every Zen tab for an indicator left behind after an unexpected stop.</p>
+    <section>
+      <div>
+        <h2>Clean stale indicators</h2>
+        <p>Removes orphaned capture glows while preserving any glow protected by a live capture lease.</p>
+      </div>
+      <button id="cleanup-stale" type="button">Clean up now</button>
+    </section>
+    <output id="status" aria-live="polite">Automatic cleanup runs every minute.</output>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Application form</title>
+</head>
+<body>
+  <form id="application">
+    <a href="https://example.com/unrelated">Careers home</a>
+    <label>Full name <input id="full-name" name="fullName" value="Wrong Person"></label>
+    <label>Last name <input id="last-name" name="lastName"></label>
+    <label for="email">Email</label>
+    <input id="email" type="email" name="email">
+    <span id="phone-label">Phone</span>
+    <input id="phone" type="tel" aria-labelledby="phone-label">
+    <label for="years">Years</label>
+    <input id="years" type="number" name="years">
+    <label for="summary">Summary</label>
+    <textarea id="summary" name="summary"></textarea>
+    <label>Remote <input id="remote" type="checkbox" name="remote"></label>
+    <label for="role">Role</label>
+    <select id="role" name="role">
+      <option value="">Choose</option>
+      <option value="eng">Engineer</option>
+      <option value="pm">PM</option>
+    </select>
+    <label for="skills">Skills</label>
+    <select id="skills" name="skills" multiple size="2">
+      <option value="js">JS</option>
+      <option value="py">Python</option>
+    </select>
+    <fieldset>
+      <legend>Work authorization</legend>
+      <label>Yes <input type="radio" name="auth" value="yes"></label>
+      <label>No <input type="radio" name="auth" value="no"></label>
+    </fieldset>
+    <label>Visa needed <input id="visa-needed" type="checkbox"></label>
+    <div id="visa-extra" hidden>
+      <label>Visa country <input id="visa-country" required></label>
+    </div>
+    <label for="notes">Notes</label>
+    <textarea id="notes"></textarea>
+    <label for="bad-email">Contact email</label>
+    <input id="bad-email" type="email" required value="not-an-email" aria-invalid="true" aria-errormessage="email-error">
+    <p id="email-error">Enter a valid email address</p>
+    <label for="password">Password</label>
+    <input id="password" type="password" value="s3cret-value">
+    <label for="code">Verification code</label>
+    <input id="code" autocomplete="one-time-code" value="123456">
+    <label for="resume">Resume</label>
+    <input id="resume" type="file" accept="application/pdf">
+    <label for="locked">Locked</label>
+    <input id="locked" value="keep" disabled>
+    <div role="combobox" aria-label="School">State University</div>
+    <button type="submit" id="apply">Apply</button>
+  </form>
+  <iframe title="Embedded application" srcdoc="&lt;label&gt;Child &lt;input value=&quot;FRAME-SECRET&quot;&gt;&lt;/label&gt;" style="width:420px;height:180px;border:0"></iframe>
+  <script>
+    document.getElementById("visa-needed").addEventListener("change", () => {
+      document.getElementById("visa-extra").hidden = !document.getElementById("visa-needed").checked;
+    });
+  </script>
+</body>
+</html>

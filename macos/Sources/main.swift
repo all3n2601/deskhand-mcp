@@ -1,0 +1,6589 @@
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+import CoreGraphics
+import Foundation
+import ScreenCaptureKit
+
+// Swift 6: Result's Failure must be Error. Keep stringly failures for MCP replies.
+extension String: @retroactive Error {}
+
+// deskhand — a macOS deskhand MCP server built on the Accessibility API.
+//
+// Design notes:
+//  * Speaks newline-delimited JSON-RPC over stdio (MCP stdio transport).
+//  * Uses AXUIElement directly, never AppleScript/System Events. AppleScript would
+//    require a per-target-app kTCCServiceAppleEvents grant that macOS frequently
+//    refuses to prompt for; AX needs only Accessibility.
+//  * Ships as a bare executable so it runs as a child of the host app and inherits
+//    the host's TCC grants. A separate .app bundle would get its own TCC identity
+//    and require its own permissions. The agent-cursor overlay is the exception:
+//    it is a minimal LSUIElement .app (no Accessibility needed) launched via
+//    NSWorkspace — a bare Process child never gets a real window.
+
+// MARK: - AX helpers
+
+/// Host settings pass `COMPUTER_USE_AGENT_CURSOR=0` / `COMPUTER_USE_BROWSER=0` when
+/// the matching Computer Use toggle is off. Missing or empty means enabled.
+/// `name` is the tunable without its prefix (`BROWSER`); an embedder's
+/// `envPrefix` is read first (see Identity.swift).
+func envFlagDisabled(_ name: String) -> Bool {
+    guard let raw = Identity.current.tunable(name)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased(),
+        !raw.isEmpty
+    else {
+        return false
+    }
+    return raw == "0" || raw == "false" || raw == "off" || raw == "no"
+}
+
+/// The opt-in counterpart of `envFlagDisabled`, for tunables that are off
+/// unless the host asks for them.
+func envFlagEnabled(_ name: String) -> Bool {
+    guard let raw = Identity.current.tunable(name)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased(),
+        !raw.isEmpty
+    else {
+        return false
+    }
+    return raw == "1" || raw == "true" || raw == "on" || raw == "yes"
+}
+
+/// Remote control drives the real pointer, so the agent's overlay cursor would
+/// be a second pointer chasing the first one.
+var agentCursorEnabled: Bool { !envFlagDisabled("AGENT_CURSOR") && !RemoteControl.isEnabled }
+/// Window/tab ownership glow is independent of the pointer preference. It is a
+/// safety cue, so it defaults on and has its own opt-out.
+var useIndicatorEnabled: Bool { !envFlagDisabled("USE_INDICATOR") }
+var browserControlEnabled: Bool { !envFlagDisabled("BROWSER") }
+
+func axCopy(_ el: AXUIElement, _ attr: String) -> AnyObject? {
+    var value: AnyObject?
+    return AXUIElementCopyAttributeValue(el, attr as CFString, &value) == .success ? value : nil
+}
+
+func axString(_ el: AXUIElement, _ attr: String) -> String? {
+    guard let v = axCopy(el, attr) else { return nil }
+    if let s = v as? String { return s.isEmpty ? nil : s }
+    if let n = v as? NSNumber { return n.stringValue }
+    return nil
+}
+
+func axBool(_ el: AXUIElement, _ attr: String) -> Bool? {
+    (axCopy(el, attr) as? NSNumber)?.boolValue
+}
+
+func axChildren(_ el: AXUIElement) -> [AXUIElement] {
+    (axCopy(el, kAXChildrenAttribute as String) as? [AXUIElement]) ?? []
+}
+
+/// Some background browsers expose `AXMainWindow` while returning an empty
+/// `AXWindows` array until they have ever been foregrounded. Treat that main
+/// window as the app's one usable window so cold background sessions remain
+/// inspectable and targetable.
+func axApplicationWindows(_ app: AXUIElement) -> [AXUIElement] {
+    let windows = (axCopy(app, kAXWindowsAttribute as String) as? [AXUIElement]) ?? []
+    if !windows.isEmpty { return windows }
+    return axElement(app, kAXMainWindowAttribute as String).map { [$0] } ?? []
+}
+
+func axActions(_ el: AXUIElement) -> [String] {
+    var names: CFArray?
+    guard AXUIElementCopyActionNames(el, &names) == .success else { return [] }
+    return (names as? [String]) ?? []
+}
+
+func axPoint(_ el: AXUIElement, _ attr: String) -> CGPoint? {
+    guard let v = axCopy(el, attr), CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+    var p = CGPoint.zero
+    return AXValueGetValue(v as! AXValue, .cgPoint, &p) ? p : nil
+}
+
+func axSize(_ el: AXUIElement, _ attr: String) -> CGSize? {
+    guard let v = axCopy(el, attr), CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+    var s = CGSize.zero
+    return AXValueGetValue(v as! AXValue, .cgSize, &s) ? s : nil
+}
+
+/// Read an attribute that should hold another element, checking the type first.
+/// A blind `as!` here would crash on any app that returns something unexpected.
+func axElement(_ el: AXUIElement, _ attr: String) -> AXUIElement? {
+    guard let v = axCopy(el, attr), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+    return (v as! AXUIElement)
+}
+
+func elementCenter(_ el: AXUIElement) -> CGPoint? {
+    guard let p = axPoint(el, kAXPositionAttribute as String),
+          let s = axSize(el, kAXSizeAttribute as String) else { return nil }
+    return CGPoint(x: p.x + s.width / 2, y: p.y + s.height / 2)
+}
+
+// MARK: - Element registry
+//
+// Snapshots hand out short ids ("e12") that later calls reference, so the model
+// clicks a named element instead of guessing pixel coordinates.
+
+/// What an element was when it was listed: an action rechecks it, so an id
+/// whose element was replaced (a list re-sorted, a dialog swapped its buttons)
+/// fails instead of pressing whatever now sits there.
+struct Fingerprint: Equatable {
+    let role: String
+    /// Title or description. Not the value, which typing legitimately changes.
+    let name: String?
+
+    var described: String {
+        role.replacingOccurrences(of: "AX", with: "") + (name.map { " \"\(truncate($0, 60))\"" } ?? "")
+    }
+}
+
+/// Text read by OCR. Its place is kept relative to its window, so it still
+/// lands right after the window moves (parked for background control and back).
+struct OCRText {
+    let text: String
+    let pid: pid_t
+    let windowID: UInt32
+    let offset: CGRect
+}
+
+enum Registered {
+    case element(AXUIElement, Fingerprint?)
+    case text(OCRText)
+}
+
+final class Registry {
+    static var map: [String: Registered] = [:]
+    static var counter = 0
+    /// App most recently inspected. Subsequent input is delivered to this
+    /// process by default, so interaction stays in the background.
+    static var targetPid: pid_t?
+
+    static func reset() {
+        map.removeAll()
+        counter = 0
+        targetPid = nil
+    }
+
+    private static func next() -> String {
+        counter += 1
+        return "e\(counter)"
+    }
+
+    static func add(_ el: AXUIElement, _ facts: AXFacts? = nil) -> String {
+        let id = next()
+        map[id] = .element(el, facts.map { Fingerprint(role: $0.role, name: $0.title ?? $0.description) })
+        return id
+    }
+
+    static func add(_ text: OCRText) -> String {
+        let id = next()
+        map[id] = .text(text)
+        return id
+    }
+
+    /// The element behind an id, without rechecking it.
+    static func get(_ id: String) -> AXUIElement? {
+        if case .element(let el, _) = map[id] { return el }
+        return nil
+    }
+
+    /// The element behind an id, rechecked against what was listed.
+    static func fresh(_ id: String) -> Result<AXUIElement, String> {
+        switch map[id] {
+        case nil:
+            return .failure("error: unknown element_id \(id) — call get_app_state again to refresh ids")
+        case .text:
+            return .failure("error: \(id) is text read by OCR — click it, then use type_text")
+        case .element(let el, let listed):
+            var role: AnyObject?
+            let err = AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role)
+            if err == .invalidUIElement {
+                return .failure("error: \(id) no longer exists — the app changed; call get_app_state again")
+            }
+            // A busy app may not answer in time; that says nothing about the element.
+            guard err == .success, let listed else { return .success(el) }
+            let now = Fingerprint(
+                role: (role as? String) ?? "AXUnknown",
+                name: axString(el, kAXTitleAttribute as String) ?? axString(el, kAXDescriptionAttribute as String))
+            if now != listed {
+                return .failure(
+                    "error: \(id) changed since get_app_state (was \(listed.described), now \(now.described)); "
+                        + "call get_app_state again")
+            }
+            return .success(el)
+        }
+    }
+
+    /// The screen point an id stands for: an element's visible centre, or the
+    /// middle of OCR text in its window as it is now.
+    static func point(_ id: String) -> Result<CGPoint, String> {
+        // Pointer input reaches a minimized window or hidden app only once it
+        // is parked where it renders, which also moves it: park, then measure.
+        if case .text(let text) = map[id] {
+            if let refusal = WindowParking.shared.reach(pid: text.pid, window: nil) {
+                return .failure("error: cannot use \(id): \(refusal)")
+            }
+            guard let frame = ocrScreenFrame(text) else {
+                return .failure("error: the window \(id) was read from is gone — call get_app_state again")
+            }
+            return .success(CGPoint(x: frame.midX, y: frame.midY))
+        }
+        switch fresh(id) {
+        case .failure(let message):
+            return .failure(message)
+        case .success(let el):
+            if let pid = pidOf(el),
+               let refusal = WindowParking.shared.reach(pid: pid, window: axElement(el, kAXWindowAttribute as String))
+            {
+                return .failure("error: cannot use \(id): \(refusal)")
+            }
+            guard let point = visibleCenter(of: el) else {
+                return .failure(
+                    "error: \(id) is not visible in its window — scroll it into view and call get_app_state again")
+            }
+            return .success(point)
+        }
+    }
+
+    /// The OCR text behind an id, if that is what it is.
+    static func text(_ id: String) -> OCRText? {
+        if case .text(let text) = map[id] { return text }
+        return nil
+    }
+}
+
+// MARK: - App resolution
+
+struct ResolvedApp {
+    let app: NSRunningApplication
+    let note: String?
+}
+
+/// Resolve an app by name, bundle id, or pid.
+///
+/// A single bundle id can have several running instances — Chrome routinely does.
+/// Only some of them own windows, so prefer an instance that actually has one;
+/// picking blindly is what makes System Events report "Invalid index".
+func resolveApp(_ query: String) -> ResolvedApp? {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let running = NSWorkspace.shared.runningApplications
+    let lowered = trimmed.lowercased()
+    // "frontmost" is the app the user is looking at.
+    if lowered == "frontmost" {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        return ResolvedApp(app: front, note: "frontmost app: \(front.localizedName ?? "?")")
+    }
+
+    var matches: [NSRunningApplication]
+    if let pid = Int32(trimmed), running.contains(where: { $0.processIdentifier == pid }) {
+        matches = running.filter { $0.processIdentifier == pid }
+    } else if Int32(trimmed) != nil {
+        // Numeric query that is not a live PID (e.g. app name "2048"): exact name
+        // only — never substring, or short pids like "1" bind unrelated apps.
+        matches = running.filter { ($0.localizedName ?? "").lowercased() == lowered }
+    } else {
+        matches = running.filter { $0.bundleIdentifier?.lowercased() == lowered }
+        if matches.isEmpty {
+            matches = running.filter { ($0.localizedName ?? "").lowercased() == lowered }
+        }
+        if matches.isEmpty {
+            matches = running.filter { ($0.localizedName ?? "").lowercased().contains(lowered) }
+        }
+    }
+    guard !matches.isEmpty else { return nil }
+    if matches.count == 1 { return ResolvedApp(app: matches[0], note: nil) }
+
+    // Count windows only. An app element always has children (the menu bar, at
+    // minimum), so testing children here would happily select a windowless instance.
+    func windowCount(_ instance: NSRunningApplication) -> Int {
+        let ax = AXUIElementCreateApplication(instance.processIdentifier)
+        return axApplicationWindows(ax).count
+    }
+
+    // Prefer frontmost among instances that own windows, so the choice matches
+    // what the user is actually looking at.
+    let withWindows = matches.filter { windowCount($0) > 0 }
+    let chosen = withWindows.first(where: { $0.isActive }) ?? withWindows.first ?? matches.first!
+    let n = windowCount(chosen)
+    let note = "\(matches.count) running instances of \(query); selected pid \(chosen.processIdentifier) "
+        + (n > 0 ? "(\(n) window\(n == 1 ? "" : "s"))" : "(no instance has windows)")
+    return ResolvedApp(app: chosen, note: note)
+}
+
+// MARK: - Tree walking
+
+let interactiveRoles: Set<String> = [
+    "AXButton", "AXTextField", "AXTextArea", "AXCheckBox", "AXRadioButton",
+    "AXPopUpButton", "AXMenuItem", "AXMenuButton", "AXLink", "AXComboBox",
+    "AXSlider", "AXDisclosureTriangle", "AXSegmentedControl", "AXSearchField",
+    "AXTabGroup", "AXIncrementor", "AXColorWell", "AXCell",
+]
+
+func truncate(_ s: String, _ n: Int) -> String {
+    let flat = s.replacingOccurrences(of: "\n", with: " ")
+    return flat.count <= n ? flat : String(flat.prefix(n)) + "…"
+}
+
+// MARK: - Input synthesis
+
+// MOUSE_TARGETING
+//
+// Coordinate mouse events reach a background window through SkyLight, so the
+// agent can click in one app while the user works in another and the physical
+// cursor never moves. Three things are all required — miss any one and the event
+// is silently dropped:
+//
+//   1. Window addressing. The event carries the target window id in fields
+//      51/91/92 plus window-local coordinates via CGEventSetWindowLocation.
+//   2. SLEventSetIntegerValueField, NOT CGEvent.setIntegerValueField. The public
+//      setter takes a CGEventField enum and CGEventField(rawValue:) returns nil
+//      for the undocumented fields (51/58/91/92), so those stamps vanish.
+//   3. activate_without_raise. A background window will not accept routed input
+//      until its AppKit-active state is flipped, which is done without raising
+//      the window or switching Spaces.
+//
+// Delivery goes through both SLEventPostToPid (reaches Chromium/Catalyst, which
+// ignore the public path because it skips the activity-monitor tickle) and
+// CGEvent.postToPid (lands on AppKit targets where the SkyLight path drops).
+//
+// Ported from trycua/cua's cua-driver, which in turn takes focus-without-raise
+// from yabai. These are private SPIs resolved by dlsym: if any fail to resolve
+// we fall back to the global HID tap, which works but moves the user's cursor.
+//
+// Summary:
+//   * type_text / press_key      -> postToPid, background-safe
+//   * click by element_id        -> AXPress, background-safe, no cursor movement
+//   * click/drag by coordinates  -> SkyLight background path, cursor stays put
+//   * any of the above, degraded -> global HID tap, takes over the pointer
+
+/// Deliver an event to one process.
+///
+/// Every synthetic event this server makes is addressed to a specific pid.
+/// Nothing is ever posted to the global HID or session event tap and the real
+/// cursor is never warped, so the user keeps their own mouse and keyboard — and
+/// can go on clicking and typing elsewhere — while the agent works. When no
+/// target process is known, callers refuse instead of falling back to a global
+/// takeover.
+func post(_ event: CGEvent?, to pid: pid_t) {
+    event?.postToPid(pid)
+}
+
+/// Source for every synthetic event. A private state keeps the user's own held
+/// modifiers and buttons out of the agent's events (a combined-session source
+/// would turn the agent's click into a cmd-click while the user holds cmd).
+func agentEventSource() -> CGEventSource? {
+    CGEventSource(stateID: .privateState)
+}
+
+/// Why an action was refused rather than taking over the user's pointer.
+func refuseGlobalInput(_ action: String, _ hint: String) -> String {
+    "error: cannot \(action) without taking over the user's mouse pointer, which this server never "
+        + "does — the user may be working at the same time. \(hint)"
+}
+
+func pidOf(_ element: AXUIElement) -> pid_t? {
+    var pid: pid_t = 0
+    return AXUIElementGetPid(element, &pid) == .success ? pid : nil
+}
+
+// MARK: - SkyLight background input
+
+/// Private SPIs behind background mouse delivery. All optional: when a symbol
+/// stops resolving on a future macOS the caller degrades to the global HID tap
+/// rather than failing.
+enum SkyLight {
+    typealias PostToPidFn = @convention(c) (pid_t, UnsafeMutableRawPointer) -> Void
+    typealias SetIntFieldFn = @convention(c) (UnsafeMutableRawPointer, UInt32, Int64) -> Void
+    typealias SetWindowLocFn = @convention(c) (UnsafeMutableRawPointer, CGPoint) -> Void
+    typealias PostEventRecordFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<UInt8>) -> Int32
+    typealias GetFrontProcessFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
+    typealias GetProcessForPIDFn = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
+    typealias GetProcessPIDFn = @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<pid_t>) -> OSStatus
+    typealias AXGetWindowFn = @convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> AXError
+
+    static let skyHandle = dlopen(
+        "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_LAZY)
+    static let appServices = dlopen(
+        "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY)
+
+    static let postToPid: PostToPidFn? = load("SLEventPostToPid", skyHandle)
+    static let setIntField: SetIntFieldFn? = load("SLEventSetIntegerValueField", skyHandle)
+    static let setWindowLocation: SetWindowLocFn? = load("CGEventSetWindowLocation", skyHandle)
+        ?? load("CGEventSetWindowLocation", dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY))
+    static let postEventRecord: PostEventRecordFn? = load("SLPSPostEventRecordTo", skyHandle)
+    static let getFrontProcess: GetFrontProcessFn? = load("_SLPSGetFrontProcess", skyHandle)
+    static let getProcessForPID: GetProcessForPIDFn? = load("GetProcessForPID", appServices)
+    static let getProcessPID: GetProcessPIDFn? = load("GetProcessPID", appServices)
+    static let axGetWindow: AXGetWindowFn? = load("_AXUIElementGetWindow", appServices)
+
+    static func load<T>(_ name: String, _ handle: UnsafeMutableRawPointer?) -> T? {
+        guard let handle, let sym = dlsym(handle, name) else { return nil }
+        return unsafeBitCast(sym, to: T.self)
+    }
+
+    static var available: Bool {
+        // setWindowLocation is required: without window-local coordinates,
+        // background mouse events are delivered but never hit-test, so callers
+        // would report success while clicks/scrolls do nothing.
+        postToPid != nil && setIntField != nil && setWindowLocation != nil
+            && postEventRecord != nil && getFrontProcess != nil
+            && getProcessForPID != nil && axGetWindow != nil
+    }
+
+    static func windowID(_ window: AXUIElement) -> UInt32? {
+        guard let fn = axGetWindow else { return nil }
+        var wid: UInt32 = 0
+        return fn(window, &wid) == .success ? wid : nil
+    }
+
+    /// Make the target window able to accept routed input without raising it or
+    /// switching Spaces. Deliberately skips SLPSSetFrontProcessWithOptions —
+    /// omitting it keeps Chromium's user-activation gate open.
+    @discardableResult
+    static func activateWithoutRaise(pid: pid_t, wid: UInt32) -> Bool {
+        guard let post = postEventRecord, let front = getFrontProcess, let forPID = getProcessForPID
+        else { return false }
+
+        // PSNs are 8 raw bytes here, not the Swift struct's layout guarantees.
+        var previous = [UInt8](repeating: 0, count: 8)
+        var target = [UInt8](repeating: 0, count: 8)
+        let gotPrevious = previous.withUnsafeMutableBufferPointer {
+            front(UnsafeMutableRawPointer($0.baseAddress!)) == 0
+        }
+        guard gotPrevious else { return false }
+
+        var psn = ProcessSerialNumber()
+        guard forPID(pid, &psn) == 0 else { return false }
+        withUnsafeBytes(of: &psn) { raw in for i in 0..<8 { target[i] = raw[i] } }
+
+        // defocus the outgoing front process, then focus the target
+        let defocused = postFocusRecord(post, psn: &previous, wid: wid, focus: false)
+        let focused = postFocusRecord(post, psn: &target, wid: wid, focus: true)
+        return defocused && focused
+    }
+
+    /// One focus-change event record: 0x01 focuses `wid` in the process, 0x02 defocuses it.
+    static func postFocusRecord(_ post: PostEventRecordFn, psn: inout [UInt8], wid: UInt32, focus: Bool) -> Bool {
+        var record = [UInt8](repeating: 0, count: 0xF8)
+        record[0x04] = 0xF8
+        record[0x08] = 0x0D
+        record[0x3C] = UInt8(wid & 0xFF)
+        record[0x3D] = UInt8((wid >> 8) & 0xFF)
+        record[0x3E] = UInt8((wid >> 16) & 0xFF)
+        record[0x3F] = UInt8((wid >> 24) & 0xFF)
+        record[0x8A] = focus ? 0x01 : 0x02
+        return psn.withUnsafeMutableBufferPointer { p in
+            record.withUnsafeMutableBufferPointer { r in
+                post(UnsafeMutableRawPointer(p.baseAddress!), r.baseAddress!) == 0
+            }
+        }
+    }
+
+    /// The window that has the user's keyboard: the front process and its
+    /// focused window.
+    static func userFocus() -> (psn: [UInt8], pid: pid_t, wid: UInt32)? {
+        guard let front = getFrontProcess, let pidOfPSN = getProcessPID else { return nil }
+        var psn = [UInt8](repeating: 0, count: 8)
+        let got = psn.withUnsafeMutableBufferPointer { front(UnsafeMutableRawPointer($0.baseAddress!)) == 0 }
+        guard got else { return nil }
+        var pid: pid_t = 0
+        let resolved = psn.withUnsafeBufferPointer { pidOfPSN(UnsafeRawPointer($0.baseAddress!), &pid) == noErr }
+        guard resolved, pid > 0,
+              let window = axElement(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute as String),
+              let wid = windowID(window)
+        else { return nil }
+        return (psn, pid, wid)
+    }
+
+    /// `activateWithoutRaise` for the length of one action. Routed input needs
+    /// the target focused, but that focus takes the user's keyboard with it, so
+    /// this waits for a pause in their typing first and the returned loan hands
+    /// their window its focus back. Nil when the target cannot be activated.
+    static func borrowFocus(pid: pid_t, wid: UInt32) -> FocusLoan? {
+        waitForUserPause()
+        let user = userFocus()
+        guard activateWithoutRaise(pid: pid, wid: wid) else { return nil }
+        return FocusLoan(pid: pid, wid: wid, user: user)
+    }
+}
+
+/// Focus lent to the agent's window by `SkyLight.borrowFocus`.
+struct FocusLoan {
+    let pid: pid_t
+    let wid: UInt32
+    let user: (psn: [UInt8], pid: pid_t, wid: UInt32)?
+
+    /// Give the user's window its keyboard focus back, once the target has
+    /// taken the routed events. Kept with the agent when there was nothing to
+    /// return to, when the user was in that very window, or when the action
+    /// opened a menu: an app closes its menus as soon as it loses focus.
+    func giveBack(afterKeys keys: Int = 0) {
+        guard let user, user.wid != wid, let post = SkyLight.postEventRecord,
+              let forPID = SkyLight.getProcessForPID
+        else { return }
+        // Posted keys are handled after they are posted; let the app finish
+        // them while it still has focus.
+        usleep(useconds_t(min(60 + keys * 2, 1500)) * 1000)
+        // A click's menu opens a moment after the click, so look a few times.
+        for attempt in 0..<(keys == 0 ? 8 : 1) {
+            if attempt > 0 { usleep(15_000) }
+            if menuOpen(in: pid) { return }
+        }
+        var psn = ProcessSerialNumber()
+        guard forPID(pid, &psn) == 0 else { return }
+        var target = [UInt8](repeating: 0, count: 8)
+        withUnsafeBytes(of: &psn) { raw in for i in 0..<8 { target[i] = raw[i] } }
+        var theirs = user.psn
+        _ = SkyLight.postFocusRecord(post, psn: &target, wid: wid, focus: false)
+        _ = SkyLight.postFocusRecord(post, psn: &theirs, wid: user.wid, focus: true)
+    }
+}
+
+/// Whether the app has a menu open. Context, pop-up and menu-bar menus are
+/// all windows at the pop-up menu level, whichever element owns them (a
+/// context menu sits under the text area it was opened on, for one).
+func menuOpen(in pid: pid_t) -> Bool {
+    let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    return windows.contains {
+        ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == menuLevel
+    }
+}
+
+/// Wait until the user has stopped typing (no modifier held, no key for
+/// 0.3 s, up to 10 s), so lending focus to the agent cannot catch their
+/// keystrokes. Reads the hardware state, which the agent's own posted events
+/// never reach.
+func waitForUserPause() {
+    let deadline = Date().addingTimeInterval(10)
+    let held: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand]
+    while Date() < deadline {
+        let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
+        if idle >= 0.3 && CGEventSource.flagsState(.hidSystemState).isDisjoint(with: held) { return }
+        usleep(25_000)
+    }
+}
+
+extension SkyLight {
+
+    /// Stamp the window-routing fields and deliver down both paths.
+    static func postMouse(
+        _ event: CGEvent, pid: pid_t, wid: UInt32, windowOrigin: CGPoint,
+        screen: CGPoint, clickState: Int64, button: Int64, subtype: Int64, groupID: Int64
+    ) {
+        guard let post = postToPid, let setField = setIntField, let setWindowLocation else { return }
+        let ptr = Unmanaged.passUnretained(event).toOpaque()
+        setWindowLocation(ptr, CGPoint(x: screen.x - windowOrigin.x, y: screen.y - windowOrigin.y))
+        let w = Int64(wid)
+        setField(ptr, 1, clickState)   // click state
+        setField(ptr, 3, button)       // button number
+        setField(ptr, 7, subtype)      // subtype: 3 touch for clicks, 0 for drags
+        setField(ptr, 51, w)           // window number
+        setField(ptr, 58, groupID)     // click-group id, coalesces the gesture
+        setField(ptr, 91, w)           // window under mouse pointer
+        setField(ptr, 92, w)           // ...that can handle this event
+        setField(ptr, 40, Int64(pid))  // target pid (Chromium synthetic filter)
+        post(pid, ptr)
+        event.postToPid(pid)
+    }
+}
+
+/// A window that background mouse events can be addressed to.
+struct WindowTarget {
+    let pid: pid_t
+    let wid: UInt32
+    let frame: CGRect
+    var origin: CGPoint { frame.origin }
+}
+
+func makeWindowTarget(pid: pid_t, window: AXUIElement) -> WindowTarget? {
+    guard let wid = SkyLight.windowID(window) else { return nil }
+    guard let origin = axPoint(window, kAXPositionAttribute as String) else { return nil }
+    guard let size = axSize(window, kAXSizeAttribute as String),
+          size.width > 0, size.height > 0
+    else { return nil }
+    return WindowTarget(pid: pid, wid: wid, frame: CGRect(origin: origin, size: size))
+}
+
+func windowTarget(for element: AXUIElement) -> WindowTarget? {
+    guard let pid = pidOf(element) else { return nil }
+    let window = axElement(element, kAXWindowAttribute as String)
+        ?? (axCopy(AXUIElementCreateApplication(pid), kAXWindowsAttribute as String) as? [AXUIElement])?.first
+    guard let window else { return nil }
+    return makeWindowTarget(pid: pid, window: window)
+}
+
+/// The frontmost on-screen window containing `point`.
+///
+/// `CGWindowListCopyWindowInfo` returns windows front to back, so the first
+/// hit is the one a person clicking there would reach.
+func windowTarget(under point: CGPoint) -> WindowTarget? {
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    guard let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+        return nil
+    }
+    for window in windows {
+        // These arrive as NSNumber, which does not bridge straight to pid_t or
+        // UInt32 — casting directly returns nil and the lookup silently fails.
+        guard let bounds = window[kCGWindowBounds as String] as? [String: Any],
+            let pidValue = window[kCGWindowOwnerPID as String] as? NSNumber,
+            let numberValue = window[kCGWindowNumber as String] as? NSNumber,
+            let x = (bounds["X"] as? NSNumber)?.doubleValue,
+            let y = (bounds["Y"] as? NSNumber)?.doubleValue,
+            let width = (bounds["Width"] as? NSNumber)?.doubleValue,
+            let height = (bounds["Height"] as? NSNumber)?.doubleValue
+        else { continue }
+        let pid = pid_t(pidValue.int32Value)
+        let number = numberValue.uint32Value
+        // Skip this process and the separate agent-cursor overlay, which sits
+        // above the click point by design and would steal hit-testing.
+        if pid == getpid() { continue }
+        let overlayName = Identity.current.agentCursorName
+        if let owner = window[kCGWindowOwnerName as String] as? String,
+           owner == overlayName || owner.hasPrefix(overlayName)
+        {
+            continue
+        }
+        if let app = NSRunningApplication(processIdentifier: pid),
+           app.bundleIdentifier == Identity.current.agentCursorBundleId
+        {
+            continue
+        }
+        if CGRect(x: x, y: y, width: width, height: height).contains(point) {
+            return WindowTarget(
+                pid: pid,
+                wid: number,
+                frame: CGRect(x: x, y: y, width: width, height: height)
+            )
+        }
+    }
+    return nil
+}
+
+func windowTarget(forPid pid: pid_t, containing point: CGPoint? = nil) -> WindowTarget? {
+    let windows = axApplicationWindows(AXUIElementCreateApplication(pid))
+    if let point {
+        for window in windows {
+            guard let target = makeWindowTarget(pid: pid, window: window) else { continue }
+            if target.frame.contains(point) {
+                return target
+            }
+        }
+    }
+    guard let window = windows.first else { return nil }
+    return makeWindowTarget(pid: pid, window: window)
+}
+
+/// Whether an element lives inside rendered web content.
+///
+/// Chromium exposes AXPress on web elements and returns success without doing
+/// anything, so callers need to know when to bypass it and click for real.
+func isInWebContent(_ element: AXUIElement) -> Bool {
+    var node: AXUIElement? = element
+    while let current = node {
+        if let role = axString(current, kAXRoleAttribute as String),
+           role == "AXWebArea" { return true }
+        node = axElement(current, kAXParentAttribute as String)
+    }
+    return false
+}
+
+/// Centre of the part of an element that is actually on screen.
+///
+/// A scrollable element reports its *content* frame, which can be far taller
+/// than the window showing it — the raw centre of a long document's text area
+/// lands below the window entirely, and the click misses. Clipping to the
+/// window keeps the point somewhere clickable.
+func visibleCenter(of element: AXUIElement) -> CGPoint? {
+    guard let position = axPoint(element, kAXPositionAttribute as String),
+          let size = axSize(element, kAXSizeAttribute as String) else { return nil }
+    let elementRect = CGRect(origin: position, size: size)
+    guard let target = windowTarget(for: element), !target.frame.isEmpty else {
+        return CGPoint(x: elementRect.midX, y: elementRect.midY)
+    }
+    let visible = elementRect.intersection(target.frame)
+    // Entirely off-window (scrolled away / off-screen) — no clickable target.
+    guard !visible.isNull, !visible.isEmpty else { return nil }
+    return CGPoint(x: visible.midX, y: visible.midY)
+}
+
+var clickGroupCounter: Int64 = 0x4000
+
+/// Background click. Returns false if the SkyLight path is unavailable, so the
+/// caller can fall back to the cursor-moving global tap.
+func backgroundClick(_ target: WindowTarget, at point: CGPoint, clickCount: Int) -> Bool {
+    guard SkyLight.available else { return false }
+    CursorOverlay.shared.press(at: point)
+    guard let loan = SkyLight.borrowFocus(pid: target.pid, wid: target.wid) else { return false }
+    defer { loan.giveBack() }
+    usleep(80_000)
+
+    clickGroupCounter += 1
+    let group = clickGroupCounter
+    let src = agentEventSource()
+
+    // A background window has stale cursor-tracking state, so a bare mouseDown
+    // hit-tests "outside" the control and never fires.
+    if let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+        SkyLight.postMouse(move, pid: target.pid, wid: target.wid, windowOrigin: target.origin,
+                           screen: point, clickState: 0, button: 0, subtype: 3, groupID: group)
+    }
+    usleep(12_000)
+    var delivered = false
+    guard clickCount > 0 else { return false }
+    for i in 1...clickCount {
+        if let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) {
+            SkyLight.postMouse(down, pid: target.pid, wid: target.wid, windowOrigin: target.origin,
+                               screen: point, clickState: Int64(i), button: 0, subtype: 3, groupID: group)
+            delivered = true
+        }
+        usleep(28_000)
+        if let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
+            SkyLight.postMouse(up, pid: target.pid, wid: target.wid, windowOrigin: target.origin,
+                               screen: point, clickState: Int64(i), button: 0, subtype: 3, groupID: group)
+            delivered = true
+        }
+        if i < clickCount { usleep(80_000) }
+    }
+    return delivered
+}
+
+func backgroundScroll(_ target: WindowTarget, at point: CGPoint, dx: Int32, dy: Int32, steps: Int) -> Bool {
+    guard SkyLight.available, let post = SkyLight.postToPid, let setField = SkyLight.setIntField,
+          let setWindowLocation = SkyLight.setWindowLocation
+    else { return false }
+    CursorOverlay.shared.show(at: point)
+    guard let loan = SkyLight.borrowFocus(pid: target.pid, wid: target.wid) else { return false }
+    defer { loan.giveBack() }
+    usleep(80_000)
+    clickGroupCounter += 1
+    let group = clickGroupCounter
+
+    // Prime the window's hit-test location. A background window keeps a stale
+    // one, and the wheel then lands on nothing even though it is delivered.
+    if let move = CGEvent(mouseEventSource: agentEventSource(),
+                          mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+        SkyLight.postMouse(move, pid: target.pid, wid: target.wid, windowOrigin: target.origin,
+                           screen: point, clickState: 0, button: 0, subtype: 3, groupID: group)
+    }
+    usleep(12_000)
+
+    let local = CGPoint(x: point.x - target.origin.x, y: point.y - target.origin.y)
+    var delivered = 0
+    for _ in 0..<max(1, steps) {
+        guard let wheel = CGEvent(scrollWheelEvent2Source: agentEventSource(),
+                                  units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
+        else { continue }
+        // Scroll events are created at (0, 0) and the receiver hit-tests the
+        // wheel against the event location, so it must be anchored at the
+        // target. Missing this is why a delivered scroll appears to do nothing.
+        wheel.location = point
+
+        let ptr = Unmanaged.passUnretained(wheel).toOpaque()
+        setWindowLocation(ptr, local)
+        let w = Int64(target.wid)
+        setField(ptr, 51, w)
+        setField(ptr, 91, w)
+        setField(ptr, 92, w)
+        setField(ptr, 40, Int64(target.pid))
+        post(target.pid, ptr)
+        wheel.postToPid(target.pid)
+        delivered += 1
+        usleep(30_000)
+    }
+    return delivered > 0
+}
+
+func backgroundRightClick(_ target: WindowTarget, at point: CGPoint) -> Bool {
+    guard SkyLight.available else { return false }
+    CursorOverlay.shared.press(at: point)
+    guard let loan = SkyLight.borrowFocus(pid: target.pid, wid: target.wid) else { return false }
+    defer { loan.giveBack() }
+    usleep(80_000)
+    clickGroupCounter += 1
+    let group = clickGroupCounter
+    let src = agentEventSource()
+    // Prime hit-testing the same way left-click and scroll do; a bare
+    // rightMouseDown against a background window often lands outside the control.
+    if let moved = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+        SkyLight.postMouse(moved, pid: target.pid, wid: target.wid, windowOrigin: target.origin,
+                           screen: point, clickState: 0, button: 0, subtype: 3, groupID: group)
+    }
+    usleep(12_000)
+    var delivered = false
+    if let down = CGEvent(mouseEventSource: src, mouseType: .rightMouseDown, mouseCursorPosition: point, mouseButton: .right) {
+        SkyLight.postMouse(down, pid: target.pid, wid: target.wid, windowOrigin: target.origin,
+                           screen: point, clickState: 1, button: 1, subtype: 3, groupID: group)
+        delivered = true
+    }
+    usleep(28_000)
+    if let up = CGEvent(mouseEventSource: src, mouseType: .rightMouseUp, mouseCursorPosition: point, mouseButton: .right) {
+        SkyLight.postMouse(up, pid: target.pid, wid: target.wid, windowOrigin: target.origin,
+                           screen: point, clickState: 1, button: 1, subtype: 3, groupID: group)
+        delivered = true
+    }
+    return delivered
+}
+
+func backgroundDrag(_ target: WindowTarget, from start: CGPoint, to end: CGPoint) -> Bool {
+    guard SkyLight.available else { return false }
+    // SkyLight posts are addressed to one window. A mouseUp aimed at another
+    // window (or the desktop) would still be delivered to `target`, so refuse
+    // cross-window background drags instead of mis-routing the release.
+    if !target.frame.contains(end) {
+        guard let dest = windowTarget(under: end), dest.wid == target.wid, dest.pid == target.pid else {
+            return false
+        }
+    }
+    CursorOverlay.shared.press(at: start)
+    guard let loan = SkyLight.borrowFocus(pid: target.pid, wid: target.wid) else { return false }
+    defer { loan.giveBack() }
+    usleep(80_000)
+    clickGroupCounter += 1
+    let group = clickGroupCounter
+    let src = agentEventSource()
+    var delivered = false
+
+    func send(_ type: CGEventType, _ point: CGPoint, _ clickState: Int64, _ subtype: Int64) {
+        guard let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+        else { return }
+        SkyLight.postMouse(e, pid: target.pid, wid: target.wid, windowOrigin: target.origin,
+                           screen: point, clickState: clickState, button: 0, subtype: subtype, groupID: group)
+        delivered = true
+    }
+
+    send(.mouseMoved, start, 0, 3)
+    usleep(12_000)
+    send(.leftMouseDown, start, 1, 3)
+    usleep(28_000)
+    // Drags carry the normal subtype rather than touch.
+    let steps = 24
+    for i in 1...steps {
+        let t = Double(i) / Double(steps)
+        let step = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+        send(.leftMouseDragged, step, 1, 0)
+        if i % 4 == 0 { CursorOverlay.shared.glide(at: step) }
+        usleep(15_000)
+    }
+    usleep(40_000)
+    send(.leftMouseUp, end, 1, 3)
+    CursorOverlay.shared.press(at: end)
+    return delivered
+}
+
+/// Plain per-process click, for when SkyLight window routing is unavailable.
+/// The app hit-tests the event's screen location itself; the cursor stays put.
+func postClick(at point: CGPoint, clickCount: Int = 1, pid: pid_t) {
+    CursorOverlay.shared.press(at: point)
+    let src = agentEventSource()
+    for i in 1...clickCount {
+        let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left)
+        let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+        down?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
+        up?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
+        post(down, to: pid)
+        post(up, to: pid)
+        if i < clickCount { usleep(80_000) }
+    }
+}
+
+/// Build the keystrokes for `text` and hand each one to `deliver`, which
+/// decides where it goes: a single process (the agent) or the global HID tap
+/// (remote control).
+func synthesizeTypedText(_ text: String, deliver: (CGEvent?) -> Void) {
+    let src = agentEventSource()
+    // Send in small UTF-16 chunks: keyboardSetUnicodeString has a length cap,
+    // and per-chunk events keep long strings from being dropped.
+    for chunk in Array(text).chunked(into: 16) {
+        var utf16 = Array(String(chunk).utf16)
+        guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else { continue }
+        down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
+        up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
+        deliver(down)
+        deliver(up)
+        usleep(8_000)
+    }
+}
+
+/// Keys posted to a process reach its key window, which it only has while it
+/// is focused. Lend it focus for the keystrokes and hand it back after, so the
+/// user's own typing keeps going to their window. Without the private focus
+/// calls the keys are posted as before.
+func withKeyboardFocus(pid: pid_t, window: AXUIElement?, keys: Int, _ body: () -> Void) {
+    let app = AXUIElementCreateApplication(pid)
+    let target = window ?? axElement(app, kAXFocusedWindowAttribute as String)
+        ?? axApplicationWindows(app).first
+    guard SkyLight.available, let target, let wid = SkyLight.windowID(target),
+          let loan = SkyLight.borrowFocus(pid: pid, wid: wid)
+    else {
+        body()
+        return
+    }
+    usleep(40_000)
+    body()
+    loan.giveBack(afterKeys: keys)
+}
+
+func typeText(_ text: String, pid: pid_t) {
+    synthesizeTypedText(text) { post($0, to: pid) }
+}
+
+extension Array {
+    func chunked(into size: Int) -> [[Element]] {
+        stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
+    }
+}
+
+// MARK: - Key names
+//
+// The same names are accepted on every platform (see keys.rs in the Rust
+// server). Named keys map to fixed virtual key codes; characters resolve
+// through the user's current keyboard layout so that "z" on a German layout,
+// or "/" on AZERTY, presses the key that actually produces it. The ANSI table
+// is the fallback when the layout cannot be read.
+
+/// Fixed-position keys: their codes do not depend on the layout.
+let namedKeyCodes: [String: CGKeyCode] = [
+    "return": 36, "enter": 36, "tab": 48, "space": 49, "spacebar": 49,
+    // "delete" is the Mac key of that name, which deletes backwards.
+    "delete": 51, "backspace": 51, "del": 51,
+    "forwarddelete": 117, "fwddelete": 117, "deleteforward": 117,
+    "escape": 53, "esc": 53,
+    "left": 123, "leftarrow": 123, "arrowleft": 123,
+    "right": 124, "rightarrow": 124, "arrowright": 124,
+    "down": 125, "downarrow": 125, "arrowdown": 125,
+    "up": 126, "uparrow": 126, "arrowup": 126,
+    "home": 115, "end": 119, "pageup": 116, "pgup": 116, "pagedown": 121, "pgdn": 121, "pgdown": 121,
+    // Insert shares the Help key's code on Mac keyboards.
+    "insert": 114, "ins": 114, "help": 114,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100,
+    "f9": 101, "f10": 109, "f11": 103, "f12": 111, "f13": 105, "f14": 107, "f15": 113,
+    "f16": 106, "f17": 64, "f18": 79, "f19": 80, "f20": 90,
+]
+
+/// Keypad keys, looked up after stripping a numpad/keypad/kp prefix.
+let numpadKeyCodes: [String: CGKeyCode] = [
+    "0": 82, "1": 83, "2": 84, "3": 85, "4": 86, "5": 87, "6": 88, "7": 89, "8": 91, "9": 92,
+    "add": 69, "plus": 69, "+": 69,
+    "subtract": 78, "minus": 78, "-": 78, "": 78,
+    "multiply": 67, "times": 67, "*": 67,
+    "divide": 75, "/": 75,
+    "decimal": 65, "period": 65, "dot": 65, ".": 65,
+    "enter": 76, "return": 76,
+    "equal": 81, "equals": 81, "=": 81,
+]
+
+/// Spelled-out punctuation, for models that avoid sending bare symbols.
+let punctuationNames: [String: Character] = [
+    "minus": "-", "hyphen": "-", "dash": "-", "equal": "=", "equals": "=", "plus": "+",
+    "leftbracket": "[", "bracketleft": "[", "openbracket": "[",
+    "rightbracket": "]", "bracketright": "]", "closebracket": "]",
+    "backslash": "\\", "semicolon": ";", "quote": "'", "apostrophe": "'", "singlequote": "'",
+    "comma": ",", "period": ".", "dot": ".", "fullstop": ".", "slash": "/", "forwardslash": "/",
+    "grave": "`", "backtick": "`", "backquote": "`",
+]
+
+/// US ANSI positions, used when the current layout cannot be read.
+let ansiKeyCodes: [Character: CGKeyCode] = [
+    "a": 0, "b": 11, "c": 8, "d": 2, "e": 14, "f": 3, "g": 5, "h": 4, "i": 34, "j": 38,
+    "k": 40, "l": 37, "m": 46, "n": 45, "o": 31, "p": 35, "q": 12, "r": 15, "s": 1,
+    "t": 17, "u": 32, "v": 9, "w": 13, "x": 7, "y": 16, "z": 6,
+    "0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25,
+    "-": 27, "=": 24, "[": 33, "]": 30, "\\": 42, ";": 41, "'": 39, ",": 43, ".": 47,
+    "/": 44, "`": 50,
+]
+
+enum KeySpec: Equatable {
+    case code(CGKeyCode)
+    case character(Character)
+}
+
+/// Parse a press_key name. nil means the name is not recognised.
+func parseKeyName(_ raw: String) -> KeySpec? {
+    if raw.count == 1, let only = raw.first {
+        switch only {
+        case " ": return .code(49)
+        case "\n", "\r": return .code(36)
+        case "\t": return .code(48)
+        default: return .character(only)
+        }
+    }
+    // Case-insensitive, and "Page_Down" / "page down" / "page-down" all match.
+    let compact = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        .filter { $0 != "_" && $0 != " " }
+    for prefix in ["numpad", "keypad", "kp"] where compact.hasPrefix(prefix) {
+        var rest = String(compact.dropFirst(prefix.count))
+        while rest.hasPrefix("-") && rest.count > 1 { rest.removeFirst() }
+        if rest == "-" { rest = "" }
+        return numpadKeyCodes[rest].map { .code($0) }
+    }
+    let name = compact.filter { $0 != "-" }
+    if let code = namedKeyCodes[name] { return .code(code) }
+    if let character = punctuationNames[name] { return .character(character) }
+    return nil
+}
+
+/// Map every character the current keyboard layout can type (unshifted or with
+/// Shift) to the key that types it. Text Input Sources must be read on the main
+/// thread on macOS 14 and later.
+func currentLayoutKeyMap() -> [String: (code: CGKeyCode, shift: Bool)] {
+    var map: [String: (code: CGKeyCode, shift: Bool)] = [:]
+    let build = {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
+            ?? TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+            let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+        else { return }
+        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue()
+        guard let bytes = CFDataGetBytePtr(data) else { return }
+        let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
+        let keyboardType = UInt32(LMGetKbdType())
+        let shiftState = UInt32((shiftKey >> 8) & 0xFF)
+        for code in 0..<128 {
+            for (shift, state) in [(false, UInt32(0)), (true, shiftState)] {
+                var deadKeys: UInt32 = 0
+                var length = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                let status = UCKeyTranslate(
+                    layout, UInt16(code), UInt16(kUCKeyActionDown), state, keyboardType,
+                    OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeys, chars.count, &length, &chars)
+                guard status == noErr, length > 0 else { continue }
+                let typed = String(utf16CodeUnits: chars, count: length)
+                // Lowest key code wins, which prefers the main block over the keypad.
+                if map[typed] == nil { map[typed] = (CGKeyCode(code), shift) }
+            }
+        }
+    }
+    if Thread.isMainThread { build() } else { DispatchQueue.main.sync(execute: build) }
+    return map
+}
+
+/// Resolve a key name to a key code plus whether Shift must be held.
+func resolveKey(_ key: String) -> Result<(code: CGKeyCode, shift: Bool), String> {
+    guard let spec = parseKeyName(key) else {
+        return .failure("unknown key: \(key) — use a single character or a named key (return, pageup, f5, comma, numpad1, …)")
+    }
+    switch spec {
+    case .code(let code):
+        return .success((code, false))
+    case .character(let raw):
+        // Letters name the key, not the case: "S" with cmd is cmd+s, as before.
+        let character = raw.isLetter ? Character(raw.lowercased()) : raw
+        if let hit = currentLayoutKeyMap()[String(character)] { return .success(hit) }
+        if let code = ansiKeyCodes[character] { return .success((code, false)) }
+        return .failure("'\(key)' is not on the current keyboard layout")
+    }
+}
+
+/// Key-press counterpart of `synthesizeTypedText`. Returns a message when the
+/// key or a modifier cannot be resolved, and nothing when it was sent.
+func synthesizeKeyPress(_ key: String, modifiers: [String], deliver: (CGEvent?) -> Void) -> String? {
+    var flags: CGEventFlags = []
+    for m in modifiers.map({ $0.lowercased() }) {
+        switch m {
+        case "cmd", "command": flags.insert(.maskCommand)
+        case "shift": flags.insert(.maskShift)
+        case "alt", "option": flags.insert(.maskAlternate)
+        case "ctrl", "control": flags.insert(.maskControl)
+        case "fn": flags.insert(.maskSecondaryFn)
+        default: return "unknown modifier: \(m)"
+        }
+    }
+    let resolved: (code: CGKeyCode, shift: Bool)
+    switch resolveKey(key) {
+    case .failure(let message): return message
+    case .success(let hit): resolved = hit
+    }
+    if resolved.shift { flags.insert(.maskShift) }
+    let src = CGEventSource(stateID: .privateState)
+    let down = CGEvent(keyboardEventSource: src, virtualKey: resolved.code, keyDown: true)
+    let up = CGEvent(keyboardEventSource: src, virtualKey: resolved.code, keyDown: false)
+    down?.flags = flags
+    up?.flags = flags
+    deliver(down)
+    deliver(up)
+    return nil
+}
+
+func pressKey(_ key: String, modifiers: [String], pid: pid_t) -> String? {
+    synthesizeKeyPress(key, modifiers: modifiers) { $0?.postToPid(pid) }
+}
+
+// MARK: - Tool implementations
+
+func toolListApps() -> String {
+    var out: [String] = []
+    let apps = NSWorkspace.shared.runningApplications
+        .filter { $0.activationPolicy == .regular }
+        .sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
+
+    // Several instances of one app (two Chrome profiles, say) share a name and
+    // bundle id: each such row also carries its main window title, and a closing
+    // note says how a name resolves, as the Rust server does (#29).
+    let key = { (app: NSRunningApplication) in app.bundleIdentifier ?? app.localizedName ?? "?" }
+    var instances: [String: [pid_t]] = [:]
+    for app in apps { instances[key(app), default: []].append(app.processIdentifier) }
+
+    for app in apps {
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        let windows = axApplicationWindows(ax)
+        var line = "\(app.localizedName ?? "?")  [\(app.bundleIdentifier ?? "-")]  pid=\(app.processIdentifier)  windows=\(windows.count)"
+        if instances[key(app)]!.count > 1 {
+            let main = axElement(ax, kAXMainWindowAttribute as String) ?? windows.first
+            if let title = main.flatMap({ axString($0, kAXTitleAttribute as String) }), !title.isEmpty {
+                let escaped = truncate(title, 80)
+                    .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+                line += "  window=\"\(escaped)\""
+            }
+        }
+        if app.isActive { line += "  FRONTMOST" }
+        out.append(line)
+    }
+    var noted: Set<String> = []
+    for app in apps {
+        let pids = instances[key(app)]!
+        guard pids.count > 1, noted.insert(key(app)).inserted else { continue }
+        out.append("note: \(pids.count) instances of \(app.localizedName ?? key(app)) are running (pids "
+            + pids.map(String.init).joined(separator: ", ")
+            + "); by name, get_app_state picks the frontmost one with windows, so pass the pid to choose")
+    }
+    return out.isEmpty ? "No apps found." : out.joined(separator: "\n")
+}
+
+/// Resolve an installed application without launching it. Accept a bundle id,
+/// an application path, or the same human name Finder/Launch Services uses.
+func installedAppURL(_ query: String) -> URL? {
+    let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty else { return nil }
+    let expanded = NSString(string: value).expandingTildeInPath
+    if FileManager.default.fileExists(atPath: expanded) {
+        let url = URL(fileURLWithPath: expanded)
+        return url.pathExtension.lowercased() == "app" ? url : nil
+    }
+    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: value) { return url }
+    if let path = NSWorkspace.shared.fullPath(forApplication: value) { return URL(fileURLWithPath: path) }
+    return nil
+}
+
+/// Launch an installed app without stealing focus by default. `activate: true`
+/// is explicit and therefore subject to the background-only foreground guard.
+func toolOpenApp(_ args: [String: Any]) -> String {
+    guard let query = args["app"] as? String, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        return "error: missing required argument 'app'"
+    }
+    let activate = (args["activate"] as? Bool) ?? false
+    if activate, BackgroundOnly.isEnabled { return BackgroundOnly.refusal("open and activate an app") }
+
+    if let running = resolveApp(query)?.app {
+        if let refusal = PolicyStore.checkApp(running) { return refusal }
+        if activate {
+            DispatchQueue.main.sync { running.activate(options: []) }
+            return "opened and activated \(running.localizedName ?? query) (already running, pid \(running.processIdentifier))"
+        }
+        return "\(running.localizedName ?? query) is already running in the background (pid \(running.processIdentifier))"
+    }
+
+    guard let url = installedAppURL(query) else {
+        return "error: no installed app matching \(query) — pass an app name, bundle id, or .app path"
+    }
+    let bundle = Bundle(url: url)
+    let name = bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+        ?? bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
+        ?? url.deletingPathExtension().lastPathComponent
+    let id = bundle?.bundleIdentifier ?? name
+    if let refusal = PolicyStore.checkApp(name: name, id: id) { return refusal }
+
+    do {
+        let options: NSWorkspace.LaunchOptions = activate ? [] : [.withoutActivation]
+        let app = try DispatchQueue.main.sync {
+            try NSWorkspace.shared.launchApplication(at: url, options: options, configuration: [:])
+        }
+        return "opened \(name) \(activate ? "and activated it" : "in the background") (pid \(app.processIdentifier))"
+    } catch {
+        return "error: could not open \(name): \(error.localizedDescription)"
+    }
+}
+
+/// `max_width` for screenshot and zoom, bounded like the Rust server. 0 keeps
+/// full resolution.
+func clampedMaxWidth(_ args: [String: Any]) -> Int {
+    min(max((args["max_width"] as? Int) ?? 1400, 0), 8000)
+}
+
+/// The arguments of the latest successful get_app_state, which `return_state`
+/// repeats after an action: element ids only ever come from that snapshot, so
+/// it is the app the action was aimed at. Pinned to the pid it resolved to.
+var lastAppStateArgs: [String: Any]?
+
+/// Tools that act on an app and accept `return_state`.
+let statefulActions: Set<String> = [
+    "click", "type_text", "press_key", "scroll", "right_click", "drag", "set_value", "hover", "select_text",
+    "edit_text",
+]
+
+func toolGetAppState(_ args: [String: Any]) -> String {
+    guard let query = args["app"] as? String else { return "error: missing required argument 'app'" }
+    guard let resolved = resolveApp(query) else { return "error: no running app matching \(query)" }
+    if let refusal = PolicyStore.checkApp(resolved.app) { return refusal }
+    let ocrMode = ((args["ocr"] as? String) ?? "auto").lowercased()
+    guard ["auto", "always", "never"].contains(ocrMode) else { return "error: ocr must be auto, always or never" }
+    var remembered = args
+    remembered["app"] = String(resolved.app.processIdentifier)
+    remembered["query"] = nil
+    lastAppStateArgs = remembered
+
+    let app = resolved.app
+    // Same bounds as the Rust server: a huge depth or budget can walk an
+    // Electron app's tree for minutes and blow the client's context.
+    let maxDepth = min(max((args["max_depth"] as? Int) ?? 18, 1), 60)
+    let budget = min(max((args["max_elements"] as? Int) ?? 800, 1), 5000)
+    // A query narrows what is printed, not what is read: walking only
+    // max_elements and then filtering would miss every match past the cap and
+    // still report "no match". max_elements caps the matches printed instead.
+    let filterQuery = ((args["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let walkBudget = filterQuery.isEmpty ? budget : queryWalkElements
+
+    Registry.reset()
+    Registry.targetPid = app.processIdentifier
+    // An Electron app builds its tree only once asked (see FullTreeRequest).
+    let justAsked = FullTreeRequest.ask(app.processIdentifier)
+    let ax = AXUIElementCreateApplication(app.processIdentifier)
+    let all = axApplicationWindows(ax)
+    var windows = Array(all.enumerated())
+
+    var header = "\(app.localizedName ?? "?") [\(app.bundleIdentifier ?? "-")] pid=\(app.processIdentifier) frontmost=\(app.isActive) windows=\(all.count)"
+    if let note = resolved.note { header += "\nnote: \(note)" }
+
+    // Narrow to one window. "agent" is the Chrome window this server owns, which
+    // keeps the tree (and any clicks derived from it) off the user's own tabs.
+    var dialogOpen = false
+    var dialogNames: [String] = []
+    if let scope = args["window"] {
+        if let name = scope as? String, name == "agent" {
+            guard let agent = Chrome.agentAXWindow() else {
+                return header + "\n\n(no agent window yet — call browser_open_tab first)"
+            }
+            windows = [(0, agent.element)]
+            Registry.targetPid = agent.pid
+            header += "\nscope: agent window only"
+        } else if let index = scope as? Int {
+            guard index >= 0, index < all.count else {
+                return header + "\n\n(window \(index) is out of range)"
+            }
+            windows = [(index, all[index])]
+            header += "\nscope: window \(index) only"
+        }
+    } else {
+        // An alert or modal window blocks every other window of the app.
+        let blocking = blockingWindows(ax, all)
+        if !blocking.isEmpty, blocking.count < all.count {
+            windows = windows.filter { entry in blocking.contains { CFEqual($0, entry.element) } }
+            dialogOpen = true
+            dialogNames = windows.map { entry in
+                dialogLabel(axString(entry.element, kAXSubroleAttribute as String) ?? "Window",
+                            axString(entry.element, kAXTitleAttribute as String), in: "window \(entry.offset)")
+            }
+        }
+    }
+
+    if windows.isEmpty {
+        // A hidden app (Cmd+H) can list no windows for a moment, such as
+        // right after it was hidden mid-animation.
+        if app.isHidden {
+            return header + "\n\n(\(app.localizedName ?? "the app") is hidden and lists no windows right now; call get_app_state again in a moment, or activate_app to show it in front of the user)"
+        }
+        return header + "\n\n(this process has no accessibility windows — if you expected one, another instance of the same app may own it; check list_apps)"
+    }
+
+    func read() -> (OutlineWalk, Bool) {
+        // Each read starts the ids over; only the last one's ids are handed out.
+        let target = Registry.targetPid
+        Registry.reset()
+        Registry.targetPid = target
+        let walk = OutlineWalk(maxDepth: maxDepth, budget: walkBudget, offscreen: (args["offscreen"] as? Bool) ?? false)
+        var narrowed = false
+        for (i, w) in windows {
+            let title = axString(w, kAXTitleAttribute as String) ?? "<untitled>"
+            let minimized = axBool(w, kAXMinimizedAttribute as String) == true
+            walk.lines.append("── window \(i): \"\(title)\"" + (minimized ? " (minimized)" : ""))
+            let start = walk.lines.count
+            walk.walk(w, depth: 1, clip: nil)
+            if walk.narrowToDialogs(from: start) { narrowed = true }
+        }
+        return (walk, narrowed)
+    }
+    var (walk, narrowed) = read()
+    // A background Electron window can take seconds to build its tree. Look
+    // again briefly; if it is still building, say so rather than block, and
+    // do not mistake the empty window for an app that needs OCR.
+    var stillBuilding = false
+    if walk.appControls == 0, FullTreeRequest.mayStillBeBuilding(app.processIdentifier) {
+        let deadline = Date().addingTimeInterval(justAsked ? 1.5 : 0.5)
+        while walk.appControls == 0, Date() < deadline {
+            usleep(300_000)
+            (walk, narrowed) = read()
+        }
+        stillBuilding = walk.appControls == 0
+    }
+    if narrowed {
+        dialogOpen = true
+        dialogNames += walk.dialogNames
+    }
+    // Watched from here on, so return_state can tell background notifications apart.
+    _ = AXEventMonitor.shared.watch(app.processIdentifier)
+    AXEventMonitor.shared.watchWebAreas(walk.webAreas, pid: app.processIdentifier)
+    var lines = walk.lines
+    if walk.budget <= 0 {
+        lines.append("… element budget reached; raise max_elements for more")
+    }
+    if walk.skipped > 0 {
+        lines.append("… \(walk.skipped) off-screen elements skipped; scroll, or pass offscreen=true to list them")
+    }
+    if stillBuilding {
+        header += "\nnote: this app builds its accessibility tree on request and is still doing so; call get_app_state again in a few seconds"
+    }
+    if dialogOpen {
+        header += "\n" + dialogNote(dialogNames)
+    }
+
+    // Apps that describe themselves poorly (Spotify, games, canvases) get their
+    // on-screen text read with OCR, listed with ids like any element.
+    lastReadUsedOCR = false
+    if ocrMode == "always" || (ocrMode == "auto" && walk.appControls == 0 && !walk.depthLimited && !stillBuilding) {
+        let focused = axElement(ax, kAXFocusedWindowAttribute as String)
+        let window = windows.first { entry in focused.map { CFEqual($0, entry.element) } == true }?.element
+            ?? windows[0].element
+        switch ScreenText.read(pid: app.processIdentifier, window: window, labelled: walk.labelled,
+                               limit: min(max(walk.budget, 0), 400)) {
+        case .success(let found):
+            lastReadUsedOCR = true
+            if !found.isEmpty {
+                lines.append("── on-screen text (OCR)")
+                lines += found
+            }
+        case .failure(let reason):
+            if reason == ScreenText.preparingMessage {
+                header += "\nnote: \(reason)"
+            } else if ocrMode == "always" {
+                header += "\nnote: OCR unavailable: \(reason)"
+            }
+        }
+    }
+
+    // A filtered outline keeps the same ids: every element was registered while
+    // walking, only the printout is narrowed. Section headers stay for context.
+    if !filterQuery.isEmpty {
+        return header + filterAppState(lines, query: filterQuery, limit: budget, incomplete: walk.budget <= 0,
+                                       skippedOffscreen: walk.skipped > 0)
+    }
+    return header + "\n\n" + lines.joined(separator: "\n")
+}
+
+/// How many elements a read with a `query` may walk (the Rust server's
+/// QUERY_WALK_ELEMENTS); `max_elements` caps the matches printed instead.
+let queryWalkElements = 5000
+
+/// The filter line and filtered body of an outline, matching the Rust server's
+/// `filter_app_state`. A walk that ran out of budget is reported as an
+/// incomplete search, never as a definitive empty result.
+func filterAppState(_ lines: [String], query: String, limit: Int, incomplete: Bool, skippedOffscreen: Bool) -> String {
+    let needle = query.lowercased()
+    let budgetMarker = { (line: String) in line.hasPrefix("… element budget reached") }
+    let context = { (line: String) in line.hasPrefix("── ") || (line.hasPrefix("… ") && !budgetMarker(line)) }
+    var count = 0
+    var shown: [String] = []
+    for line in lines {
+        if context(line) {
+            shown.append(line)
+        } else if !budgetMarker(line), line.lowercased().contains(needle) {
+            count += 1
+            if count <= limit { shown.append(line) }
+        }
+    }
+    var out = "\nfilter: \"\(query)\" — \(count) matching element\(count == 1 ? "" : "s")"
+    if count > limit {
+        out += ", showing the first \(limit); raise max_elements to see the rest"
+    }
+    if incomplete {
+        out += "\nnote: the read stopped at \(queryWalkElements) elements before the end of the app, so elements past "
+            + "that point were not searched; read a smaller part of it (a dialog, or one window) to search the rest"
+    }
+    if count == 0 {
+        // The section headers still say what was read (#44).
+        let sections = lines.filter { $0.hasPrefix("── ") }
+        if !sections.isEmpty { out += "\n\n" + sections.joined(separator: "\n") }
+        if incomplete {
+            return out + "\n\n(no match among the elements read; the search is incomplete, so this does not mean the control is absent)"
+        }
+        if skippedOffscreen {
+            return out + "\n\n(no on-screen element matches; off-screen elements were not searched: pass offscreen=true to include them, "
+                + "or scroll the content into view)"
+        }
+        return out + "\n\n(no elements match; drop the query or scroll the content into view)"
+    }
+    return out + "\n\n" + shown.joined(separator: "\n")
+}
+
+/// Whether the last get_app_state read text with OCR. Such an app may change
+/// only its pixels, so settling after an action also watches the window image.
+var lastReadUsedOCR = false
+
+/// Which process should receive synthetic input.
+///
+/// Order matters: an element knows its own owner, an explicit `app` argument is
+/// the caller's intent, and the last inspected app is the sensible default.
+/// Returning nil means global delivery, which moves the real cursor.
+/// An explicit `app` that does not resolve is an error — never fall through.
+func resolveTargetPid(_ args: [String: Any], element: AXUIElement? = nil) -> Result<pid_t?, String> {
+    if let element, let pid = pidOf(element) { return .success(pid) }
+    if let query = args["app"] as? String {
+        guard let resolved = resolveApp(query) else {
+            return .failure("error: no running app matching \(query)")
+        }
+        return .success(resolved.app.processIdentifier)
+    }
+    return .success(Registry.targetPid)
+}
+
+func toolClick(_ args: [String: Any]) -> String {
+    let clickCount = (args["click_count"] as? Int) ?? 1
+    guard clickCount > 0, clickCount <= 3 else {
+        return "error: click_count must be an integer between 1 and 3"
+    }
+
+    if let id = args["element_id"] as? String {
+        if let text = Registry.text(id) { return clickText(id, text, clickCount: clickCount) }
+        let el: AXUIElement
+        switch Registry.fresh(id) {
+        case .failure(let message):
+            return message
+        case .success(let fresh):
+            el = fresh
+        }
+        // Prefer the semantic action; it works even when the element is scrolled
+        // out of view or overlapped, where a synthetic click would hit the wrong thing.
+        //
+        // Web content is the exception: Blink reports AXPress as supported and
+        // returns success, but does not act on it — a link "pressed" this way
+        // never navigates. Inside a web area, go straight to a real click.
+        // Show the pointer before acting, not after: AXPress returns early, so
+        // placing this later meant the overlay never appeared for the common
+        // case of pressing a button.
+        // Point the overlay at the element's own frame, not its visible rect:
+        // visibleCenter is nil whenever the window is occluded, which is the
+        // normal case for background control and meant the pointer never showed.
+        if let origin = axPoint(el, kAXPositionAttribute as String),
+            let size = axSize(el, kAXSizeAttribute as String), size.width > 0, size.height > 0
+        {
+            AgentCursor.shared.press(
+                at: CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+            )
+        }
+        if axActions(el).contains(kAXPressAction as String), clickCount == 1, !isInWebContent(el) {
+            if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                let label = axString(el, kAXTitleAttribute as String) ?? axString(el, kAXDescriptionAttribute as String) ?? id
+                return "pressed \(id) \"\(label)\" via AXPress"
+            }
+        }
+        // Coordinate fallback: see MOUSE_TARGETING. A minimized or hidden
+        // window takes no clicks until it is parked where it renders.
+        if let pid = pidOf(el),
+           let refusal = WindowParking.shared.reach(pid: pid, window: axElement(el, kAXWindowAttribute as String))
+        {
+            return "error: cannot click \(id): \(refusal)"
+        }
+        guard let center = visibleCenter(of: el) else {
+            return "error: \(id) is not visible in its window — scroll it into view and call get_app_state again"
+        }
+        if let target = windowTarget(for: el), backgroundClick(target, at: center, clickCount: clickCount) {
+            return "clicked \(id) at (\(Int(center.x)), \(Int(center.y))) in background"
+        }
+        guard let pid = pidOf(el) else {
+            return refuseGlobalInput("click \(id)", "Its app could not be identified; call get_app_state again.")
+        }
+        postClick(at: center, clickCount: clickCount, pid: pid)
+        return "clicked \(id) at (\(Int(center.x)), \(Int(center.y))) by posting to its app"
+    }
+
+    if let x = args["x"] as? Double, let y = args["y"] as? Double {
+        guard Int(exactly: x.rounded(.towardZero)) != nil,
+              Int(exactly: y.rounded(.towardZero)) != nil else {
+            return "error: coordinates must be finite and representable as integers"
+        }
+        let point = CGPoint(x: x, y: y)
+        if RemoteControl.isEnabled {
+            RemoteControl.click(at: point, clickCount: clickCount)
+            return "clicked at (\(Int(x)), \(Int(y)))"
+        }
+        AgentCursor.shared.press(at: point)
+        // Prefer the window under the point. Only constrain to an app PID when the
+        // caller passed `app` explicitly — Registry.targetPid from get_app_state
+        // must not discard a same-desktop under-point window.
+        let under = windowTarget(under: point)
+        let target: WindowTarget?
+        if let query = args["app"] as? String {
+            guard let resolved = resolveApp(query) else {
+                return "error: no running app matching \(query)"
+            }
+            let appPid = resolved.app.processIdentifier
+            target = under.flatMap { $0.pid == appPid ? $0 : nil }
+                ?? windowTarget(forPid: appPid, containing: point)
+        } else {
+            switch resolveTargetPid(args) {
+            case .failure(let message):
+                return message
+            case .success(let pid):
+                target = under ?? pid.flatMap { windowTarget(forPid: $0, containing: point) }
+            }
+        }
+        if let target, backgroundClick(target, at: point, clickCount: clickCount) {
+            return "clicked at (\(Int(x)), \(Int(y))) in background"
+        }
+        guard let pid = target?.pid else {
+            return refuseGlobalInput(
+                "click (\(Int(x)), \(Int(y)))",
+                "No app window was found at that point. Pass `app`, or click an element_id from get_app_state.")
+        }
+        postClick(at: point, clickCount: clickCount, pid: pid)
+        return "clicked at (\(Int(x)), \(Int(y))) by posting to pid \(pid)"
+    }
+    return "error: provide either element_id, or both x and y"
+}
+
+/// Click text read by OCR, in its window as it is now.
+func clickText(_ id: String, _ text: OCRText, clickCount: Int) -> String {
+    if let refusal = WindowParking.shared.reach(pid: text.pid, window: nil) {
+        return "error: cannot click \(id): \(refusal)"
+    }
+    guard let target = ocrWindowTarget(text), let frame = ocrScreenFrame(text) else {
+        return "error: the window \(id) was read from is gone — call get_app_state again"
+    }
+    let center = CGPoint(x: frame.midX, y: frame.midY)
+    AgentCursor.shared.press(at: center)
+    let where_ = "\(id) \"\(truncate(text.text, 60))\" at (\(Int(center.x)), \(Int(center.y)))"
+    if backgroundClick(target, at: center, clickCount: clickCount) {
+        return "clicked \(where_) in background"
+    }
+    postClick(at: center, clickCount: clickCount, pid: text.pid)
+    return "clicked \(where_) by posting to its app"
+}
+
+func toolTypeText(_ args: [String: Any]) -> String {
+    guard let text = args["text"] as? String else { return "error: missing required argument 'text'" }
+    // Remote control types into whatever the machine has focused, which is
+    // what the person watching its screen expects: they just clicked there.
+    if RemoteControl.isEnabled {
+        RemoteControl.typeText(text)
+        return "typed \(text.count) characters"
+    }
+    var element: AXUIElement?
+    var textPid: pid_t?
+    if let id = args["element_id"] as? String, let text = Registry.text(id) {
+        // Text read by OCR has no field to focus: click it, as a person would.
+        let clicked = clickText(id, text, clickCount: 1)
+        if clicked.hasPrefix("error:") { return clicked }
+        textPid = text.pid
+        usleep(100_000)
+    } else if let id = args["element_id"] as? String {
+        let el: AXUIElement
+        switch Registry.fresh(id) {
+        case .failure(let message):
+            return message
+        case .success(let fresh):
+            el = fresh
+        }
+        if let refusal = refuseSecureFieldInput(el, id) { return refusal }
+        element = el
+        // A minimized window takes keys only once parked; park before focusing.
+        if let owner = pidOf(el), let refusal = WindowParking.shared.reach(
+            pid: owner, window: axElement(el, kAXWindowAttribute as String))
+        {
+            return "error: cannot type: \(refusal)"
+        }
+        // Focus the field within its own app rather than raising the app, so a
+        // background window still receives the text.
+        AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        usleep(60_000)
+    }
+    let pid: pid_t
+    switch textPid.map({ Result<pid_t?, String>.success($0) }) ?? resolveTargetPid(args, element: element) {
+    case .failure(let message):
+        return message
+    case .success(let resolved):
+        // No resolved app means post() would fall through to the global HID
+        // tap, which types into whatever window the USER currently has
+        // focused — the one outcome background control exists to avoid.
+        // Coordinate clicks still degrade that way by design; keystrokes
+        // never should, so refuse and tell the caller how to target.
+        guard let resolved else {
+            return "error: no target app to type into — call get_app_state (or pass `app`) first. Refusing to send keystrokes through the global input tap, which would type into whatever window the user is working in."
+        }
+        pid = resolved
+    }
+    // Keys reach a minimized window or hidden app only once it is parked.
+    if let refusal = WindowParking.shared.reach(
+        pid: pid, window: element.flatMap { axElement($0, kAXWindowAttribute as String) })
+    {
+        return "error: cannot type: \(refusal)"
+    }
+    withKeyboardFocus(pid: pid, window: element.flatMap { axElement($0, kAXWindowAttribute as String) },
+                      keys: text.count) {
+        typeText(text, pid: pid)
+    }
+    return "typed \(text.count) characters"
+}
+
+func toolPressKey(_ args: [String: Any]) -> String {
+    guard let key = args["key"] as? String else { return "error: missing required argument 'key'" }
+    let mods = (args["modifiers"] as? [String]) ?? []
+    if RemoteControl.isEnabled {
+        if let err = RemoteControl.pressKey(key, modifiers: mods) { return "error: \(err)" }
+        return "pressed \(mods.isEmpty ? key : mods.joined(separator: "+") + "+" + key)"
+    }
+    let pid: pid_t
+    switch resolveTargetPid(args) {
+    case .failure(let message):
+        return message
+    case .success(let resolved):
+        // No resolved app means post() would fall through to the global HID
+        // tap, which types into whatever window the USER currently has
+        // focused — the one outcome background control exists to avoid.
+        // Coordinate clicks still degrade that way by design; keystrokes
+        // never should, so refuse and tell the caller how to target.
+        guard let resolved else {
+            return "error: no target app to type into — call get_app_state (or pass `app`) first. Refusing to send keystrokes through the global input tap, which would type into whatever window the user is working in."
+        }
+        pid = resolved
+    }
+    let chord = mods.isEmpty ? key : mods.joined(separator: "+") + "+" + key
+    // A background app ignores posted menu key equivalents; run its menu item,
+    // which needs no window, so a minimized or hidden app is not parked for it.
+    if NSRunningApplication(processIdentifier: pid)?.isActive == false,
+       let found = MenuShortcut.find(pid: pid, key: key, modifiers: mods)
+    {
+        let path = found.path.joined(separator: " > ")
+        if found.swapsVariants {
+            return "error: unsupported: in the background, \(chord) reaches \(path), but that menu swaps in other "
+                + "commands when it opens (it lists " + found.siblings.joined(separator: ", ")
+                + "), so the shortcut may not mean what it does in front. Use menu_action with the exact path of the command you want"
+        }
+        return pressMenuItem(found.element, pid: pid, listedEnabled: found.enabled,
+                             describe: "pressed \(chord) through the app's menu (\(path))")
+    }
+    if let refusal = WindowParking.shared.reach(pid: pid, window: nil) {
+        return "error: cannot press \(key): \(refusal)"
+    }
+    var err: String?
+    withKeyboardFocus(pid: pid, window: nil, keys: 1) { err = pressKey(key, modifiers: mods, pid: pid) }
+    if let err { return "error: \(err)" }
+    return "pressed \(chord)"
+}
+
+/// Scroll through accessibility when events cannot be routed: step the scroll
+/// bar of the nearest scroll area around `element`.
+func axScroll(_ element: AXUIElement, vertical: Bool, towardStart: Bool, lines: Int) -> Bool {
+    var node: AXUIElement? = element
+    while let current = node {
+        if axString(current, kAXRoleAttribute as String) == (kAXScrollAreaRole as String) {
+            let barAttribute = vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute
+            guard let bar = axElement(current, barAttribute as String) else { return false }
+            let action = (towardStart ? kAXDecrementAction : kAXIncrementAction) as String
+            if axActions(bar).contains(action) {
+                for _ in 0..<lines { AXUIElementPerformAction(bar, action as CFString) }
+                return true
+            }
+            if let value = axCopy(bar, kAXValueAttribute as String) as? Double {
+                let step = 0.02 * Double(lines)
+                let next = min(1, max(0, value + (towardStart ? -step : step)))
+                return AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, next as CFNumber) == .success
+            }
+            return false
+        }
+        node = axElement(current, kAXParentAttribute as String)
+    }
+    return false
+}
+
+func toolScroll(_ args: [String: Any]) -> String {
+    let direction = ((args["direction"] as? String) ?? "down").lowercased()
+    let requested = (args["amount"] as? Int) ?? 5
+    guard requested > 0 else { return "error: amount must be a positive number of lines" }
+    // Same ceiling as the Rust server.
+    let amount = min(requested, 100)
+
+    var dy: Int32 = 0
+    var dx: Int32 = 0
+    switch direction {
+    case "up": dy = 1
+    case "down": dy = -1
+    case "left": dx = 1
+    case "right": dx = -1
+    default: return "error: direction must be up, down, left, or right"
+    }
+
+    if RemoteControl.isEnabled {
+        // The wheel goes wherever the pointer is; `x`/`y` move it there first
+        // so a viewer scrolling over a pane scrolls that pane.
+        let point: CGPoint? =
+            if let x = args["x"] as? Double, let y = args["y"] as? Double {
+                CGPoint(x: x, y: y)
+            } else {
+                nil
+            }
+        RemoteControl.scroll(at: point, dx: dx, dy: dy, steps: amount)
+        return "scrolled \(direction) by \(amount)"
+    }
+    var element: AXUIElement?
+    var textPoint: CGPoint?
+    if let elementID = args["element_id"] as? String {
+        if Registry.text(elementID) != nil {
+            switch Registry.point(elementID) {
+            case .failure(let message):
+                return message
+            case .success(let point):
+                textPoint = point
+            }
+        } else {
+            switch Registry.fresh(elementID) {
+            case .failure(let message):
+                return message
+            case .success(let fresh):
+                element = fresh
+            }
+        }
+    }
+    let target: WindowTarget?
+    let pid: pid_t?
+    if let elementID = args["element_id"] as? String, let text = Registry.text(elementID) {
+        target = ocrWindowTarget(text)
+        pid = text.pid
+    } else if let element {
+        if let owner = pidOf(element), let refusal = WindowParking.shared.reach(
+            pid: owner, window: axElement(element, kAXWindowAttribute as String))
+        {
+            return "error: cannot scroll: \(refusal)"
+        }
+        target = windowTarget(for: element)
+        pid = pidOf(element)
+    } else {
+        switch resolveTargetPid(args) {
+        case .failure(let message):
+            return message
+        case .success(let resolved):
+            if let resolved, let refusal = WindowParking.shared.reach(pid: resolved, window: nil) {
+                return "error: cannot scroll: \(refusal)"
+            }
+            target = resolved.flatMap { windowTarget(forPid: $0) }
+            pid = resolved
+        }
+    }
+
+    // Scroll follows the pointer, so aim at the element when given one and
+    // otherwise at the middle of the window.
+    let point = textPoint ?? element.flatMap { visibleCenter(of: $0) }
+        ?? target.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) }
+    if let target, let point, backgroundScroll(target, at: point, dx: dx, dy: dy, steps: amount) {
+        return "scrolled \(direction) by \(amount) in background"
+    }
+    if let element, axScroll(element, vertical: dy != 0, towardStart: dy > 0 || dx > 0, lines: amount) {
+        return "scrolled \(direction) by \(amount) through its scroll bar"
+    }
+    guard let pid, let point else {
+        return refuseGlobalInput(
+            "scroll", "Call get_app_state first (or pass `app` or element_id) so the scroll can go to that app.")
+    }
+    let src = agentEventSource()
+    for _ in 0..<amount {
+        let wheel = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2,
+                            wheel1: dy, wheel2: dx, wheel3: 0)
+        wheel?.location = point
+        post(wheel, to: pid)
+        usleep(15_000)
+    }
+    return "scrolled \(direction) by \(amount) by posting to pid \(pid)"
+}
+
+func toolActivateApp(_ args: [String: Any]) -> String {
+    if BackgroundOnly.isEnabled { return BackgroundOnly.refusal("activate an app") }
+    guard let query = args["app"] as? String else { return "error: missing required argument 'app'" }
+    guard let resolved = resolveApp(query) else { return "error: no running app matching \(query)" }
+    if let refusal = PolicyStore.checkApp(resolved.app) { return refusal }
+    // Requests are handled off the main thread; NSRunningApplication.activate is
+    // AppKit and belongs on main.
+    DispatchQueue.main.sync { resolved.app.activate(options: []) }
+    usleep(250_000)
+    return "activated \(resolved.app.localizedName ?? query) (pid \(resolved.app.processIdentifier))"
+}
+
+// MARK: - Screen capture
+
+/// How a capture is encoded. PNG by default: agents read UI text, and PNG keeps
+/// it sharp. JPEG is for live remote viewing, where every frame is replaced a
+/// moment later and bytes matter more than exact pixels. Mirrors the
+/// Windows/Linux server's `format` and `quality`.
+enum ImageEncoding: Equatable {
+    case png
+    /// JPEG at this quality (1-100).
+    case jpeg(Int)
+
+    /// JPEG quality when the caller does not ask for one, as on Windows/Linux.
+    static let defaultJPEGQuality = 55
+
+    static func parse(_ args: [String: Any]) throws -> ImageEncoding {
+        let format = ((args["format"] as? String) ?? "png").lowercased()
+        switch format {
+        case "png":
+            return .png
+        case "jpeg", "jpg":
+            let quality = (args["quality"] as? Int).map { min(max($0, 1), 100) } ?? defaultJPEGQuality
+            return .jpeg(quality)
+        default:
+            throw "error: unsupported screenshot format '\(format)' — use png or jpeg"
+        }
+    }
+
+    var mimeType: String {
+        switch self {
+        case .png: return "image/png"
+        case .jpeg: return "image/jpeg"
+        }
+    }
+
+    func encode(_ image: CGImage) -> Data? {
+        let data = NSMutableData()
+        let type = (self == .png ? "public.png" : "public.jpeg") as CFString
+        guard let destination = CGImageDestinationCreateWithData(data, type, 1, nil) else { return nil }
+        var options: [CFString: Any] = [:]
+        if case .jpeg(let quality) = self {
+            options[kCGImageDestinationLossyCompressionQuality] = Double(quality) / 100
+        }
+        CGImageDestinationAddImage(destination, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+}
+
+/// One capture plus the geometry a model needs to turn image pixels back into
+/// the screen coordinates that click/hover/zoom accept.
+struct CaptureShot {
+    let data: Data
+    let mimeType: String
+    /// Captured area in global screen points (the coordinate space of click x/y).
+    let frame: CGRect
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let title: String?
+}
+
+/// Synchronizes capture results so a timed-out waiter never races a late write.
+private final class CaptureBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: CaptureShot?
+    private var failure: String?
+    private var failureFromSystem = false
+    func set(_ shot: CaptureShot?) {
+        lock.lock()
+        value = shot
+        lock.unlock()
+    }
+    func get() -> CaptureShot? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+    /// Keeps why the capture failed, for the caller's error message.
+    /// `system` marks a ScreenCaptureKit refusal rather than a bad request.
+    func fail(_ reason: String, system: Bool = false) {
+        lock.lock()
+        failure = reason
+        failureFromSystem = system
+        lock.unlock()
+    }
+    func failureReason() -> (reason: String, system: Bool)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return failure.map { ($0, failureFromSystem) }
+    }
+}
+
+/// Why the most recent screenshot, display or region capture came back empty,
+/// or nil when it succeeded. The capture functions return nil on any failure,
+/// so the tool error reads this to say what actually went wrong instead of
+/// guessing at Screen Recording permission.
+private let lastCaptureFailureLock = NSLock()
+private var lastCaptureFailureReason: (reason: String, system: Bool)?
+
+func lastCaptureFailure() -> (reason: String, system: Bool)? {
+    lastCaptureFailureLock.lock()
+    defer { lastCaptureFailureLock.unlock() }
+    return lastCaptureFailureReason
+}
+
+private func finishCapture(_ box: CaptureBox, timedOut: Bool, after seconds: Int) -> CaptureShot? {
+    let shot = timedOut ? nil : box.get()
+    let reason: (reason: String, system: Bool)?
+    if shot != nil {
+        reason = nil
+    } else if timedOut {
+        reason = ("ScreenCaptureKit did not answer within \(seconds) s", true)
+    } else {
+        reason = box.failureReason() ?? ("ScreenCaptureKit returned no image", true)
+    }
+    lastCaptureFailureLock.lock()
+    lastCaptureFailureReason = reason
+    lastCaptureFailureLock.unlock()
+    return shot
+}
+
+/// A ScreenCaptureKit error as one line: its description plus domain and code,
+/// which tell a refusal (permission, TCC) apart from a failed stream.
+private func describeCaptureError(_ error: Error) -> String {
+    let ns = error as NSError
+    return "\(ns.localizedDescription) (\(ns.domain) \(ns.code))"
+}
+
+/// The tool error for a failed capture: the recorded reason, then a hint only
+/// when ScreenCaptureKit itself refused. The Screen Recording hint is given
+/// only when macOS reports the permission missing; with it granted, a refusal
+/// is usually a stale grant that reopening the host app clears.
+func captureErrorText(_ what: String) -> String {
+    let failure = lastCaptureFailure()
+    var text = "error: could not capture \(what)"
+    if let failure {
+        text += ": \(failure.reason)"
+    }
+    guard failure?.system ?? true else { return text + "." }
+    if !CGPreflightScreenCaptureAccess() {
+        text += ". Screen Recording is not granted to the app that runs this server"
+            + " (System Settings > Privacy & Security > Screen & System Audio Recording)."
+    } else {
+        text += ". Screen Recording is granted; if this persists, quit and reopen the app"
+            + " that runs this server."
+    }
+    return text
+}
+
+/// The attached displays, kept between captures. Asking ScreenCaptureKit for
+/// shareable content walks every window on screen, which costs more than the
+/// display capture itself when a viewer asks for frames back to back. Displays
+/// only change when one is attached, removed or rearranged, which AppKit
+/// announces, so the list is dropped then (and after a short lifetime, in case
+/// a notification is missed). Window captures still query fresh: windows open,
+/// close and move all the time, and a stale frame would put clicks in the
+/// wrong place.
+final class DisplayCache: @unchecked Sendable {
+    static let shared = DisplayCache()
+    private static let lifetime: TimeInterval = 30
+    private let lock = NSLock()
+    private var displays: [SCDisplay]?
+    private var fetchedAt = Date.distantPast
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil
+        ) { [weak self] _ in self?.invalidate() }
+    }
+
+    func invalidate() {
+        lock.withLock { displays = nil }
+    }
+
+    func current(fresh: Bool = false) async throws -> [SCDisplay] {
+        // The invisible display minimized windows are parked on is nobody's screen.
+        let parking = WindowParking.shared.displayID
+        if !fresh, let cached = lock.withLock({
+            -fetchedAt.timeIntervalSinceNow < Self.lifetime ? displays : nil
+        }) {
+            return cached.filter { $0.displayID != parking }
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(
+            false, onScreenWindowsOnly: true)
+        lock.withLock {
+            displays = content.displays
+            fetchedAt = Date()
+        }
+        return content.displays.filter { $0.displayID != parking }
+    }
+}
+
+/// The text block that rides with every screenshot/zoom image. Models read the
+/// image in pixels but every pointer tool takes screen points; without this
+/// line a coordinate click from a downscaled or Retina capture lands off-target.
+func captureMappingText(_ shot: CaptureShot, label: String) -> String {
+    let sx = Double(shot.pixelWidth) / max(1.0, shot.frame.width)
+    let sy = Double(shot.pixelHeight) / max(1.0, shot.frame.height)
+    let ox = Int(shot.frame.origin.x.rounded())
+    let oy = Int(shot.frame.origin.y.rounded())
+    let title = shot.title.map { " \"\($0)\"" } ?? ""
+    return "\(label)\(title): screen origin (\(ox), \(oy)), size \(Int(shot.frame.width.rounded()))×\(Int(shot.frame.height.rounded())) pt; "
+        + "image \(shot.pixelWidth)×\(shot.pixelHeight) px (\(String(format: "%.3f", sx)) px per pt). "
+        + "To act on something seen at image pixel (px, py): x = \(ox) + px / \(String(format: "%.3f", sx)), "
+        + "y = \(oy) + py / \(String(format: "%.3f", sy)). Prefer element ids from get_app_state when the "
+        + "target is listed there; use zoom on a region to read small text."
+}
+
+func imageResult(_ shot: CaptureShot, label: String) -> [String: Any] {
+    return [
+        "content": [
+            ["type": "image", "data": shot.data.base64EncodedString(), "mimeType": shot.mimeType],
+            ["type": "text", "text": captureMappingText(shot, label: label)],
+        ],
+        "isError": false,
+    ]
+}
+
+/// Backing scale of the screen that owns an SCDisplay (2 on Retina). Needed so
+/// a zoom can ask ScreenCaptureKit for every physical pixel of a region.
+func backingScale(for display: SCDisplay) -> CGFloat {
+    let key = NSDeviceDescriptionKey("NSScreenNumber")
+    return NSScreen.screens.first {
+        ($0.deviceDescription[key] as? NSNumber)?.uint32Value == display.displayID
+    }?.backingScaleFactor ?? 2
+}
+
+/// Capture a window. Runs the async ScreenCaptureKit call on a background
+/// executor and blocks the JSON-RPC loop until it lands, with a timeout so a
+/// wedged capture can never hang the server.
+func captureWindow(pid: pid_t, maxWidth: Int, encoding: ImageEncoding) -> CaptureShot? {
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = CaptureBox()
+
+    let task = Task.detached {
+        defer { semaphore.signal() }
+        do {
+            // Background-only work may live on another Space. ScreenCaptureKit
+            // can still capture that window without raising it, so include
+            // off-Space windows and select strictly by pid/window id below.
+            let content = try await SCShareableContent.excludingDesktopWindows(
+                false, onScreenWindowsOnly: false)
+            // Largest on-screen window belonging to the target process; smaller
+            // ones are usually palettes or overlays rather than the main UI.
+            let candidates = content.windows
+                .filter { $0.owningApplication?.processID == pid }
+                .sorted { ($0.frame.width * $0.frame.height) > ($1.frame.width * $1.frame.height) }
+            guard let window = candidates.first else {
+                box.fail("the app has no capturable window")
+                return
+            }
+
+            let config = SCStreamConfiguration()
+            let scale: Double
+            if maxWidth > 0 {
+                scale = min(1.0, Double(maxWidth) / max(1.0, Double(window.frame.width)))
+            } else {
+                scale = 1.0
+            }
+            config.width = Int(window.frame.width * scale)
+            config.height = Int(window.frame.height * scale)
+            config.showsCursor = false
+
+            let image = try await SCScreenshotManager.captureImage(
+                contentFilter: SCContentFilter(desktopIndependentWindow: window),
+                configuration: config)
+            guard let data = encoding.encode(image) else {
+                box.fail("could not encode the image as \(encoding.mimeType)")
+                return
+            }
+            box.set(CaptureShot(
+                data: data, mimeType: encoding.mimeType, frame: window.frame,
+                pixelWidth: image.width, pixelHeight: image.height, title: window.title))
+        } catch {
+            box.set(nil)
+            box.fail(describeCaptureError(error), system: true)
+        }
+    }
+
+    let waited = semaphore.wait(timeout: .now() + 15)
+    if waited == .timedOut {
+        task.cancel()
+        // Do not read `box` after cancel — the task may still be writing.
+        return finishCapture(box, timedOut: true, after: 15)
+    }
+    return finishCapture(box, timedOut: false, after: 15)
+}
+
+/// Capture a whole display. Window capture covers one app; this is for seeing
+/// the desktop as a whole, including every monitor the user has attached.
+func captureDisplay(index: Int, maxWidth: Int, encoding: ImageEncoding) -> CaptureShot? {
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = CaptureBox()
+    let task = Task.detached {
+        defer { semaphore.signal() }
+        // The cached display list first; if that display is gone or the
+        // capture fails, once more with a fresh list.
+        for fresh in [false, true] {
+            do {
+                let displays = try await DisplayCache.shared.current(fresh: fresh)
+                guard index >= 0, index < displays.count else {
+                    box.fail("no display \(index); \(displays.count) attached")
+                    continue
+                }
+                let display = displays[index]
+                let config = SCStreamConfiguration()
+                let scale: Double
+                if maxWidth > 0 {
+                    scale = min(1.0, Double(maxWidth) / max(1.0, Double(display.width)))
+                } else {
+                    scale = 1.0
+                }
+                config.width = Int(Double(display.width) * scale)
+                config.height = Int(Double(display.height) * scale)
+                config.showsCursor = false
+                let image = try await SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(display: display, excludingWindows: []),
+                    configuration: config)
+                guard let data = encoding.encode(image) else {
+                    box.fail("could not encode the image as \(encoding.mimeType)")
+                    return
+                }
+                box.set(CaptureShot(
+                    data: data, mimeType: encoding.mimeType, frame: display.frame,
+                    pixelWidth: image.width, pixelHeight: image.height, title: nil))
+                return
+            } catch {
+                box.fail(describeCaptureError(error), system: true)
+                continue
+            }
+        }
+    }
+    if semaphore.wait(timeout: .now() + 20) == .timedOut {
+        task.cancel()
+        // Do not read `box` after cancel — the task may still be writing.
+        return finishCapture(box, timedOut: true, after: 20)
+    }
+    return finishCapture(box, timedOut: false, after: 20)
+}
+
+/// Capture one region of the screen at full physical resolution. `rect` is in
+/// global screen points, the same space click/hover take, so a model can zoom
+/// straight from the coordinates it already knows.
+func captureRegion(rect: CGRect, maxWidth: Int, encoding: ImageEncoding) -> CaptureShot? {
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = CaptureBox()
+    let task = Task.detached {
+        defer { semaphore.signal() }
+        for fresh in [false, true] {
+            do {
+                let displays = try await DisplayCache.shared.current(fresh: fresh)
+                let center = CGPoint(x: rect.midX, y: rect.midY)
+                guard let display = displays.first(where: { $0.frame.contains(center) })
+                    ?? displays.first
+                else {
+                    box.fail("no display is attached")
+                    continue
+                }
+                let clipped = rect.intersection(display.frame)
+                guard clipped.width >= 4, clipped.height >= 4 else {
+                    box.fail("the region is not on an attached display")
+                    continue
+                }
+                let scale = backingScale(for: display)
+                var width = clipped.width * scale
+                var height = clipped.height * scale
+                if maxWidth > 0, width > CGFloat(maxWidth) {
+                    let ratio = CGFloat(maxWidth) / width
+                    width *= ratio
+                    height *= ratio
+                }
+                let config = SCStreamConfiguration()
+                config.sourceRect = CGRect(
+                    x: clipped.origin.x - display.frame.origin.x,
+                    y: clipped.origin.y - display.frame.origin.y,
+                    width: clipped.width, height: clipped.height)
+                config.width = max(1, Int(width.rounded()))
+                config.height = max(1, Int(height.rounded()))
+                config.showsCursor = false
+                if #available(macOS 14.0, *) { config.captureResolution = .best }
+                let image = try await SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(display: display, excludingWindows: []),
+                    configuration: config)
+                guard let data = encoding.encode(image) else {
+                    box.fail("could not encode the image as \(encoding.mimeType)")
+                    return
+                }
+                box.set(CaptureShot(
+                    data: data, mimeType: encoding.mimeType, frame: clipped,
+                    pixelWidth: image.width, pixelHeight: image.height, title: nil))
+                return
+            } catch {
+                box.fail(describeCaptureError(error), system: true)
+                continue
+            }
+        }
+    }
+    if semaphore.wait(timeout: .now() + 15) == .timedOut {
+        task.cancel()
+        return finishCapture(box, timedOut: true, after: 15)
+    }
+    return finishCapture(box, timedOut: false, after: 15)
+}
+
+func toolListDisplays(_ args: [String: Any]) -> String {
+    let semaphore = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var lines: [String]?
+    let task = Task.detached {
+        defer { semaphore.signal() }
+        var collected: [String] = []
+        // Fresh, and it refreshes the cache the captures read: a viewer lists
+        // displays once, then asks for frames by index.
+        if let displays = try? await DisplayCache.shared.current(fresh: true) {
+            for (i, display) in displays.enumerated() {
+                let frame = display.frame
+                collected.append("[\(i)] \(display.width)x\(display.height) "
+                    + "at (\(Int(frame.origin.x)), \(Int(frame.origin.y)))")
+            }
+        }
+        lock.withLock { lines = collected }
+    }
+    if semaphore.wait(timeout: .now() + 20) == .timedOut {
+        task.cancel()
+        // On timeout the task may still write `lines` — do not read it.
+        return "error: could not enumerate displays"
+    }
+    lock.lock()
+    let snapshot = lines
+    lock.unlock()
+    guard let snapshot, !snapshot.isEmpty else {
+        return "error: could not enumerate displays"
+    }
+    return "\(snapshot.count) display\(snapshot.count == 1 ? "" : "s"):\n" + snapshot.joined(separator: "\n")
+}
+
+// MARK: - Additional input synthesis
+
+func postRightClick(at point: CGPoint, pid: pid_t) {
+    CursorOverlay.shared.press(at: point)
+    let src = agentEventSource()
+    post(CGEvent(mouseEventSource: src, mouseType: .rightMouseDown, mouseCursorPosition: point, mouseButton: .right), to: pid)
+    post(CGEvent(mouseEventSource: src, mouseType: .rightMouseUp, mouseCursorPosition: point, mouseButton: .right), to: pid)
+}
+
+func postDrag(from start: CGPoint, to end: CGPoint, pid: pid_t) {
+    let src = agentEventSource()
+    // Deliver a move to the press location first: many views only begin drag
+    // tracking when the press arrives where the pointer already is, and without
+    // it the gesture degrades into a plain click. It is a synthetic move sent
+    // to that app only, so the user's real cursor stays put.
+    post(CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: start, mouseButton: .left), to: pid)
+    usleep(80_000)
+    post(CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left), to: pid)
+    usleep(80_000)
+    // Interpolate: a single jump often reads as a click, since many views need
+    // intermediate drag events to start tracking.
+    let steps = 24
+    for i in 1...steps {
+        let t = Double(i) / Double(steps)
+        let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+        post(CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: point, mouseButton: .left), to: pid)
+        usleep(15_000)
+    }
+    usleep(80_000)
+    post(CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left), to: pid)
+}
+
+// MARK: - Additional tools
+
+func resolvePoint(_ args: [String: Any], xKey: String, yKey: String, idKey: String) -> Result<CGPoint, String> {
+    if let id = args[idKey] as? String {
+        return Registry.point(id)
+    }
+    if let x = args[xKey] as? Double, let y = args[yKey] as? Double {
+        guard x.isFinite, y.isFinite,
+              Int(exactly: x.rounded(.towardZero)) != nil,
+              Int(exactly: y.rounded(.towardZero)) != nil else {
+            return .failure("error: coordinates must be finite and representable as integers")
+        }
+        return .success(CGPoint(x: x, y: y))
+    }
+    return .failure("error: provide either \(idKey), or both \(xKey) and \(yKey)")
+}
+
+func toolRightClick(_ args: [String: Any]) -> String {
+    let point: CGPoint
+    switch resolvePoint(args, xKey: "x", yKey: "y", idKey: "element_id") {
+    case .failure(let message):
+        return message
+    case .success(let resolved):
+        point = resolved
+    }
+    if RemoteControl.isEnabled {
+        RemoteControl.click(at: point, button: .right)
+        return "right-clicked at (\(Int(point.x)), \(Int(point.y)))"
+    }
+    let element = (args["element_id"] as? String).flatMap { Registry.get($0) }
+    let target: WindowTarget?
+    if let element {
+        target = windowTarget(for: element)
+    } else {
+        switch resolveTargetPid(args) {
+        case .failure(let message):
+            return message
+        case .success(let pid):
+            target = pid.flatMap { windowTarget(forPid: $0, containing: point) }
+        }
+    }
+    if let target, backgroundRightClick(target, at: point) {
+        return "right-clicked at (\(Int(point.x)), \(Int(point.y))) in background"
+    }
+    // The accessibility way to open a context menu, with no pointer at all.
+    if let element, axActions(element).contains(kAXShowMenuAction as String),
+       AXUIElementPerformAction(element, kAXShowMenuAction as CFString) == .success
+    {
+        return "opened the context menu of \(args["element_id"] as? String ?? "the element") via AXShowMenu"
+    }
+    guard let pid = target?.pid ?? element.flatMap({ pidOf($0) }) else {
+        return refuseGlobalInput(
+            "right-click (\(Int(point.x)), \(Int(point.y)))",
+            "No app window was found there. Pass `app`, or use an element_id from get_app_state.")
+    }
+    postRightClick(at: point, pid: pid)
+    return "right-clicked at (\(Int(point.x)), \(Int(point.y))) by posting to pid \(pid)"
+}
+
+/// Move the pointer without pressing. Hover-revealed UI (menus, toolbars that
+/// appear on mouse-over, tooltips) has no accessibility action to invoke, so a
+/// model needs a way to park the pointer and then look again.
+func backgroundHover(_ target: WindowTarget, at point: CGPoint) -> Bool {
+    guard SkyLight.available else { return false }
+    CursorOverlay.shared.show(at: point)
+    guard let loan = SkyLight.borrowFocus(pid: target.pid, wid: target.wid) else { return false }
+    defer { loan.giveBack() }
+    usleep(60_000)
+    clickGroupCounter += 1
+    let src = agentEventSource()
+    guard let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved,
+                             mouseCursorPosition: point, mouseButton: .left)
+    else { return false }
+    SkyLight.postMouse(move, pid: target.pid, wid: target.wid, windowOrigin: target.origin,
+                       screen: point, clickState: 0, button: 0, subtype: 3, groupID: clickGroupCounter)
+    return true
+}
+
+func toolHover(_ args: [String: Any]) -> String {
+    let point: CGPoint
+    switch resolvePoint(args, xKey: "x", yKey: "y", idKey: "element_id") {
+    case .failure(let message):
+        return message
+    case .success(let resolved):
+        point = resolved
+    }
+    if RemoteControl.isEnabled {
+        RemoteControl.move(to: point)
+        return "moved the pointer to (\(Int(point.x)), \(Int(point.y)))"
+    }
+    let element = (args["element_id"] as? String).flatMap { Registry.get($0) }
+    let target: WindowTarget?
+    if let element {
+        target = windowTarget(for: element)
+    } else if let under = windowTarget(under: point) {
+        target = under
+    } else {
+        switch resolveTargetPid(args) {
+        case .failure(let message):
+            return message
+        case .success(let pid):
+            target = pid.flatMap { windowTarget(forPid: $0, containing: point) }
+        }
+    }
+    if let target, backgroundHover(target, at: point) {
+        return "hovering at (\(Int(point.x)), \(Int(point.y))) in background — call get_app_state or screenshot to see what appeared"
+    }
+    guard let pid = target?.pid ?? element.flatMap({ pidOf($0) }) else {
+        return refuseGlobalInput(
+            "hover at (\(Int(point.x)), \(Int(point.y)))",
+            "No app window was found there. Pass `app`, or use an element_id from get_app_state.")
+    }
+    CursorOverlay.shared.show(at: point)
+    post(CGEvent(mouseEventSource: agentEventSource(), mouseType: .mouseMoved,
+                 mouseCursorPosition: point, mouseButton: .left), to: pid)
+    return "hovering at (\(Int(point.x)), \(Int(point.y))) by posting to pid \(pid) — call get_app_state or screenshot to see what appeared"
+}
+
+/// Blocks the request loop on purpose: the client is waiting on this call, and
+/// a pause the model asked for is exactly the time nothing else should happen.
+func toolWait(_ args: [String: Any], isCancelled: () -> Bool = { false }) -> String {
+    let requested = (args["seconds"] as? Double) ?? 1
+    guard requested.isFinite, requested > 0 else { return "error: seconds must be a positive number" }
+    let seconds = min(requested, 30)
+    let deadline = ProcessInfo.processInfo.systemUptime + seconds
+    while ProcessInfo.processInfo.systemUptime < deadline {
+        if isCancelled() { return "error: cancelled: wait was cancelled" }
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        usleep(useconds_t(min(0.05, max(0, remaining)) * 1_000_000))
+    }
+    return "waited \(String(format: "%.1f", seconds))s" + (seconds < requested ? " (capped at 30s)" : "")
+}
+
+func toolDrag(_ args: [String: Any]) -> String {
+    let start: CGPoint
+    switch resolvePoint(args, xKey: "from_x", yKey: "from_y", idKey: "from_element_id") {
+    case .failure(let message):
+        return message
+    case .success(let resolved):
+        start = resolved
+    }
+    let end: CGPoint
+    switch resolvePoint(args, xKey: "to_x", yKey: "to_y", idKey: "to_element_id") {
+    case .failure(let message):
+        return message
+    case .success(let resolved):
+        end = resolved
+    }
+    if RemoteControl.isEnabled {
+        RemoteControl.drag(from: start, to: end)
+        return "dragged (\(Int(start.x)), \(Int(start.y))) → (\(Int(end.x)), \(Int(end.y)))"
+    }
+    let element = (args["from_element_id"] as? String).flatMap { Registry.get($0) }
+    let underStart = windowTarget(under: start)
+    let target: WindowTarget?
+    if let element {
+        target = windowTarget(for: element)
+    } else if let query = args["app"] as? String {
+        // Resolve the named app directly — never fall through to Registry.targetPid.
+        guard let resolved = resolveApp(query) else {
+            return "error: no running app matching \(query)"
+        }
+        let appPid = resolved.app.processIdentifier
+        target = underStart.flatMap { $0.pid == appPid ? $0 : nil }
+            ?? windowTarget(forPid: appPid, containing: start)
+    } else {
+        target = underStart
+    }
+    // Reject element→element drags across windows even when the destination
+    // center still lies inside the source frame (overlapping windows).
+    if let target,
+       let toElementID = args["to_element_id"] as? String,
+       let destinationElement = Registry.get(toElementID),
+       let destination = windowTarget(for: destinationElement),
+       destination.pid != target.pid || destination.wid != target.wid
+    {
+        return "error: cross-window drag is not supported — keep the drag inside one window"
+    }
+    // Only treat as cross-window when the endpoint is outside the source frame.
+    // `windowTarget(under:)` is frontmost-first, so using it for every drag would
+    // reject legitimate background drags under an occluding window.
+    if let target, !target.frame.contains(end) {
+        if let dest = windowTarget(under: end), dest.wid != target.wid || dest.pid != target.pid {
+            return "error: cross-window drag is not supported — keep the drag inside one window"
+        }
+        if windowTarget(under: end) == nil {
+            return "error: drag destination is outside the source window"
+        }
+    }
+    if let target, backgroundDrag(target, from: start, to: end) {
+        return "dragged from (\(Int(start.x)), \(Int(start.y))) to (\(Int(end.x)), \(Int(end.y))) in background"
+    }
+    guard let pid = target?.pid else {
+        return refuseGlobalInput(
+            "drag there",
+            "Drags must start in a window of a known app and stay inside it; dragging between apps or "
+                + "onto the desktop needs the real pointer. Use from_element_id, or pass `app`.")
+    }
+    postDrag(from: start, to: end, pid: pid)
+    return "dragged from (\(Int(start.x)), \(Int(start.y))) to (\(Int(end.x)), \(Int(end.y))) by posting to pid \(pid)"
+}
+
+/// Refuse to write into a macOS password field unless explicitly allowed.
+///
+/// `AXSecureTextField` is the role AppKit gives password inputs. Driving one
+/// from an agent means a credential is being produced by a model and typed
+/// somewhere the user cannot see it echoed, and the transcript may keep it —
+/// so the default is to stop and let the human type it. Operator-style agents
+/// take the same line and hand control back at password prompts.
+///
+/// Set `COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1` to opt out.
+func refuseSecureFieldInput(_ element: AXUIElement, _ id: String) -> String? {
+    if Identity.current.tunable("ALLOW_SECURE_FIELD_INPUT") == "1" {
+        return nil
+    }
+    guard axString(element, kAXRoleAttribute as String) == "AXSecureTextField" else { return nil }
+
+    // Hand back rather than just refusing. Operator-class agents solve password
+    // prompts by pausing and giving the human the keyboard — the credential is
+    // never produced by the model and never lands in the transcript — and a
+    // refusal the user cannot act on just strands the task. So put the caret in
+    // the field and bring its app forward: the user can type immediately, and
+    // the agent picks the task back up afterwards.
+    if BackgroundOnly.isEnabled { return BackgroundOnly.refusal("hand \(id), a password field, to the user") }
+    AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    var handedBackTo = "the app"
+    if let pid = pidOf(element),
+        let app = NSRunningApplication(processIdentifier: pid)
+    {
+        DispatchQueue.main.sync { app.activate(options: []) }
+        handedBackTo = app.localizedName ?? handedBackTo
+    }
+    return "handed control to the user: \(id) is a password field, so it was focused in "
+        + "\(handedBackTo) and brought to the front for them to type into. The credential is "
+        + "deliberately not routed through the model. Tell the user it is ready, wait for them to "
+        + "say they are done, then continue — do not retry this call. "
+        + "(COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1 lets the agent type throwaway credentials.)"
+}
+
+func toolSetValue(_ args: [String: Any]) -> String {
+    guard let id = args["element_id"] as? String else { return "error: missing required argument 'element_id'" }
+    guard let value = args["value"] as? String else { return "error: missing required argument 'value'" }
+    let el: AXUIElement
+    switch Registry.fresh(id) {
+    case .failure(let message):
+        return message
+    case .success(let fresh):
+        el = fresh
+    }
+    if let refusal = refuseSecureFieldInput(el, id) { return refusal }
+    // Setting AXValue replaces field contents atomically, which is far more
+    // reliable than select-all-then-type for long strings.
+    let err = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, value as CFString)
+    if err != .success {
+        return "error: could not set value on \(id) (AX error \(err.rawValue)); try click + type_text instead"
+    }
+    return "set \(id) to \(value.count) characters"
+}
+
+func toolSelectText(_ args: [String: Any]) -> String {
+    guard let id = args["element_id"] as? String else { return "error: missing required argument 'element_id'" }
+    let el: AXUIElement
+    switch Registry.fresh(id) {
+    case .failure(let message):
+        return message
+    case .success(let fresh):
+        el = fresh
+    }
+
+    let text = axString(el, kAXValueAttribute as String) ?? ""
+    let start = (args["start"] as? Int) ?? 0
+    let length = (args["length"] as? Int) ?? max(0, text.count - start)
+    var range = CFRange(location: start, length: length)
+    guard let axRange = AXValueCreate(.cfRange, &range) else { return "error: could not build range" }
+
+    let err = AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, axRange)
+    if err != .success { return "error: could not select text on \(id) (AX error \(err.rawValue))" }
+    let selected = axString(el, kAXSelectedTextAttribute as String) ?? ""
+    return "selected \(selected.count) characters in \(id)"
+}
+
+// MARK: - Chrome agent window
+//
+// The agent gets its own Chrome window and only ever drives tabs inside it, so
+// the user can keep browsing their own tabs undisturbed. Tab management goes
+// through Chrome's scripting interface (the same surface a browser extension
+// would use); page interaction stays on the AX + SkyLight path, addressed to the
+// agent window's id, so it never touches the user's window.
+
+/// A script result. `Result` is not used because its failure type must conform
+/// to `Error`, and these are human-readable messages headed straight into a
+/// tool response.
+enum ScriptOutcome {
+    case success(String)
+    case failure(String)
+}
+
+enum WindowOutcome {
+    case success(Int)
+    case failure(String)
+}
+
+enum Chrome {
+    /// Persisted so a restarted server reattaches to the same window instead of
+    /// stranding it and opening another. MCP servers are spawned per session;
+    /// the browser window outlives them.
+    static let stateURL: URL = {
+        let dir = Identity.current.supportDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("agent-window")
+    }()
+
+    private static var cachedWindowID: Int?
+    private static var cachedChromePid: pid_t?
+    /// Process start time for `cachedChromePid` — PIDs alone are reusable after relaunch.
+    private static var cachedChromeLaunch: TimeInterval?
+    /// CGWindowID from `_AXUIElementGetWindow`. Scripting ids and AX elements share
+    /// no handle; frame matching alone fails when Chrome stacks maximized windows
+    /// on the same display (identical origins and sizes → tied). This id is how
+    /// the agent window is reattached unambiguously after create.
+    private static var cachedAXWindowID: UInt32?
+    private static var didLoadState = false
+
+    private static func chromePid() -> pid_t? {
+        NSWorkspace.shared.runningApplications
+            .first(where: { $0.bundleIdentifier == "com.google.Chrome" })?
+            .processIdentifier
+    }
+
+    private static func chromeApp(pid: pid_t) -> NSRunningApplication? {
+        NSWorkspace.shared.runningApplications.first {
+            $0.processIdentifier == pid && $0.bundleIdentifier == "com.google.Chrome"
+        }
+    }
+
+    private static func launchInterval(for app: NSRunningApplication) -> TimeInterval? {
+        app.launchDate?.timeIntervalSince1970
+    }
+
+    private static func loadState() {
+        guard !didLoadState else { return }
+        didLoadState = true
+        guard
+            let data = try? Data(contentsOf: stateURL),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let windowId = object["windowId"] as? Int,
+            let chromePid = object["chromePid"] as? Int,
+            chromePid >= Int(pid_t.min), chromePid <= Int(pid_t.max)
+        else {
+            // Legacy plain-integer files from older builds are intentionally
+            // discarded: a reused window id after Chrome restart is unsafe.
+            // Out-of-range chromePid would trap on pid_t conversion.
+            try? FileManager.default.removeItem(at: stateURL)
+            cachedWindowID = nil
+            cachedChromePid = nil
+            cachedChromeLaunch = nil
+            cachedAXWindowID = nil
+            return
+        }
+        cachedWindowID = windowId
+        cachedChromePid = pid_t(chromePid)
+        cachedChromeLaunch = object["chromeLaunch"] as? TimeInterval
+        if let axId = object["axWindowId"] as? Int, axId > 0, axId <= Int(UInt32.max) {
+            cachedAXWindowID = UInt32(axId)
+        } else {
+            cachedAXWindowID = nil
+        }
+    }
+
+    private static func persistState() {
+        guard let windowId = cachedWindowID, let chromePid = cachedChromePid else {
+            try? FileManager.default.removeItem(at: stateURL)
+            return
+        }
+        var payload: [String: Any] = ["windowId": windowId, "chromePid": Int(chromePid)]
+        if let launch = cachedChromeLaunch {
+            payload["chromeLaunch"] = launch
+        }
+        if let axWindowId = cachedAXWindowID {
+            payload["axWindowId"] = Int(axWindowId)
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        try? data.write(to: stateURL, options: .atomic)
+    }
+
+    static var agentWindowID: Int? {
+        get {
+            withStateLock {
+                loadState()
+                return cachedWindowID
+            }
+        }
+        set {
+            withStateLock {
+                didLoadState = true
+                cachedWindowID = newValue
+                if let id = newValue {
+                    // Prefer the Chrome process that owns this window, not the first
+                    // com.google.Chrome in the process list (multi-instance safe).
+                    if let match = resolveAXWindow(scriptingID: id) {
+                        cachedChromePid = match.pid
+                        cachedAXWindowID = match.cgWindowID
+                        if let app = chromeApp(pid: match.pid) {
+                            cachedChromeLaunch = launchInterval(for: app)
+                        } else {
+                            cachedChromeLaunch = nil
+                        }
+                    } else {
+                        cachedChromePid = nil
+                        cachedChromeLaunch = nil
+                        cachedAXWindowID = nil
+                    }
+                } else {
+                    cachedChromePid = nil
+                    cachedChromeLaunch = nil
+                    cachedAXWindowID = nil
+                }
+                persistState()
+            }
+        }
+    }
+
+    private static func clearAgentWindowState() {
+        cachedWindowID = nil
+        cachedChromePid = nil
+        cachedChromeLaunch = nil
+        cachedAXWindowID = nil
+        try? FileManager.default.removeItem(at: stateURL)
+    }
+
+    /// The stored id, or nil if that window (or this Chrome instance) is gone.
+    /// Caller must hold the agent-window state lock.
+    private static func liveAgentWindowIDLocked() -> Int? {
+        loadState()
+        guard let id = cachedWindowID else { return nil }
+        guard let expectedPid = cachedChromePid, let app = chromeApp(pid: expectedPid) else {
+            clearAgentWindowState()
+            return nil
+        }
+        guard let expectedLaunch = cachedChromeLaunch,
+              let liveLaunch = launchInterval(for: app),
+              abs(expectedLaunch - liveLaunch) <= 0.5
+        else {
+            clearAgentWindowState()
+            return nil
+        }
+        guard windowExists(id) else {
+            clearAgentWindowState()
+            return nil
+        }
+        if let match = resolveAXWindow(scriptingID: id, pid: expectedPid) {
+            cachedChromePid = match.pid
+            cachedAXWindowID = match.cgWindowID
+            cachedChromeLaunch = launchInterval(for: app)
+            return id
+        }
+        // AX can miss briefly while AppleScript still sees the window — keep it
+        // so Computer Use does not drop ownership and spawn orphans on retry.
+        return id
+    }
+
+    /// The stored id, or nil if that window (or this Chrome instance) is gone.
+    static func liveAgentWindowID() -> Int? {
+        withStateLock { liveAgentWindowIDLocked() }
+    }
+
+    /// NSAppleScript is not thread-safe and the JSON-RPC loop runs off-main.
+    static func run(_ source: String) -> ScriptOutcome {
+        var result: ScriptOutcome = .failure("script did not run")
+        let work = {
+            guard let script = NSAppleScript(source: source) else {
+                result = .failure("could not compile script")
+                return
+            }
+            var error: NSDictionary?
+            let value = script.executeAndReturnError(&error)
+            if let error {
+                result = .failure((error[NSAppleScript.errorMessage] as? String) ?? "\(error)")
+            } else {
+                result = .success(value.stringValue ?? "")
+            }
+        }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
+        return result
+    }
+
+    /// Run browser work without leaving Chrome in front. Chrome raises itself on
+    /// window creation and on tab changes, so every browser tool restores the
+    /// app the user was in and pushes the agent window back down the stack.
+    static func preservingFocus<T>(_ body: () -> T) -> T {
+        let previous = NSWorkspace.shared.frontmostApplication
+        let previousWindow = frontWindowID()
+        let result = body()
+        if let previousWindow, previousWindow != agentWindowID {
+            raiseWindow(previousWindow)
+        }
+        if let previous,
+           previous.processIdentifier != NSWorkspace.shared.frontmostApplication?.processIdentifier {
+            DispatchQueue.main.sync { previous.activate(options: []) }
+            usleep(220_000)
+        }
+        return result
+    }
+
+    /// Chrome's scripting `index` property does not actually reorder windows, so
+    /// the user's window is brought back to the front with the accessibility
+    /// raise action instead. That reorders within Chrome without activating it.
+    static func raiseWindow(_ id: Int) {
+        guard let match = resolveAXWindow(scriptingID: id) else { return }
+        AXUIElementPerformAction(match.element, kAXRaiseAction as CFString)
+    }
+
+    static func frontWindowID() -> Int? {
+        guard case .success(let s) = run("""
+        tell application "Google Chrome"
+            if (count windows) is 0 then return ""
+            return (id of window 1) as string
+        end tell
+        """) else { return nil }
+        return Int(s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines))
+    }
+
+    static func windowExists(_ id: Int) -> Bool {
+        if case .success(let s) = run("""
+        tell application "Google Chrome" to return (exists window id \(id)) as string
+        """) { return s == "true" }
+        return false
+    }
+
+    /// Cross-process lock around agent-window state so concurrent MCP servers
+    /// cannot each create a window after both observing a missing one.
+    private static func withStateLock<T>(_ body: () -> T) -> T {
+        let lockPath = stateURL.path + ".lock"
+        let lockFd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+        guard lockFd >= 0 else { return body() }
+        _ = flock(lockFd, LOCK_EX)
+        defer {
+            flock(lockFd, LOCK_UN)
+            close(lockFd)
+        }
+        return body()
+    }
+
+    /// Return the agent's window id, creating the window if needed.
+    static func ensureAgentWindow() -> WindowOutcome {
+        withStateLock {
+            // Another MCP process may have created and persisted a window while
+            // this process held a stale in-memory cache — reload under the lock.
+            didLoadState = false
+            if let id = liveAgentWindowIDLocked() { return .success(id) }
+
+            // Snapshot CGWindowIDs before create so the new AX window can be
+            // identified even when it shares a frame with an existing maximized
+            // window (frame matching alone returns a tie and used to fail here).
+            let beforeIDs = Set(chromeAXWindows().map(\.cgWindowID))
+
+            let created = run("""
+            tell application "Google Chrome"
+                set w to make new window
+                return id of w as string
+            end tell
+            """)
+            switch created {
+            case .failure(let e): return .failure(e)
+            case .success(let s):
+                guard let id = Int(s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)) else {
+                    return .failure("unexpected window id: \(s)")
+                }
+                didLoadState = true
+                cachedWindowID = id
+                if let match = pairCreatedWindow(scriptingID: id, beforeIDs: beforeIDs) {
+                    cachedChromePid = match.pid
+                    cachedAXWindowID = match.cgWindowID
+                    if let app = chromeApp(pid: match.pid) {
+                        cachedChromeLaunch = launchInterval(for: app)
+                    } else {
+                        cachedChromeLaunch = nil
+                    }
+                } else {
+                    // Close the orphan so the next retry does not create another window.
+                    _ = run("tell application \"Google Chrome\" to close window id \(id)")
+                    clearAgentWindowState()
+                    return .failure(
+                        "created agent window \(id) but could not pair it with accessibility — retry ensureAgentWindow"
+                    )
+                }
+                persistState()
+                return .success(id)
+            }
+        }
+    }
+
+    /// Screen frame of the agent window, used to pair it with its AX window.
+    static func agentWindowFrame() -> CGRect? {
+        guard let id = liveAgentWindowID() else { return nil }
+        return boundsOf(id)
+    }
+
+    static func boundsOf(_ id: Int) -> CGRect? {
+        guard case .success(let s) = run("""
+        tell application "Google Chrome"
+            set b to bounds of window id \(id)
+            return ((item 1 of b) as string) & "," & ((item 2 of b) as string) & "," ¬
+                & ((item 3 of b) as string) & "," & ((item 4 of b) as string)
+        end tell
+        """) else { return nil }
+        let parts = s.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: CharacterSet.whitespaces)) }
+        guard parts.count == 4 else { return nil }
+        return CGRect(x: parts[0], y: parts[1], width: parts[2] - parts[0], height: parts[3] - parts[1])
+    }
+
+    /// The AX window for the agent's Chrome window.
+    ///
+    /// Prefer the persisted CGWindowID — scripting ids and accessibility elements
+    /// are separate worlds, and frame matching is ambiguous when Chrome stacks
+    /// maximized windows on the same display.
+    static func agentAXWindow() -> (element: AXUIElement, pid: pid_t)? {
+        loadState()
+        if let axID = cachedAXWindowID,
+           let match = axWindow(cgWindowID: axID, pid: cachedChromePid)
+        {
+            return (match.element, match.pid)
+        }
+        guard let id = liveAgentWindowID() ?? cachedWindowID else { return nil }
+        guard let match = resolveAXWindow(scriptingID: id, pid: cachedChromePid) else { return nil }
+        cachedAXWindowID = match.cgWindowID
+        cachedChromePid = match.pid
+        return (match.element, match.pid)
+    }
+
+    /// Every on-screen Chrome AX window with its CGWindowID (when resolvable).
+    static func chromeAXWindows(pid: pid_t? = nil) -> [(
+        element: AXUIElement, pid: pid_t, cgWindowID: UInt32
+    )] {
+        var result: [(AXUIElement, pid_t, UInt32)] = []
+        for app in NSWorkspace.shared.runningApplications
+        where app.bundleIdentifier == "com.google.Chrome" {
+            if let pid, app.processIdentifier != pid { continue }
+            let ax = AXUIElementCreateApplication(app.processIdentifier)
+            for window in (axCopy(ax, kAXWindowsAttribute as String) as? [AXUIElement]) ?? [] {
+                guard let wid = SkyLight.windowID(window) else { continue }
+                result.append((window, app.processIdentifier, wid))
+            }
+        }
+        return result
+    }
+
+    static func axWindow(cgWindowID: UInt32, pid: pid_t? = nil) -> (
+        element: AXUIElement, pid: pid_t
+    )? {
+        for entry in chromeAXWindows(pid: pid) where entry.cgWindowID == cgWindowID {
+            return (entry.element, entry.pid)
+        }
+        return nil
+    }
+
+    /// Pair a just-created scripting window with its AX element.
+    ///
+    /// The AX window that appeared after `beforeIDs` was snapshotted is preferred
+    /// — frame matching alone fails when Chrome stacks maximized windows on the
+    /// same display (identical origins and sizes → tied).
+    static func pairCreatedWindow(scriptingID: Int, beforeIDs: Set<UInt32>) -> (
+        element: AXUIElement, pid: pid_t, cgWindowID: UInt32
+    )? {
+        for _ in 0..<12 {
+            let windows = chromeAXWindows()
+            let newcomers = windows.filter { !beforeIDs.contains($0.cgWindowID) }
+            if newcomers.count == 1 {
+                let n = newcomers[0]
+                return (n.element, n.pid, n.cgWindowID)
+            }
+            if newcomers.count > 1, let frame = boundsOf(scriptingID) {
+                var best: (AXUIElement, pid_t, UInt32, CGFloat)?
+                for n in newcomers {
+                    guard let origin = axPoint(n.element, kAXPositionAttribute as String),
+                          let size = axSize(n.element, kAXSizeAttribute as String)
+                    else { continue }
+                    let distance = hypot(origin.x - frame.origin.x, origin.y - frame.origin.y)
+                        + hypot(size.width - frame.width, size.height - frame.height)
+                    if best == nil || distance < best!.3 {
+                        best = (n.element, n.pid, n.cgWindowID, distance)
+                    }
+                }
+                if let best, best.3 < 12 {
+                    return (best.0, best.1, best.2)
+                }
+            }
+            // Unambiguous frame match (only one window at that rect) — covers
+            // the case where CGWindowID was not yet published for the newcomer.
+            if let frame = boundsOf(scriptingID),
+               let match = axWindow(matching: frame),
+               let wid = SkyLight.windowID(match.element)
+            {
+                return (match.element, match.pid, wid)
+            }
+            usleep(50_000)
+        }
+        return nil
+    }
+
+    /// Resolve a Chrome scripting window to its AX element.
+    /// Prefers the persisted CGWindowID when this is the agent window.
+    static func resolveAXWindow(scriptingID: Int, pid: pid_t? = nil) -> (
+        element: AXUIElement, pid: pid_t, cgWindowID: UInt32
+    )? {
+        if scriptingID == cachedWindowID,
+           let axID = cachedAXWindowID,
+           let match = axWindow(cgWindowID: axID, pid: pid ?? cachedChromePid)
+        {
+            return (match.element, match.pid, axID)
+        }
+        guard let frame = boundsOf(scriptingID),
+              let match = axWindow(matching: frame, pid: pid)
+        else { return nil }
+        guard let wid = SkyLight.windowID(match.element) else {
+            return nil
+        }
+        return (match.element, match.pid, wid)
+    }
+
+    /// Pair a scripting window with its accessibility element by screen frame.
+    /// Chrome cascades new windows only ~28px apart, so origin alone is not
+    /// enough to tell them apart — size is folded into the distance and the
+    /// tolerance is tight. When `pid` is set, only that Chrome process is searched.
+    ///
+    /// Returns nil when two windows sit at the same frame (maximized stack) —
+    /// callers that just created a window should use `pairCreatedWindow` instead.
+    static func axWindow(matching frame: CGRect, pid: pid_t? = nil) -> (element: AXUIElement, pid: pid_t)? {
+        var best: (AXUIElement, pid_t, CGFloat)?
+        var tied = false
+        for app in NSWorkspace.shared.runningApplications
+        where app.bundleIdentifier == "com.google.Chrome" {
+            if let pid, app.processIdentifier != pid { continue }
+            let ax = AXUIElementCreateApplication(app.processIdentifier)
+            for window in (axCopy(ax, kAXWindowsAttribute as String) as? [AXUIElement]) ?? [] {
+                guard let origin = axPoint(window, kAXPositionAttribute as String),
+                      let size = axSize(window, kAXSizeAttribute as String) else { continue }
+                let distance = hypot(origin.x - frame.origin.x, origin.y - frame.origin.y)
+                    + hypot(size.width - frame.width, size.height - frame.height)
+                if best == nil || distance + 0.5 < best!.2 {
+                    best = (window, app.processIdentifier, distance)
+                    tied = false
+                } else if let current = best, abs(distance - current.2) <= 0.5 {
+                    tied = true
+                }
+            }
+        }
+        // Equal-distance matches are ambiguous (stacked / identical frames).
+        guard let best, !tied, best.2 < 12 else { return nil }
+        return (best.0, best.1)
+    }
+}
+
+/// Explicit task scope allows multiple threads to share a single MCP process.
+func browserSessionCall(_ command: String, _ params: [String: Any] = [:], args: [String: Any]) -> BridgeOutcome {
+    var params = params
+    let session = args["session_id"] as? String
+    if let session { params["sessionId"] = session }
+    params["leaseTtlMs"] = 180_000
+    BrowserBridge.shared.noteSession(session)
+    if BackgroundOnly.isEnabled { params["backgroundOnly"] = true }
+    // The extension enforces the user's site rules, because only it knows
+    // which page a tab is on at the moment of the action.
+    let policy = PolicyStore.current()
+    if let error = policy.error { return .failure("\(error) — fix it before using the browser") }
+    if policy.hasSiteRules { params["sites"] = policy.sitesPayload }
+    switch BrowserBridge.shared.reply(command, params, timeout: browserCallTimeout(command, args, sitesAsk: policy.sitesAsk)) {
+    case .success(let result):
+        if command == "close_all_tabs" { BrowserBridge.shared.forgetSession(session) }
+        return .success(result)
+    case .failure(let message): return .failure(message)
+    // Say which link to Chrome is down and what to do, not just "disconnected" (#28).
+    case .link(let link): return .failure(BrowserBridge.shared.explain(command, args, link))
+    }
+}
+
+/// A page reader aimed at Zen. Zen's extension runs the Chrome extension's
+/// readers through tabs.executeScript, so it answers with the same payload and
+/// the Chrome describers format it. Zen has no tab ownership, so no session or
+/// lease is sent; the user's site rules still are.
+func zenBrowserCall(_ command: String, _ params: [String: Any], timeout: TimeInterval = 20) -> BridgeOutcome {
+    var params = params
+    let policy = PolicyStore.current()
+    if let error = policy.error { return .failure("\(error) — fix it before using the browser") }
+    if policy.hasSiteRules { params["sites"] = policy.sitesPayload }
+    switch BrowserBridge.shared.zenCall(command, params, timeout: timeout) {
+    case .success(let result): return .success(result)
+    case .failure(let message) where message.contains("not connected"):
+        return .failure("the Zen extension is not connected — install firefox-extension/ in Zen "
+            + "(README: Zen page capture), or use these tools without browser to drive Chrome")
+    case .failure(let message): return .failure(message)
+    case .link(let link): return .failure(BrowserBridge.shared.explain(command, [:], link))
+    }
+}
+
+/// The answer to a browser_* call that names Zen, or nil when it targets Chrome.
+func zenBrowserTool(
+    _ args: [String: Any], _ command: String, _ params: [String: Any], timeout: TimeInterval = 20,
+    _ describe: ([String: Any]) -> String
+) -> String? {
+    switch args["browser"] as? String {
+    case nil where args["browser"] == nil, "chrome": return nil
+    case "zen": return bridgeText(zenBrowserCall(command, params, timeout: timeout), describe)
+    default: return "error: browser must be \"chrome\" or \"zen\""
+    }
+}
+
+/// Default wait for a user answering browser_request_credentials, and the cap.
+let credentialWaitSeconds = 180
+let credentialMaxWaitSeconds = 600
+/// Headroom over the extension's own waits, so it answers before we give up.
+let promptGrace: TimeInterval = 15
+
+/// How long to wait for the extension. Anything that can put a prompt in front
+/// of the user, or wait for a page to load, needs longer than a plain command.
+func browserCallTimeout(_ command: String, _ args: [String: Any], sitesAsk: Bool) -> TimeInterval {
+    var timeout: TimeInterval = 20
+    if command == "request_credentials" {
+        timeout = TimeInterval(min(max((args["timeout_seconds"] as? Int) ?? credentialWaitSeconds, 10), credentialMaxWaitSeconds)) + promptGrace
+    }
+    // The extension's site approval prompt waits up to two minutes.
+    if sitesAsk { timeout = max(timeout, 120 + promptGrace) }
+    if args["return_state"] as? Bool == true || args["wait_for_selector"] != nil { timeout += 15 }
+    return timeout
+}
+
+/// `return_state` for browser actions: ask the extension for a fresh snapshot.
+func withReturnState(_ params: [String: Any], _ args: [String: Any]) -> [String: Any] {
+    var params = params
+    if args["return_state"] as? Bool == true { params["returnState"] = true }
+    if let selector = args["wait_for_selector"] { params["waitForSelector"] = selector }
+    if let timeout = args["wait_timeout_ms"] { params["waitTimeoutMs"] = timeout }
+    return params
+}
+
+/// The line for an action, plus the page as it stands after it when the
+/// extension sent one back (return_state).
+func withPageAfter(_ line: String, _ payload: [String: Any]) -> String {
+    guard let snapshot = payload["snapshot"] as? [String: Any] else { return line }
+    return line + "\n\n" + describeReadiness(payload) + "page after the action (earlier indices are no longer valid):\n" + describeSnapshot(snapshot)
+}
+
+/// Readiness is separate from action success; never imply a retry is safe.
+func describeReadiness(_ payload: [String: Any]) -> String {
+    guard let readiness = payload["readiness"] as? [String: Any] else {
+        // A current extension always reports readiness with an action's
+        // snapshot, and a total with a snapshot. Without them the extension is
+        // older than this server and silently ignored the new arguments; say so
+        // rather than let the agent believe it waited or paged.
+        let stale = payload["snapshot"] != nil || (payload["elements"] != nil && payload["total"] == nil)
+        return stale ? "note: the Chrome extension is older than this server, so wait_for_selector, offset and limit were ignored — update it and reload it at chrome://extensions.\n" : ""
+    }
+    let status = readiness["status"] as? String ?? "unknown"
+    let condition = readiness["condition"] as? String ?? "unknown"
+    let elapsed = readiness["elapsedMs"] as? Int ?? 0
+    var line = "readiness: \(status) (\(condition), \(elapsed) ms)"
+    if let selector = readiness["selector"] as? String { line += " selector=\(selector)" }
+    if let error = readiness["error"] as? String { line += " — \(error)" }
+    if let frames = readiness["frames"] as? Int, frames > 0 { line += " — not searched: \(framesPhrase(frames))" }
+    return line + "; only the stated condition was checked, not general app readiness. Re-observe with browser_snapshot before repeating a non-idempotent action.\n"
+}
+
+func toolBrowserOpenTab(_ args: [String: Any]) -> String {
+    let url = (args["url"] as? String) ?? "about:blank"
+    if let zen = zenBrowserTool(args, "open_tab", ["url": url], { payload in
+        "opened \(url) in a new background Zen tab (tab_id=\(payload["tabId"] as? Int ?? -1))"
+    }) { return zen }
+    // The extension is the good path: it opens an inactive tab in a labelled
+    // group inside the user's own signed-in Chrome. Without it, fall back to a
+    // separate window driven through the accessibility API.
+    if BrowserBridge.shared.isConnected {
+        return bridgeText(browserSessionCall("open_tab", ["url": url], args: args)) { payload in
+            "opened \(url) in the agent tab group (tab_id=\(payload["tabId"] as? Int ?? -1))"
+        }
+    }
+    // Site rules are enforced by the extension; the accessibility fallback
+    // cannot tell which page a window ends up on, so it must not run under them.
+    let policy = PolicyStore.current()
+    if let error = policy.error { return "error: \(error) — fix it before using the browser" }
+    if policy.hasSiteRules {
+        return "error: the user's Computer Use policy has site rules, which need the Chrome extension — ask the user to install it (see chrome-extension in the README)"
+    }
+    return Chrome.preservingFocus {
+        switch Chrome.ensureAgentWindow() {
+        case .failure(let e):
+            return "error: could not open the agent window: \(e)"
+        case .success(let id):
+            let escaped = url
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            switch Chrome.run("""
+            tell application "Google Chrome"
+                set w to window id \(id)
+                make new tab at end of tabs of w with properties {URL:"\(escaped)"}
+                set active tab index of w to (count tabs of w)
+                return ((count tabs of w) as string)
+            end tell
+            """) {
+            case .failure(let e):
+                return "error: \(e)"
+            case .success(let count):
+                let n = count.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+                return "opened \(url) as tab \(n) in the agent window (id \(id))"
+            }
+        }
+    }
+}
+
+func toolBrowserListTabs(_ args: [String: Any]) -> String {
+    if let zen = zenBrowserTool(args, "list_tabs", [:], describeTabs) { return zen }
+    let all = args["all"] as? Bool ?? false
+    if BrowserBridge.shared.isConnected {
+        return bridgeText(browserSessionCall("list_tabs", ["all": all], args: args), describeTabs)
+    }
+    if all { return listEveryChromeTabViaAppleScript() }
+    guard let id = Chrome.liveAgentWindowID() else {
+        return "no agent window yet — call browser_open_tab first"
+    }
+    return Chrome.preservingFocus {
+        switch Chrome.run("""
+        tell application "Google Chrome"
+            set w to window id \(id)
+            set activeIndex to active tab index of w
+            set out to ""
+            repeat with i from 1 to (count tabs of w)
+                set t to tab i of w
+                set marker to "  "
+                if i is activeIndex then set marker to "* "
+                set out to out & marker & (i as string) & ". " & (title of t) & "  [" & (URL of t) & "]" & linefeed
+            end repeat
+            return out
+        end tell
+        """) {
+        case .failure(let e):
+            return "error: \(e)"
+        case .success(let s):
+            return "agent window \(id) (* = active):\n" + (s.isEmpty ? "  (no tabs)" : s)
+        }
+    }
+}
+
+/// What browser_select_tab actually did (#43). The extension only shows an
+/// agent tab on its own when the user is already looking at one of the
+/// agent's tabs, so "switched" would often be false. Worded as the Windows and
+/// Linux server words it.
+func describeSelectTab(_ tabId: Int, _ payload: [String: Any]) -> String {
+    guard let activated = payload["activated"] as? Bool else {
+        return "asked Chrome to select tab \(tabId); this browser extension is too old to report whether it became "
+            + "visible — check browser_list_tabs, or update the extension"
+    }
+    if activated {
+        return payload["windowFocused"] as? Bool == true
+            ? "tab \(tabId) is now the visible tab and its Chrome window is in front"
+            : "tab \(tabId) is now the visible tab in its window"
+    }
+    return "tab \(tabId) was NOT brought to front: the user is on one of their own tabs in that window, "
+        + "so it stays in the background (browser_list_tabs still shows their tab as active). "
+        + "browser_snapshot, browser_click, browser_type and browser_press_key work on it as it is; "
+        + "pass bring_to_front=true to show it anyway, for example before native keyboard input or a screenshot"
+}
+
+func toolBrowserSelectTab(_ args: [String: Any]) -> String {
+    if BackgroundOnly.isEnabled { return BackgroundOnly.refusal("make a browser tab visible") }
+    if BrowserBridge.shared.isConnected {
+        guard let tabId = args["tab_id"] as? Int ?? args["index"] as? Int else {
+            return "error: missing required argument 'tab_id'"
+        }
+        var params: [String: Any] = ["tabId": tabId]
+        if let force = args["bring_to_front"] as? Bool { params["bringToFront"] = force }
+        return bridgeText(browserSessionCall("select_tab", params, args: args)) { payload in
+            describeSelectTab(tabId, payload)
+        }
+    }
+    guard let index = args["index"] as? Int else { return "error: missing required argument 'index'" }
+    guard let id = Chrome.liveAgentWindowID() else {
+        return "error: no agent window yet — call browser_open_tab first"
+    }
+    return Chrome.preservingFocus {
+        switch Chrome.run("""
+        tell application "Google Chrome"
+            set w to window id \(id)
+            if \(index) < 1 or \(index) > (count tabs of w) then return "out of range"
+            set active tab index of w to \(index)
+            return title of active tab of w
+        end tell
+        """) {
+        case .failure(let e):
+            return "error: \(e)"
+        case .success(let title):
+            return title == "out of range"
+                ? "error: tab \(index) is out of range for the agent window"
+                : "switched the agent window to tab \(index): \(title)"
+        }
+    }
+}
+
+/// browser_close_tab: an adopted tab is the user's, so the extension releases
+/// it instead of closing it; say which happened.
+func describeCloseTab(_ payload: [String: Any], tabId: Int) -> String {
+    if payload["released"] != nil {
+        return "released tab \(tabId) back to the user instead of closing it — it is the user's tab"
+    }
+    return "closed tab \(tabId)"
+}
+
+func toolBrowserCloseTab(_ args: [String: Any]) -> String {
+    if args["browser"] as? String == "zen" {
+        guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+        return zenBrowserTool(args, "close_tab", ["tabId": tabId]) { describeCloseTab($0, tabId: tabId) } ?? ""
+    }
+    if let invalid = zenBrowserTool(args, "close_tab", [:], { _ in "" }) { return invalid }
+    if BrowserBridge.shared.isConnected {
+        guard let tabId = args["tab_id"] as? Int ?? args["index"] as? Int else {
+            return "error: missing required argument 'tab_id'"
+        }
+        return bridgeText(browserSessionCall("close_tab", ["tabId": tabId], args: args)) { payload in
+            describeCloseTab(payload, tabId: tabId)
+        }
+    }
+    guard let index = args["index"] as? Int else { return "error: missing required argument 'index'" }
+    guard let id = Chrome.liveAgentWindowID() else {
+        return "error: no agent window yet"
+    }
+    return Chrome.preservingFocus {
+        switch Chrome.run("""
+        tell application "Google Chrome"
+            set w to window id \(id)
+            if \(index) < 1 or \(index) > (count tabs of w) then return "out of range"
+            close tab \(index) of w
+            return "ok"
+        end tell
+        """) {
+        case .failure(let e):
+            return "error: \(e)"
+        case .success(let s):
+            return s == "out of range" ? "error: tab \(index) is out of range" : "closed tab \(index)"
+        }
+    }
+}
+
+
+// MARK: - Browser tools over the extension
+
+/// Render a bridge reply as tool text, or the failure as an error line.
+func bridgeText(_ result: BridgeOutcome, _ describe: ([String: Any]) -> String) -> String {
+    switch result {
+    case .failure(let message): return "error: \(message)"
+    case .success(let payload): return describe(payload)
+    }
+}
+
+/// Snapshots and selector waits see the page and its open shadow roots, not
+/// the documents inside frames; say how many visible frames were left out.
+func framesPhrase(_ frames: Int) -> String { frames == 1 ? "1 embedded frame" : "\(frames) embedded frames" }
+
+func framesNote(_ frames: Int) -> String {
+    "note: \(framesPhrase(frames)) on the page \(frames == 1 ? "was" : "were") not searched — controls inside a frame are not listed here; take a screenshot to see them"
+}
+
+func fileInputSnapshotSuffix(_ element: [String: Any]) -> String {
+    guard element["fileInput"] as? Bool == true else { return "" }
+    var extra = ""
+    if element["multiple"] as? Bool == true { extra += " (multiple)" }
+    if let accept = element["accept"] as? String, !accept.isEmpty { extra += " accept=\(accept)" }
+    if let count = element["selectedCount"] as? Int, count > 0 { extra += " \(count) selected" }
+    return extra
+}
+
+func describeUpload(_ payload: [String: Any], tabId: Int) -> String {
+    if payload["status"] as? String == "attachment_unverified" {
+        return "attachment_unverified: " + (payload["message"] as? String ?? "attachment attempted; inspect before retrying")
+    }
+    let count = payload["selectedCount"] as? Int ?? 0
+    var line = "selected \(count) file(s) on file input in tab \(tabId)"
+    if let target = payload["target"] as? String { line += " — \(target)" }
+    if let files = payload["files"] as? [[String: Any]] {
+        let names = files.compactMap { $0["name"] as? String }
+        if !names.isEmpty { line += ": \(names.joined(separator: ", "))" }
+    }
+    if payload["inputCleared"] as? Bool == true { line += "; page cleared input after receiving it; do not attach again" }
+    if let error = payload["postStateError"] as? String { line += "; post-selection observation unavailable: \(error); do not attach again" }
+    line += "; the browser input received the file(s) — website upload completion is not verified here"
+    return line
+}
+
+func describeSnapshot(_ payload: [String: Any]) -> String {
+    let elements = payload["elements"] as? [[String: Any]] ?? []
+    var lines = ["\(payload["title"] as? String ?? "?")  [\(payload["url"] as? String ?? "")]"]
+    if let total = payload["total"] as? Int {
+        let offset = payload["offset"] as? Int ?? 0
+        let limit = payload["limit"] as? Int ?? 250
+        let scope = payload["scope"] as? String ?? "page"
+        lines.append("scope: \(scope); offset=\(offset), limit=\(limit), total=\(total)")
+        if payload["truncated"] as? Bool == true, let next = payload["nextOffset"] as? Int {
+            lines.append("truncated — continue with browser_snapshot offset=\(next), limit=\(limit) (same tab_id/session_id; unchanged UI keeps indices)")
+        }
+        if let frames = payload["frames"] as? Int, frames > 0 { lines.append(framesNote(frames)) }
+    }
+    for element in elements {
+        let index = element["i"] as? Int ?? -1
+        let tag = element["tag"] as? String ?? "?"
+        let label = element["label"] as? String ?? ""
+        let offscreen = (element["inView"] as? Bool == false) ? "  (scrolled out of view)" : ""
+        lines.append("  [\(index)] \(tag)\(label.isEmpty ? "" : " \"\(label)\"")\(fileInputSnapshotSuffix(element))\(offscreen)")
+    }
+    return lines.joined(separator: "\n")
+}
+
+func toolBrowserSnapshot(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    var params: [String: Any] = ["tabId": tabId]
+    // Preserve invalid values too: the extension validates the same contract on
+    // every platform instead of silently replacing a malformed request.
+    for key in ["offset", "limit"] {
+        if let value = args[key] { params[key] = value }
+    }
+    if let zen = zenBrowserTool(args, "snapshot", params, describeSnapshot) { return zen }
+    return bridgeText(browserSessionCall("snapshot", withReturnState(params, args), args: args)) { payload in
+        describeReadiness(payload) + describeSnapshot(payload)
+    }
+}
+
+/// browser_read: the page text, and where to continue if it was cut off.
+func describeRead(_ payload: [String: Any]) -> String {
+    let text = payload["text"] as? String ?? ""
+    let total = payload["total"] as? Int ?? 0
+    let offset = payload["offset"] as? Int ?? 0
+    let end = payload["end"] as? Int ?? total
+    var out = "\(payload["title"] as? String ?? "?")  [\(payload["url"] as? String ?? "")]"
+    if let matches = payload["matches"] as? Int {
+        out += "\n\(matches) matching line\(matches == 1 ? "" : "s")"
+    }
+    out += "\n\n" + (text.isEmpty && total == 0 ? "(no readable text on this page)" : text)
+    if offset > 0 || end < total {
+        out += "\n\n… showing characters \(offset)–\(end) of \(total)"
+        if end < total { out += "; call browser_read again with offset=\(end) for more" }
+    }
+    if let links = payload["links"] as? [[String: Any]] {
+        out += "\n\nlinks (\(links.count)):"
+        for link in links {
+            out += "\n  \(link["text"] as? String ?? "")  [\(link["href"] as? String ?? "")]"
+        }
+    }
+    return out
+}
+
+func toolBrowserRead(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    var params: [String: Any] = ["tabId": tabId]
+    if let query = args["query"] as? String { params["query"] = query }
+    if let maxChars = args["max_chars"] as? Int { params["maxChars"] = maxChars }
+    if let offset = args["offset"] as? Int { params["offset"] = offset }
+    if let links = args["include_links"] as? Bool { params["includeLinks"] = links }
+    if let zen = zenBrowserTool(args, "read", params, describeRead) { return zen }
+    return bridgeText(browserSessionCall("read", params, args: args), describeRead)
+}
+
+/// browser_request_credentials: what happened, never what was typed.
+func describeCredentials(_ payload: [String: Any], tabId: Int) -> String {
+    let origin = payload["origin"] as? String ?? "the site"
+    if payload["timedOut"] as? Bool == true {
+        return "the user did not answer the sign-in prompt for \(origin) in time; nothing was filled"
+    }
+    if payload["cancelled"] as? Bool == true {
+        return "the user cancelled the sign-in prompt for \(origin); nothing was filled"
+    }
+    if let reason = payload["failed"] as? String { return "error: could not show the sign-in prompt: \(reason)" }
+    let filled = (payload["filled"] as? [Int] ?? []).map(String.init)
+    let missing = (payload["missing"] as? [Int] ?? []).map(String.init)
+    var line = "the user filled \(filled.count) field\(filled.count == 1 ? "" : "s") on \(origin) in tab \(tabId) "
+        + "(index \(filled.joined(separator: ", "))); the values are not shown to you. "
+        + "Submit the form yourself, for example by clicking its sign-in button."
+    if !missing.isEmpty {
+        line += " Index \(missing.joined(separator: ", ")) had left the page and was not filled."
+    }
+    return line
+}
+
+func toolBrowserRequestCredentials(_ args: [String: Any]) -> String {
+    if BackgroundOnly.isEnabled { return BackgroundOnly.refusal("show a credential window") }
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    guard let fields = args["fields"] as? [[String: Any]] else {
+        return "error: missing required argument 'fields' — list the inputs by browser_snapshot index"
+    }
+    var params: [String: Any] = ["tabId": tabId, "fields": fields]
+    if let reason = args["reason"] as? String { params["reason"] = reason }
+    if let seconds = args["timeout_seconds"] as? Int {
+        params["timeoutMs"] = min(max(seconds, 10), credentialMaxWaitSeconds) * 1000
+    }
+    let timeout = browserCallTimeout("request_credentials", args, sitesAsk: false)
+    if let zen = zenBrowserTool(args, "request_credentials", params, timeout: timeout, { describeCredentials($0, tabId: tabId) }) {
+        return zen
+    }
+    return bridgeText(browserSessionCall("request_credentials", params, args: args)) { payload in
+        describeCredentials(payload, tabId: tabId)
+    }
+}
+
+func toolBrowserClick(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    var params: [String: Any] = ["tabId": tabId]
+    if let index = args["index"] as? Int {
+        params["index"] = index
+    } else if let x = args["x"] as? Double, let y = args["y"] as? Double {
+        params["x"] = x
+        params["y"] = y
+    } else {
+        return "error: provide either index (from browser_snapshot), or both x and y"
+    }
+    // The Chrome extension paints the same agent pointer into the page. Keep
+    // that as the source of truth for tab clicks — background tabs are not
+    // composited, so a desktop overlay at guessed screen coords would lie.
+    let describe: ([String: Any]) -> String = { payload in
+        var line = "clicked in tab \(tabId)"
+        // Which element an indexed click pressed and how, so a click the page
+        // ignored can be told from one that went to a stale index.
+        if let target = payload["target"] as? String {
+            if payload["route"] as? String == "input" {
+                line += " — \(target), with real mouse input"
+            } else {
+                let why = payload["why"] as? String ?? "real input could not reach it"
+                line += " — \(target), as page events (\(why))"
+            }
+        }
+        if let cursor = payload["cursor"] as? [String: Any] {
+            if cursor["ok"] as? Bool == true {
+                let glow = cursor["hasGlow"] as? Bool == true ? "glow" : "no-glow"
+                let fill = cursor["darkFill"] as? Bool == true ? "dark-fill" : "fill"
+                line += " (pointer \(glow), \(fill))"
+            } else if let reason = cursor["reason"] as? String {
+                line += " (pointer missing: \(reason))"
+            }
+        }
+        return withPageAfter(line, payload)
+    }
+    if let zen = zenBrowserTool(args, "click", params, describe) { return zen }
+    return bridgeText(browserSessionCall("click", withReturnState(params, args), args: args), describe)
+}
+
+enum BrowserFill {
+    /// Shape checks for `browser_fill` before the extension is asked to mutate.
+    static func validated(tabId: Int?, snapshotId: String?, entries: [Any]?, frameId: Any? = nil) -> Result<(Int, String, [[String: Any]], String?), String> {
+        guard let tabId else { return .failure("missing required argument 'tab_id'") }
+        guard let snapshotId, !snapshotId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, snapshotId.count <= 200 else {
+            return .failure("snapshot_id must be the nonblank id from browser_form_snapshot")
+        }
+        let frame: String?
+        switch validatedFrameId(frameId) {
+        case .failure(let message): return .failure(message)
+        case .success(let value): frame = value
+        }
+        guard let entries, !entries.isEmpty, entries.count <= 40 else {
+            return .failure("entries must list 1 to 40 fields")
+        }
+        var seen = Set<Int>()
+        var clean: [[String: Any]] = []
+        for item in entries {
+            guard let entry = item as? [String: Any] else { return .failure("each entry must be an object with index and value") }
+            guard let index = entry["index"] as? Int, index >= 0 else {
+                return .failure("each entry needs an index from browser_form_snapshot")
+            }
+            if seen.contains(index) { return .failure("duplicate index \(index) — each field may be filled once") }
+            seen.insert(index)
+            guard let value = normalized(entry["value"]) else { return .failure("index \(index) has an unsupported value") }
+            clean.append(["index": index, "value": value])
+        }
+        return .success((tabId, snapshotId, clean, frame))
+    }
+
+    static func normalized(_ value: Any?) -> Any? {
+        if let text = value as? String, text.count <= 20_000 { return text }
+        if let flag = value as? Bool { return flag }
+        if let list = value as? [String], !list.isEmpty, list.count <= 40, list.allSatisfy({ $0.count <= 20_000 }), Set(list).count == list.count {
+            return list
+        }
+        return nil
+    }
+}
+
+func formText(_ value: Any?) -> String {
+    if let text = value as? String {
+        let flat = text.replacingOccurrences(of: "\n", with: " ")
+        let shown = flat.count > 120 ? String(flat.prefix(120)) + "…" : flat
+        return "\"\(shown.replacingOccurrences(of: "\"", with: "\\\""))\""
+    }
+    if let flag = value as? Bool { return flag ? "true" : "false" }
+    if let list = value as? [String] { return list.map { formText($0) }.joined(separator: ", ") }
+    return ""
+}
+
+func describeFormField(_ field: [String: Any]) -> String {
+    let index = field["index"] as? Int ?? -1
+    let type = field["type"] as? String ?? "?"
+    var line = "  [\(index)] \(type)"
+    if let name = field["name"] as? String, !name.isEmpty { line += " \"\(name)\"" }
+    if field["secret"] as? Bool == true {
+        line += " secret (value omitted)"
+    } else if let value = field["value"] {
+        let rendered = formText(value)
+        if !rendered.isEmpty { line += " value=\(rendered)" }
+    }
+    if let checked = field["checked"] as? Bool { line += " checked=\(checked ? "true" : "false")" }
+    if let option = field["option"] { let rendered = formText(option); if !rendered.isEmpty { line += " option=\(rendered)" } }
+    if field["required"] as? Bool == true { line += " required" }
+    if field["invalid"] as? Bool == true { line += " invalid" }
+    if let validation = field["validation"] as? String, !validation.isEmpty { line += " validation=\(formText(validation))" }
+    if let options = field["options"] as? [[String: Any]], !options.isEmpty {
+        let rendered = options.map { option -> String in
+            let value = option["value"] as? String ?? ""
+            let label = option["label"] as? String ?? ""
+            return label.isEmpty || label == value ? value : "\(value)|\(label)"
+        }.joined(separator: ", ")
+        line += " options=\(rendered)"
+    }
+    if field["multiple"] as? Bool == true { line += " multiple" }
+    if let unsupported = field["unsupported"] as? String, !unsupported.isEmpty { line += " unsupported=\(unsupported)" }
+    return line
+}
+
+func formDocumentURL(_ payload: [String: Any]) -> String {
+    let raw = payload["url"] as? String ?? ""
+    guard let frameId = payload["frameId"] as? String, !frameId.isEmpty else { return raw }
+    if let cut = raw.firstIndex(where: { $0 == "?" || $0 == "#" }) { return String(raw[..<cut]) }
+    return raw
+}
+
+func describeFrames(_ payload: [String: Any]) -> String {
+    let frames = payload["frames"] as? [[String: Any]] ?? []
+    let origin = payload["parentOrigin"] as? String ?? ""
+    let path = payload["parentPath"] as? String ?? ""
+    var lines = ["frames: \(frames.count) in \(origin)\(path)"]
+    for frame in frames {
+        let id = frame["frameId"] as? String ?? "?"
+        let frameOrigin = frame["origin"] as? String ?? ""
+        let framePath = frame["path"] as? String ?? ""
+        var line = "\(id) \(frameOrigin)\(framePath)"
+        if let title = frame["title"] as? String, !title.isEmpty { line += " \"\(title)\"" }
+        if frame["supported"] as? Bool == true {
+            line += " supported"
+        } else {
+            line += " unsupported: \(frame["reason"] as? String ?? "unsupported")"
+        }
+        lines.append(line)
+    }
+    if payload["browser"] as? String == "zen" {
+        lines.append("pass a supported frame_id to browser_form_snapshot and browser_fill; Zen inspects cross-origin frames; file upload in frames is unsupported")
+    } else {
+        lines.append("pass a supported frame_id to browser_form_snapshot; cross-origin, opaque, and closed-shadow frames are not inspected; file upload in frames is unsupported")
+    }
+    return lines.joined(separator: "\n")
+}
+
+func validatedFrameId(_ value: Any?) -> Result<String?, String> {
+    if value == nil { return .success(nil) }
+    guard let text = value as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= 64 else {
+        return .failure("frame_id must be the id from browser_frames")
+    }
+    return .success(text)
+}
+
+func describeFormSnapshot(_ payload: [String: Any]) -> String {
+    let fields = payload["fields"] as? [[String: Any]] ?? []
+    var summary = "fields: \(fields.count)"
+    if let frames = payload["frames"] as? Int, frames > 0 {
+        summary += "; \(framesPhrase(frames)) not inspected; use browser_frames"
+    }
+    var lines = [
+        "\(payload["title"] as? String ?? "?")  [\(formDocumentURL(payload))]",
+        "snapshot_id: \(payload["snapshotId"] as? String ?? "")",
+    ]
+    if let frameId = payload["frameId"] as? String, !frameId.isEmpty { lines.append("frame_id: \(frameId)") }
+    lines.append(summary)
+    lines.append(contentsOf: fields.map(describeFormField))
+    lines.append("indices belong to this form snapshot only")
+    return lines.joined(separator: "\n")
+}
+
+func describeFormFill(_ payload: [String: Any], tabId: Int) -> String {
+    let status = payload["status"] as? String ?? "unknown"
+    let applied = payload["applied"] as? [Int] ?? []
+    let remaining = payload["remaining"] as? [Int] ?? []
+    let appliedList = applied.map(String.init).joined(separator: ", ")
+    let remainingList = remaining.map(String.init).joined(separator: ", ")
+    let appliedText = appliedList.isEmpty ? "no field was kept" : "applied index \(appliedList) kept (not rolled back)"
+    let remainingText = remainingList.isEmpty ? "no remaining entries" : "remaining index \(remainingList) not applied"
+    var line: String
+    if status == "filled" {
+        line = "filled \(applied.count) field(s) in tab \(tabId); values retained"
+        if let validation = payload["validation"] as? [[String: Any]], !validation.isEmpty {
+            let notes = validation.map { item -> String in
+                let index = item["index"] as? Int ?? -1
+                let message = item["message"] as? String ?? ""
+                return "[\(index)] \(formText(message))"
+            }.joined(separator: "; ")
+            line += "; validation: \(notes)"
+        } else {
+            line += "; no validation errors"
+        }
+        line += "; form was not submitted"
+    } else if status == "stopped" {
+        line = "stopped in tab \(tabId); \(appliedText); \(remainingText)"
+        if let reason = payload["reason"] as? String, !reason.isEmpty, reason != "value not retained" { line += "; \(reason)" }
+        if let mismatch = payload["mismatch"] as? [String: Any], let index = mismatch["index"] as? Int {
+            line += "; value not retained at index \(index)"
+        }
+        if let fresh = payload["newFields"] as? [[String: Any]], !fresh.isEmpty {
+            let names = fresh.map { field -> String in
+                let name = field["name"] as? String ?? ""
+                let type = field["type"] as? String ?? "?"
+                let required = field["required"] as? Bool == true ? ", required" : ""
+                return "\"\(name)\" (\(type)\(required))"
+            }.joined(separator: ", ")
+            line += "; new field \(names)"
+        }
+        line += "; take a new browser_form_snapshot before filling anything else"
+    } else {
+        line = "fill outcome unknown in tab \(tabId); \(appliedText); \(remainingText); inspect the page before any further fill"
+        if let message = payload["message"] as? String, !message.isEmpty { line += "; \(message)" }
+    }
+    if let frameId = payload["frameId"] as? String, !frameId.isEmpty { line += "; frame_id \(frameId)" }
+    if let error = payload["postStateError"] as? String, !error.isEmpty {
+        line += "; post-fill observation unavailable: \(error); inspect the page before any further fill"
+    }
+    return line
+}
+
+func toolBrowserFrames(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    if let zen = zenBrowserTool(args, "frames", ["tabId": tabId], describeFrames) { return zen }
+    return bridgeText(browserSessionCall("frames", ["tabId": tabId], args: args)) { payload in
+        describeFrames(payload)
+    }
+}
+
+func toolBrowserFormSnapshot(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    switch validatedFrameId(args["frame_id"]) {
+    case .failure(let message):
+        return "error: \(message)"
+    case .success(let frameId):
+        var params: [String: Any] = ["tabId": tabId]
+        if let frameId { params["frameId"] = frameId }
+        if let zen = zenBrowserTool(args, "form_snapshot", params, describeFormSnapshot) { return zen }
+        return bridgeText(browserSessionCall("form_snapshot", withReturnState(params, args), args: args)) { payload in
+        var line = describeReadiness(payload) + describeFormSnapshot(payload)
+        if let snapshot = payload["snapshot"] as? [String: Any] {
+            line += "\n\npage after the action (earlier indices are no longer valid):\n" + describeSnapshot(snapshot)
+        }
+        return line
+        }
+    }
+}
+
+func toolBrowserFill(_ args: [String: Any]) -> String {
+    switch BrowserFill.validated(tabId: args["tab_id"] as? Int, snapshotId: args["snapshot_id"] as? String, entries: args["entries"] as? [Any], frameId: args["frame_id"]) {
+    case .failure(let message):
+        return "error: \(message)"
+    case .success(let validated):
+        let (tabId, snapshotId, entries, frameId) = validated
+        var params: [String: Any] = ["tabId": tabId, "snapshotId": snapshotId, "entries": entries]
+        if let frameId { params["frameId"] = frameId }
+        if let zen = zenBrowserTool(args, "fill", params, { describeFormFill($0, tabId: tabId) }) { return zen }
+        return bridgeText(browserSessionCall("fill", withReturnState(params, args), args: args)) { payload in
+            withPageAfter(describeFormFill(payload, tabId: tabId), payload)
+        }
+    }
+}
+
+func toolBrowserType(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    guard let text = args["text"] as? String else { return "error: missing required argument 'text'" }
+    if let zen = zenBrowserTool(args, "type", ["tabId": tabId, "text": text], { _ in "typed \(text.count) characters into tab \(tabId)" }) {
+        return zen
+    }
+    return bridgeText(browserSessionCall("type", withReturnState(["tabId": tabId, "text": text], args), args: args)) { payload in
+        withPageAfter("typed \(text.count) characters into tab \(tabId)", payload)
+    }
+}
+
+func toolBrowserUploadFile(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    let index = args["index"] as? Int
+    let paths = args["paths"] as? [String]
+    switch BrowserUpload.validatedPaths(tabId: tabId, index: index, paths: paths) {
+    case .failure(let message):
+        return "error: \(message)"
+    case .success(let validated):
+        if args["browser"] as? String == "zen" { return zenUploadFiles(tabId: tabId, index: index ?? -1, paths: validated) }
+        if let invalid = zenBrowserTool(args, "upload_file", [:], { _ in "" }) { return invalid }
+        var params: [String: Any] = ["tabId": tabId, "index": index as Any, "files": validated]
+        var metadata: [[String: Any]] = []
+        for path in validated {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                  let size = attributes[.size] as? NSNumber else { return "error: file metadata changed before attachment" }
+            metadata.append(["name": URL(fileURLWithPath: path).lastPathComponent, "size": size])
+        }
+        params["expectedFiles"] = metadata
+        return bridgeText(browserSessionCall("upload_file", withReturnState(params, args), args: args)) { payload in
+            withPageAfter(describeUpload(payload, tabId: tabId), payload)
+        }
+    }
+}
+
+/// Zen has no DevTools file API, so the bytes travel to its extension in
+/// base64 chunks small enough for native messaging (about 1 MB a message).
+/// The chunk size is a multiple of 3, so the chunks join into valid base64.
+func zenUploadFiles(tabId: Int, index: Int, paths: [String]) -> String {
+    let chunkBytes = 384 * 1024
+    let maxBytes = 25 * 1024 * 1024
+    var files: [[String: Any]] = []
+    var total = 0
+    for path in paths {
+        guard let data = FileManager.default.contents(atPath: path) else { return "error: could not read \(path)" }
+        total += data.count
+        if total > maxBytes { return "error: Zen uploads are limited to 25 MB in total" }
+        let uploadId = UUID().uuidString
+        var seq = 0
+        var offset = 0
+        repeat {
+            let end = min(offset + chunkBytes, data.count)
+            let chunk = data.subdata(in: offset..<end).base64EncodedString()
+            if case .failure(let message) = zenBrowserCall("upload_chunk", ["uploadId": uploadId, "seq": seq, "data": chunk]) {
+                return "error: \(message)"
+            }
+            seq += 1
+            offset = end
+        } while offset < data.count
+        files.append(["name": URL(fileURLWithPath: path).lastPathComponent, "size": data.count, "uploadId": uploadId])
+    }
+    return bridgeText(zenBrowserCall("upload_file", ["tabId": tabId, "index": index, "files": files])) { payload in
+        describeUpload(payload, tabId: tabId)
+    }
+}
+
+func toolBrowserPressKey(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    guard let key = args["key"] as? String else { return "error: missing required argument 'key'" }
+    let describe: ([String: Any]) -> String = { payload in
+        var line = "pressed \(key) in tab \(tabId)"
+        // Tab says where focus went, so the next type is not a guess.
+        if payload["handledByPage"] as? Bool == true {
+            line += " — the page handled it itself"
+        } else if let focused = payload["focused"] as? String {
+            line += " — focus is now on \(focused)"
+        }
+        return withPageAfter(line, payload)
+    }
+    if let zen = zenBrowserTool(args, "press", ["tabId": tabId, "key": key], describe) { return zen }
+    return bridgeText(browserSessionCall("press", withReturnState(["tabId": tabId, "key": key], args), args: args), describe)
+}
+
+func describeCloseAllTabs(_ payload: [String: Any]) -> String {
+    let closed = payload["closed"] as? Int ?? 0
+    let released = payload["released"] as? Int ?? 0
+    var parts: [String] = []
+    if closed > 0 { parts.append("closed \(closed) agent tab\(closed == 1 ? "" : "s") and removed the tab group") }
+    if released > 0 { parts.append("released or retained \(released) tab\(released == 1 ? "" : "s") without closing") }
+    parts.append(contentsOf: (payload["warnings"] as? [String] ?? []).map { "warning: " + $0 })
+    return parts.isEmpty ? "nothing to clean up — the agent had no tabs open" : parts.joined(separator: ", ")
+}
+
+func toolBrowserCloseAllTabs(_ args: [String: Any]) -> String {
+    guard BrowserBridge.shared.isConnected else {
+        return "error: the Deskhand Chrome extension is not connected"
+    }
+    return bridgeText(browserSessionCall("close_all_tabs", args: args), describeCloseAllTabs)
+}
+
+func toolBrowserNavigate(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    guard let url = args["url"] as? String else { return "error: missing required argument 'url'" }
+    if let zen = zenBrowserTool(args, "navigate", ["tabId": tabId, "url": url], { _ in "navigated tab \(tabId) to \(url)" }) {
+        return zen
+    }
+    return bridgeText(browserSessionCall("navigate", withReturnState(["tabId": tabId, "url": url], args), args: args)) { payload in
+        withPageAfter("navigated tab \(tabId) to \(url)", payload)
+    }
+}
+
+/// Whole-browser tab list for the no-extension path. The accessibility
+/// fallback cannot hand a tab to the agent, but showing what is open still
+/// tells the model (and the user) what is there.
+func listEveryChromeTabViaAppleScript() -> String {
+    return Chrome.preservingFocus {
+        switch Chrome.run("""
+        tell application "Google Chrome"
+            set out to ""
+            repeat with w in windows
+                set out to out & "window " & (id of w as string) & ":" & linefeed
+                set activeIndex to active tab index of w
+                repeat with i from 1 to (count tabs of w)
+                    set t to tab i of w
+                    set marker to "  "
+                    if i is activeIndex then set marker to "* "
+                    set out to out & marker & (i as string) & ". " & (title of t) & "  [" & (URL of t) & "]" & linefeed
+                end repeat
+            end repeat
+            return out
+        end tell
+        """) {
+        case .failure(let e):
+            return "error: \(e)"
+        case .success(let s):
+            let body = s.isEmpty ? "  (no tabs)" : s
+            return "every Chrome tab (* = active in its window):\n" + body
+                + "\nthe Chrome extension is not connected, so the agent cannot take one of these over"
+        }
+    }
+}
+
+func toolBrowserUseTab(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    let describe: ([String: Any]) -> String = { payload in
+        let title = payload["title"] as? String ?? ""
+        let url = payload["url"] as? String ?? ""
+        let adopted = payload["adopted"] as? Bool ?? false
+        if !adopted {
+            return "tab \(tabId) was already the agent's — nothing to take over"
+        }
+        return "now driving the user's tab \(tabId) — \(title)  [\(url)]. It stayed where it was; "
+            + "call browser_release_tab when done, and never browser_close_tab it."
+    }
+    if let zen = zenBrowserTool(args, "use_tab", ["tabId": tabId], describe) { return zen }
+    guard BrowserBridge.shared.isConnected else {
+        return "error: taking over one of the user's tabs needs the Deskhand Chrome extension, "
+            + "which is not connected. Without it, use browser_open_tab, or drive Chrome with "
+            + "get_app_state + click."
+    }
+    return bridgeText(browserSessionCall("use_tab", ["tabId": tabId], args: args), describe)
+}
+
+func toolBrowserPreserveTab(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: tab_id is required" }
+    return bridgeText(browserSessionCall("preserve_tab", ["tabId": tabId], args: args)) { payload in
+        let status = payload["status"] as? String ?? "preservation_unverified"
+        let url = payload["resumeUrl"] as? String ?? "URL unavailable"
+        let warnings = (payload["cleanupWarnings"] as? [String] ?? []).joined(separator: "; ")
+        return "\(status): tab \(tabId), \(url); ownership_released=\(payload["ownershipReleased"] as? Bool ?? false); browser-session handle only; website draft saving unverified. Re-adopt explicitly to resume. \(warnings)"
+    }
+}
+
+func toolBrowserReleaseTab(_ args: [String: Any]) -> String {
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    if let zen = zenBrowserTool(args, "release_tab", ["tabId": tabId], { _ in "released tab \(tabId) back to the user" }) {
+        return zen
+    }
+    guard BrowserBridge.shared.isConnected else {
+        return "error: the Deskhand Chrome extension is not connected"
+    }
+    return bridgeText(browserSessionCall("release_tab", ["tabId": tabId], args: args)) { _ in
+        "released tab \(tabId) back to the user"
+    }
+}
+
+func describeTabs(_ payload: [String: Any]) -> String {
+    let tabs = payload["tabs"] as? [[String: Any]] ?? []
+    let everyTab = (payload["scope"] as? String) == "all"
+    // Zen has no tab ownership, so its list carries no ownership tags.
+    let zen = (payload["browser"] as? String) == "zen"
+    let browserName = zen ? "Zen" : "Chrome"
+    if tabs.isEmpty {
+        return everyTab ? "\(browserName) has no tabs open" : "the agent has no tabs open yet — call browser_open_tab"
+    }
+    let count = "\(tabs.count) tab\(tabs.count == 1 ? "" : "s")"
+    var lines = [everyTab ? "every \(browserName) tab (\(count)):" : "agent tab group (\(count)):"]
+    for tab in tabs {
+        let marker = (tab["active"] as? Bool == true) ? "* " : "  "
+        var line = "\(marker)tab_id=\(tab["tabId"] as? Int ?? -1)  \(tab["title"] as? String ?? "")"
+            + "  [\(tab["url"] as? String ?? "")]"
+        if zen && tab["discarded"] as? Bool == true {
+            line += "  (unloaded — readable once the user opens it)"
+        } else if zen && tab["adopted"] as? Bool == true {
+            line += "  (agent is driving this — the user's tab)"
+        } else if zen && tab["owned"] as? Bool == true {
+            line += "  (agent's own tab)"
+        }
+        // Only the whole-browser view mixes ownership, so only it needs the tag.
+        if everyTab && !zen {
+            if tab["adopted"] as? Bool == true {
+                line += "  (agent is driving this — the user's tab)"
+            } else if tab["owned"] as? Bool == true {
+                line += "  (agent's own tab)"
+            } else if tab["otherAgent"] as? Bool == true {
+                line += "  (another agent's tab)"
+            } else if tab["attachable"] as? Bool == false {
+                line += "  (Chrome page — cannot be automated)"
+            } else {
+                line += "  (the user's — browser_use_tab to drive it)"
+            }
+        }
+        lines.append(line)
+    }
+    if everyTab {
+        lines.append("* = active in its window")
+    }
+    return lines.joined(separator: "\n")
+}
+
+// MARK: - Tool schemas
+
+func obj(_ d: [String: Any]) -> [String: Any] { d }
+
+let toolDefs: [[String: Any]] = [
+    [
+        "name": "list_apps",
+        "description": "List running applications with their bundle id, pid, window count, and which one is frontmost. Call it first to learn the exact `app` value that get_app_state, screenshot and activate_app accept. One app can have several running instances and only some own windows, so prefer the instance that has windows. Instances that share a name each show their main window title, and a closing note lists their pids: pass the pid to choose one. Read-only: no window or input is touched.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [:] as [String: Any],
+        ],
+        "annotations": [
+            "title": "List running apps",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "open_app",
+        "description": "Launch an installed application, in the background by default so the user's foreground app keeps focus. Pass an app name, bundle id, or executable/app path. If it is already running, the call returns its pid without changing focus. Set activate only when the task truly requires the app in front; background-only mode refuses that option. Follow with get_app_state after the app finishes launching.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "Installed app name, desktop/bundle id, or executable/app path",
+                ],
+                "activate": [
+                    "type": "boolean",
+                    "description": "Also bring the app to the foreground (default false). This interrupts the user's current app and is refused in background-only mode.",
+                    "default": false,
+                ],
+            ],
+            "required": ["app"],
+        ],
+        "annotations": [
+            "title": "Open app",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "get_app_state",
+        "description": "Read an app's accessibility tree as an indented outline in which interactive elements carry ids like [e12] that click, type_text, set_value, scroll, hover and select_text accept. Use it instead of screenshot whenever you intend to act: it is far cheaper in tokens and gives exact targets. Call it before interacting and again after the UI changes, because ids are per-snapshot. Each id is rechecked before an action: one whose element is gone or has changed fails instead of acting on something else. The outline lists what is on screen: rows of long lists and content scrolled out of view are skipped (scroll, or pass offscreen), and while a dialog, sheet or popover blocks a window only its controls are listed. When an app exposes little to accessibility, its on-screen text is read with OCR and listed with ids too. Read-only; it does not change focus.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\" for the app the user is looking at",
+                ],
+                "max_depth": [
+                    "type": "integer",
+                    "description": "Maximum nesting depth to descend (default 18). Lower it for a quick overview of a large window.",
+                ],
+                "max_elements": [
+                    "type": "integer",
+                    "description": "Maximum elements to emit before the outline is truncated (default 800). With `query`, the maximum matches to list instead: a query searches past this cap. Prefer `query` over raising this.",
+                ],
+                "window": [
+                    "type": ["integer", "string"],
+                    "description": "Limit to one window: a 0-based index, or \"agent\" for the browser window this agent owns",
+                ],
+                "query": [
+                    "type": "string",
+                    "description": "Only list elements whose role, label or value contains this text (case-insensitive). Ids stay valid. It searches the whole outline, not just the first max_elements elements, and says when the read stopped early. Use it instead of raising max_elements when you know what you are looking for.",
+                ],
+                "offscreen": [
+                    "type": "boolean",
+                    "description": "Also list elements scrolled out of view, such as every row of a long list (default false). Prefer scrolling or `query`: this can make the outline far larger.",
+                ],
+                "ocr": [
+                    "type": "string",
+                    "enum": ["auto", "always", "never"],
+                    "description": "Read on-screen text with OCR and list it with ids that click, hover, right_click and drag accept: auto (default) only when the app exposes no labelled controls to accessibility, always, or never. macOS and Windows; macOS needs Screen Recording permission.",
+                ],
+            ],
+            "required": ["app"],
+        ],
+        "annotations": [
+            "title": "Read accessibility tree",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "click",
+        "description": "Click an element by element_id (preferred: it uses the accessibility press action, so it works even when the element is scrolled out of view) or at absolute screen coordinates taken from a screenshot or zoom. Pass element_id or x and y, not both. Use browser_click for pages in the agent's Chrome tabs, right_click for context menus, and drag for press-move-release. The click reaches the target app for real and can trigger any action the user could, so read the target with get_app_state first. The agent's own pointer overlay moves to the target. On macOS the user's mouse pointer never moves; on Windows and Linux a target that ignores background input gets real mouse input, which moves the user's pointer, and the result then says via cursor.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "element_id": [
+                    "type": "string",
+                    "description": "Element id from the most recent get_app_state snapshot, e.g. e12. Preferred over coordinates.",
+                ],
+                "x": [
+                    "type": "number",
+                    "description": "Screen x coordinate in points, used together with y when no element_id is given",
+                ],
+                "y": [
+                    "type": "number",
+                    "description": "Screen y coordinate in points, used together with x when no element_id is given",
+                ],
+                "click_count": [
+                    "type": "integer",
+                    "description": "1 for a single click (default), 2 for a double-click",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Click",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "type_text",
+        "description": "Type literal text as keystrokes into the field that currently has focus, optionally focusing element_id first. Use it for short entries and for fields that reject set_value; use set_value to replace a long value in one step, and press_key for shortcuts or keys such as return and tab. Text is inserted at the caret without clearing what is already there. It does not take over the user's keyboard: on macOS and Windows the text goes to the app you are working in, not the window the user is typing in, so do not call activate_app first. Typing into password fields is refused by default (see COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT).",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "text": [
+                    "type": "string",
+                    "description": "Exact text to type, character by character",
+                ],
+                "element_id": [
+                    "type": "string",
+                    "description": "Element to focus before typing, from get_app_state. Omit to type into whatever currently has focus.",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+            "required": ["text"],
+        ],
+        "annotations": [
+            "title": "Type text",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "press_key",
+        "description": "Press one named key, optionally with modifiers held, e.g. key='s' modifiers=['cmd'] to save or key='return' to submit. Use it for shortcuts and navigation keys; use type_text for literal text and browser_press_key inside the agent's Chrome tabs. The key goes to the app you are working in (the one you last clicked or focused); on macOS and Windows the user can keep typing elsewhere meanwhile, so call activate_app only when nothing has targeted the app yet. Shortcuts can close windows or delete content, so confirm the target before pressing.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "key": [
+                    "type": "string",
+                    "description": "Key name: a single character such as 's' or '/' (resolved through the current keyboard layout), or a named key: return, tab, escape, space, delete, backspace, forwarddelete, up, down, left, right, home, end, pageup, pagedown, insert, f1 to f20, punctuation names (minus, equal, leftbracket, rightbracket, backslash, semicolon, quote, comma, period, slash, grave), numpad0 to numpad9, numpadadd, numpadsubtract, numpadmultiply, numpaddivide, numpaddecimal, numpadenter",
+                ],
+                "modifiers": [
+                    "type": "array",
+                    "items": [
+                        "type": "string",
+                    ],
+                    "description": "Modifier keys to hold while pressing: any of cmd, shift, alt, ctrl, fn. cmd maps to the Windows/Super key off macOS.",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+            "required": ["key"],
+        ],
+        "annotations": [
+            "title": "Press key",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "scroll",
+        "description": "Scroll up, down, left or right by a number of lines, over element_id when given so the right pane scrolls. Use it to bring off-screen content into view before get_app_state or screenshot. It only scrolls; nothing is clicked or selected. On macOS it scrolls the target app in the background without moving the user's pointer. On Windows and Linux, without element_id it scrolls whatever is under the user's pointer, and an element with no background route gets the real pointer moved onto it (the result then says via cursor).",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "direction": [
+                    "type": "string",
+                    "enum": ["up", "down", "left", "right"],
+                    "description": "Scroll direction (default down)",
+                ],
+                "amount": [
+                    "type": "integer",
+                    "description": "Number of scroll lines, 1 to 100 (default 5)",
+                ],
+                "element_id": [
+                    "type": "string",
+                    "description": "Element to scroll, from get_app_state; the nearest scrollable area around it moves. Omit to scroll the last inspected app (macOS) or whatever is under the pointer (Windows, Linux).",
+                ],
+                "x": [
+                    "type": "number",
+                    "description": "Screen x to scroll over. Remote control only: the pointer moves there first. Ignored otherwise.",
+                ],
+                "y": [
+                    "type": "number",
+                    "description": "Screen y to scroll over. Remote control only: the pointer moves there first. Ignored otherwise.",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Scroll",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "activate_app",
+        "description": "Bring an app's windows to the foreground and give it keyboard focus. type_text, press_key and element-id actions such as click and set_value do not need it; use it only when the app itself must be in front. Side effect: the window the user was working in loses focus.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps",
+                ],
+            ],
+            "required": ["app"],
+        ],
+        "annotations": [
+            "title": "Activate app",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "screenshot",
+        "description": "Capture an app's largest window, or a whole display, as an image. The result text states the capture's screen origin and pixels-per-point so an image pixel can be converted into click or hover coordinates. Prefer get_app_state for interaction, which is cheaper and returns clickable element ids; use screenshot to verify an outcome or to see content the accessibility tree cannot describe (canvas, video, custom drawing), and zoom to read small text. Read-only; the captured window is not raised or focused.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps. Captures that app's largest window. Provide either app or display, or \"frontmost\" for the app the user is looking at",
+                ],
+                "display": [
+                    "type": "integer",
+                    "description": "0-based display index from list_displays. Captures the whole display instead of an app window.",
+                ],
+                "max_width": [
+                    "type": "integer",
+                    "description": "Downscale the image to this width in pixels (default 1400). Lower it to save tokens.",
+                ],
+                "format": [
+                    "type": "string",
+                    "enum": ["png", "jpeg"],
+                    "description": "Image encoding (default png). Use jpeg for live remote viewing.",
+                ],
+                "quality": [
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "JPEG quality from 1 to 100 (default 55). Ignored for png. Raise it when small text must stay sharp.",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Screenshot",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "list_displays",
+        "description": "List every attached display with its index, resolution and position, for use with screenshot(display: N) and for interpreting screen coordinates on multi-monitor setups. Read-only.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [:] as [String: Any],
+        ],
+        "annotations": [
+            "title": "List displays",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "right_click",
+        "description": "Right-click (secondary click) an element or screen position to open its context menu. Follow with get_app_state to read the menu items, then click one. Use click for normal activation. Pass element_id or x and y, not both. The user's pointer is treated as for click.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "element_id": [
+                    "type": "string",
+                    "description": "Element id from the most recent get_app_state snapshot, e.g. e12",
+                ],
+                "x": [
+                    "type": "number",
+                    "description": "Screen x coordinate in points, used together with y when no element_id is given",
+                ],
+                "y": [
+                    "type": "number",
+                    "description": "Screen y coordinate in points, used together with x when no element_id is given",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Right-click",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "drag",
+        "description": "Press at one point, move, and release at another to drag and drop, move a slider, or select a range. Give each end as an element id or as screen coordinates; the two ends may use different forms. A drop can move or reorder items in the app, so verify the result with get_app_state. On macOS a drag must stay inside one app window and never moves the user's pointer; on Windows and Linux most drags use real mouse input, which moves the user's pointer (the result then says via cursor).",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "from_element_id": [
+                    "type": "string",
+                    "description": "Element to start the drag on, from get_app_state",
+                ],
+                "to_element_id": [
+                    "type": "string",
+                    "description": "Element to release on, from get_app_state",
+                ],
+                "from_x": [
+                    "type": "number",
+                    "description": "Screen x to start at, used with from_y when no from_element_id is given",
+                ],
+                "from_y": [
+                    "type": "number",
+                    "description": "Screen y to start at, used with from_x when no from_element_id is given",
+                ],
+                "to_x": [
+                    "type": "number",
+                    "description": "Screen x to release at, used with to_y when no to_element_id is given",
+                ],
+                "to_y": [
+                    "type": "number",
+                    "description": "Screen y to release at, used with to_x when no to_element_id is given",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Drag",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "set_value",
+        "description": "Replace a text field's entire contents in one step through the accessibility API, without keystrokes. Prefer it over type_text for long values or when the field already holds text; fall back to click plus type_text if the field rejects it, which the result reports. The previous value is discarded.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "element_id": [
+                    "type": "string",
+                    "description": "Text field to set, from get_app_state",
+                ],
+                "value": [
+                    "type": "string",
+                    "description": "New complete value for the field",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+            "required": ["element_id", "value"],
+        ],
+        "annotations": [
+            "title": "Set field value",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "zoom",
+        "description": "Capture one region of the screen at full resolution, to read small text, dense tables, file names or tiny controls that a normal screenshot blurs. Give the region as two corners in screen coordinates (the same space click uses); the result text explains how to map pixels in the zoomed image back to screen coordinates. Use screenshot for a whole window and get_app_state when the text is exposed by accessibility. Read-only.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "x0": [
+                    "type": "number",
+                    "description": "Left edge, screen coordinates",
+                ],
+                "y0": [
+                    "type": "number",
+                    "description": "Top edge, screen coordinates",
+                ],
+                "x1": [
+                    "type": "number",
+                    "description": "Right edge, screen coordinates",
+                ],
+                "y1": [
+                    "type": "number",
+                    "description": "Bottom edge, screen coordinates",
+                ],
+                "max_width": [
+                    "type": "integer",
+                    "description": "Downscale the zoomed image to this width in pixels (default 1400)",
+                ],
+            ],
+            "required": ["x0", "y0", "x1", "y1"],
+        ],
+        "annotations": [
+            "title": "Zoom into region",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "hover",
+        "description": "Move the agent pointer over an element or screen position without clicking, to reveal hover menus, toolbars, tooltips or drag handles. Follow with get_app_state or screenshot to see what appeared. Use click to activate. Pass element_id or x and y, not both. On macOS the user's own mouse pointer is not moved; on Windows and Linux it may be, and the result then says via cursor.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "element_id": [
+                    "type": "string",
+                    "description": "Element id from the most recent get_app_state snapshot, e.g. e12",
+                ],
+                "x": [
+                    "type": "number",
+                    "description": "Screen x coordinate in points, used together with y when no element_id is given",
+                ],
+                "y": [
+                    "type": "number",
+                    "description": "Screen y coordinate in points, used together with x when no element_id is given",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Hover",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "wait",
+        "description": "Pause before the next action so the UI can catch up: page loads, animations, dialogs opening, apps launching. Follow with get_app_state or screenshot to confirm the new state instead of guessing. Sends no input.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "seconds": [
+                    "type": "number",
+                    "description": "Seconds to wait (default 1, maximum 30)",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Wait",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "run_steps",
+        "description": "Run a sequence of actions in one call, in order, stopping at the first step that fails. Each step names another tool and its arguments, and runs exactly as if you had called it: the same app and site rules, element id checks and password-field refusals apply. Use it for steps you already know will follow each other, like click a field, type, press return, after reading the app with get_app_state. Element ids from that snapshot stay valid until a step reads the app again. The result lists every step's outcome; when a step fails, the steps after it do not run and the call reports an error. Put return_state on run_steps, not on a step, to get the state after the last step. At most 20 steps; run_steps cannot contain run_steps.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "steps": [
+                    "type": "array",
+                    "description": "The actions to run, in order",
+                    "items": [
+                        "type": "object",
+                        "properties": [
+                            "tool": [
+                                "type": "string",
+                                "description": "Name of the tool to call, e.g. click, type_text, press_key, wait, browser_click",
+                            ],
+                            "args": [
+                                "type": "object",
+                                "description": "That tool's arguments, as you would pass them to it directly",
+                            ],
+                        ],
+                        "required": ["tool"],
+                    ],
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "Pass return_state to the last step, so the result ends with the state after it (the app you last read, or the page for a browser step)",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+            "required": ["steps"],
+        ],
+        "annotations": [
+            "title": "Run steps",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "select_text",
+        "description": "Select a character range inside a text element through the accessibility API, for example to copy part of a value or to replace just that part with type_text. Defaults to selecting from `start` to the end of the value. Use set_value to replace the whole value instead. Only the selection changes; the text is not modified.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "element_id": [
+                    "type": "string",
+                    "description": "Text element to select in, from get_app_state",
+                ],
+                "start": [
+                    "type": "integer",
+                    "description": "Zero-based character offset to start the selection at (default 0)",
+                ],
+                "length": [
+                    "type": "integer",
+                    "description": "Number of characters to select (default: through the end of the value)",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+            "required": ["element_id"],
+        ],
+        "annotations": [
+            "title": "Select text",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "clipboard_read",
+        "description": "Read the plain text on the system clipboard, for example after press_key cmd+c (ctrl+c off macOS) copied a selection, or when the user says they copied something for you. Prefer get_app_state, browser_snapshot or screenshot to read what is on screen; use this for text that was deliberately copied. Images and files on the clipboard are reported as no text. Read-only, but the clipboard can hold private data the user copied, such as passwords, so do not repeat it beyond what the task needs.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "max_chars": [
+                    "type": "integer",
+                    "description": "Maximum characters to return (default 20000, maximum 200000). Longer text is cut off with a note giving its full length.",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Read clipboard",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "clipboard_write",
+        "description": "Replace the system clipboard with plain text, typically so a long or multi-line value can be pasted with press_key cmd+v (ctrl+v off macOS) where set_value is rejected and type_text would be slow. This tool does not paste anything itself. Side effect: whatever the user had on the clipboard is overwritten and not restored, so tell the user when you use it. Prefer set_value or type_text when they work.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "text": [
+                    "type": "string",
+                    "description": "Exact text to place on the clipboard, replacing its current contents",
+                ],
+            ],
+            "required": ["text"],
+        ],
+        "annotations": [
+            "title": "Write clipboard",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "observe_app",
+        "description": "Read an app's accessibility outline and capture its window in one call: get_app_state plus screenshot, so you can match what the tree says against what is drawn. Ids in the outline are valid for actions, as with get_app_state. A failed capture does not fail the call; the outline comes back with a note saying why. The window is captured without raising it, including on another Space. Read-only.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\"",
+                ],
+                "query": [
+                    "type": "string",
+                    "description": "Only list elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+                "max_elements": [
+                    "type": "integer",
+                    "description": "Maximum elements (or, with query, matches) to list (default 800)",
+                ],
+                "screenshot": [
+                    "type": "boolean",
+                    "description": "Also capture the app's window (default true)",
+                    "default": true,
+                ],
+                "max_width": [
+                    "type": "integer",
+                    "description": "Downscale the capture to at most this many pixels wide (default 1400, 0 = full resolution)",
+                ],
+            ],
+            "required": ["app"],
+        ],
+        "annotations": [
+            "title": "Observe app",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "wait_for_state",
+        "description": "Wait until an element whose role, label or value contains `query` appears in (or disappears from) an app's accessibility outline, re-reading it every interval_ms up to timeout_ms. Use it instead of alternating wait and get_app_state while something loads. On success the matching outline is returned and its ids are valid for actions. A timeout is an error whose text includes the last read, and does not mean an earlier action failed. Read-only.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\"",
+                ],
+                "query": [
+                    "type": "string",
+                    "description": "Text to look for in element roles, labels and values (case-insensitive)",
+                ],
+                "condition": [
+                    "type": "string",
+                    "enum": ["appears", "disappears"],
+                    "description": "Wait for a match to appear (default) or for every match to be gone",
+                    "default": "appears",
+                ],
+                "timeout_ms": [
+                    "type": "integer",
+                    "description": "Give up after this many milliseconds (default 5000, 100 to 30000)",
+                ],
+                "interval_ms": [
+                    "type": "integer",
+                    "description": "Milliseconds between reads (default 250, 50 to 5000)",
+                ],
+            ],
+            "required": ["app", "query"],
+        ],
+        "annotations": [
+            "title": "Wait for app state",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "edit_text",
+        "description": "Replace, append to, or clear a text field's contents and check that the field really holds the result. It writes through the accessibility API where the app honours it and otherwise selects the field's text and types, without taking the user's keyboard; web pages, which often ignore accessibility writes, are typed into. The result says which route worked and whether the value read back matches. A mismatch is an error (verification_failed): re-read the field before trying again. Password fields are refused, as with type_text.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "element_id": [
+                    "type": "string",
+                    "description": "Text field or text area from the most recent get_app_state snapshot",
+                ],
+                "text": [
+                    "type": "string",
+                    "description": "Text to write; required unless mode is clear",
+                ],
+                "mode": [
+                    "type": "string",
+                    "enum": ["replace", "append", "clear"],
+                    "description": "replace the contents (default), append to them, or clear the field",
+                    "default": "replace",
+                ],
+                "verify": [
+                    "type": "boolean",
+                    "description": "Read the field back and fail on a mismatch (default true)",
+                    "default": true,
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+                ],
+                "state_query": [
+                    "type": "string",
+                    "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+                ],
+            ],
+            "required": ["element_id"],
+        ],
+        "annotations": [
+            "title": "Edit text field",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "open_resource",
+        "description": "Open a URL (http, https, mailto) or a local file or folder, in a chosen app or the default handler, in the background by default so the user's foreground app keeps focus. A browser that is running with no window gets a new one this way. Sites and apps the user's Computer Use policy blocks are refused. Set activate only when the task truly requires the app in front; background-only mode refuses that option. Follow with get_app_state or wait_for_state.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "resource": [
+                    "type": "string",
+                    "description": "An http(s) or mailto URL, a file:// URL, or an absolute or ~ path to an existing file or folder",
+                ],
+                "app": [
+                    "type": "string",
+                    "description": "Installed app to open it with (name, bundle/desktop id, or path); omit for the default handler",
+                ],
+                "activate": [
+                    "type": "boolean",
+                    "description": "Also bring the app to the foreground (default false). Refused in background-only mode.",
+                    "default": false,
+                ],
+            ],
+            "required": ["resource"],
+        ],
+        "annotations": [
+            "title": "Open URL or file",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "list_windows",
+        "description": "List an app's windows with their index, title, position and size, and whether each is minimized, the main window or focused within the app. The index is what manage_window takes. Read-only; nothing is raised.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\"",
+                ],
+            ],
+            "required": ["app"],
+        ],
+        "annotations": [
+            "title": "List windows",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "manage_window",
+        "description": "Minimize, restore, move, resize or close one window of an app, without activating the app, and report the window as it is afterwards. Pick the window by its index from list_windows. close presses the window's close button, which can discard unsaved work or open a save prompt: confirm with the user first. Not every window can be resized or moved; the result says so.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps",
+                ],
+                "window": [
+                    "type": "integer",
+                    "description": "Window index from list_windows (default 0)",
+                ],
+                "action": [
+                    "type": "string",
+                    "enum": ["minimize", "restore", "move", "resize", "close"],
+                    "description": "What to do with the window",
+                ],
+                "x": [
+                    "type": "number",
+                    "description": "With move: new left edge in screen points",
+                ],
+                "y": [
+                    "type": "number",
+                    "description": "With move: new top edge in screen points",
+                ],
+                "width": [
+                    "type": "number",
+                    "description": "With resize: new width in points",
+                ],
+                "height": [
+                    "type": "number",
+                    "description": "With resize: new height in points",
+                ],
+            ],
+            "required": ["app", "action"],
+        ],
+        "annotations": [
+            "title": "Manage window",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "get_media_state",
+        "description": "Report what a media player in an app is doing, read from its accessibility controls: playing or paused, muted or not, the current time and duration, and the volume, when the player exposes them (web video in browsers, music and video apps). Fields the player does not expose are reported as unknown. Read-only.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps",
+                ],
+            ],
+            "required": ["app"],
+        ],
+        "annotations": [
+            "title": "Read media state",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "media_control",
+        "description": "Play, pause, mute or unmute a media player in an app through its own controls, in the background, then re-read the player to confirm the change. Asking for the state it is already in does nothing and says so. Fails with not_found when the app shows no such control, and with verification_failed when the control was pressed but the state did not change.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps",
+                ],
+                "action": [
+                    "type": "string",
+                    "enum": ["play", "pause", "toggle_play", "mute", "unmute", "toggle_mute"],
+                    "description": "What to do with the player",
+                ],
+            ],
+            "required": ["app", "action"],
+        ],
+        "annotations": [
+            "title": "Control media",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "menu_action",
+        "description": "Press an app's menu command by its path, such as \"File > Close Tab\" or \"Format > Font > Bold\", in the background, or list a menu's items with their shortcuts. Prefer it to press_key for any command with consequences: a path names the command exactly, while a shortcut sent to a background app can reach a different item. Without path it lists the app's menus; a path to a menu or submenu lists its items. Titles match ignoring case and a trailing ellipsis. The Apple menu is not available. Commands such as Close, Quit or Delete act at once: confirm with the user first.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                    "description": "App name, bundle id, or pid exactly as reported by list_apps",
+                ],
+                "path": [
+                    "type": "string",
+                    "description": "Menu path separated by \">\", e.g. \"File > Export As PDF\"; a menu or submenu path lists its items, omit to list the menus",
+                ],
+            ],
+            "required": ["app"],
+        ],
+        "annotations": [
+            "title": "Menu command",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "browser_open_tab",
+        "description": "Open a URL in a new background tab inside the agent's own labelled tab group in the user's signed-in Chrome, and return its tab_id for browser_snapshot, browser_click, browser_type and browser_navigate. The tab opens in the background, so the user's browsing is not interrupted. Use browser_use_tab instead when the user already has the page open and signed in. Requires the Computer Use Chrome extension; a limited fallback mode applies without it.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab.",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "url": [
+                    "type": "string",
+                    "description": "Absolute URL to open (default about:blank)",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Open browser tab",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_list_tabs",
+        "description": "List the tabs in the agent's own Chrome tab group, marking the active one, with the tab_id each other browser tool needs. Pass all=true to see every tab open in the browser, including the user's, so you can pick one to drive with browser_use_tab. Read-only.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen is read-only here, needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "all": [
+                    "type": "boolean",
+                    "description": "List every tab in the browser, not just the agent's (default false)",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "List browser tabs",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "browser_use_tab",
+        "description": "Take over a tab the user already has open, instead of opening a new one. Use this when the page is already signed in or mid-flow — a checkout, a draft, a dashboard behind SSO — and re-opening the URL would lose that state. Find the tab_id with browser_list_tabs all=true. The tab stays exactly where it is in the user's window; it is not moved into the agent's group, not activated, and not reloaded. It is never closed by cleanup — call browser_release_tab to hand it back. Ask the user before taking over a tab they are actively working in.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of the user's tab, from browser_list_tabs all=true",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "Adopt user's tab",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_release_tab",
+        "description": "Hand a tab taken over with browser_use_tab back to the user: the agent stops driving it and the page is left exactly as it is. Call it as soon as you are done with an adopted tab. Use browser_close_tab for tabs the agent opened itself.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of a tab previously adopted with browser_use_tab",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "Release adopted tab",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "browser_select_tab",
+        "description": "Make one of the agent's tabs the visible one in its window, for example before native keyboard input or a screenshot. browser_snapshot, browser_click, browser_type and browser_press_key work on background tabs, so most tasks never need this. The agent's tabs live in the user's Chrome window, so by default the tab is only shown when the user is already looking at one of the agent's tabs; otherwise it stays in the background, the user keeps their tab, and the reply says it was not brought to front. Pass bring_to_front=true to show it and raise its window regardless; that takes the window from the user, so use it sparingly. The user's own tabs are never selected.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "bring_to_front": [
+                    "type": "boolean",
+                    "description": "Show the tab and raise its Chrome window even when the user is on one of their own tabs. Default false: the tab is only shown when the user is already on an agent tab.",
+                ],
+                "index": [
+                    "type": "integer",
+                    "description": "1-based position within the agent's tabs; fallback mode only, when tab_id is unavailable",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Select browser tab",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "browser_close_tab",
+        "description": "Close one of the agent's tabs, discarding any unsaved page state. A tab taken over with browser_use_tab is released rather than closed — it belongs to the user. Use browser_close_all_tabs to clean up everything at the end of a task.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". In Zen only tabs opened with browser_open_tab can be closed.",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "index": [
+                    "type": "integer",
+                    "description": "1-based position within the agent's tabs; fallback mode only, when tab_id is unavailable",
+                ],
+            ],
+        ],
+        "annotations": [
+            "title": "Close browser tab",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "browser_snapshot",
+        "description": "List the interactive elements (links, buttons, inputs) on the page in one of the agent's tabs, with the index each one has for browser_click, plus the page title and URL. Inputs show their type, such as input[password]. Works on a background tab, so the user can be looking at something else. Use it before every browser_click, because indices change when the page changes; use browser_read for the page's text. Read-only. Automatically scopes to the topmost visible dialog when one is open, excluding hidden/inert controls but retaining reachable offscreen controls. Results report scope, total and truncation. Continue with offset and limit on the same tab/session; indices stay global across pages of an unchanged UI. Snapshot again after UI changes.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen is read-only here, needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "offset": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Control offset for pagination (default 0). Use the continuation offset from the previous result on an unchanged UI.",
+                ],
+                "limit": [
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 250,
+                    "description": "Maximum controls returned per page (default 250, maximum 250).",
+                ],
+                "wait_for_selector": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "description": "Wait for any visible element matching this CSS selector in the page, including open shadow roots (web components); child frames are not searched, and a timeout says how many were visible. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+                ],
+                "wait_timeout_ms": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "Snapshot page elements",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_frames",
+        "description": "List embedded frames in one of the agent's tabs. Returns frame_id, accessible title, origin and path with query and fragment removed. supported is true only for an inspectable same-origin document, including same-origin srcdoc. Cross-origin, opaque-origin, closed-shadow, detached and loading frames are listed as unsupported and are not inspected. Does not click, fill, upload or use coordinates. Pass a supported frame_id to browser_form_snapshot. File upload inside a frame is unsupported. Chrome debugging bridge only; the Zen/Firefox capture extension does not implement this route. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen lists cross-origin frames too, as zf ids for browser_form_snapshot and browser_fill.",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "List browser frames",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_form_snapshot",
+        "description": "Read compact form fields in one of the agent's tabs. Returns snapshot_id plus each field's accessible name from its label or aria-labelledby, kept separate from its value, with type, required, checked, invalid, options and validation message. Omits coordinates, unrelated links and every secret value. Indices belong to this form snapshot only, not browser_snapshot. Without frame_id, reads the top-level document and reports embedded frames instead of inspecting them. Pass frame_id from browser_frames to read one inspectable same-origin frame, including same-origin srcdoc; that snapshot cannot fill the top-level document or a sibling. Cross-origin, opaque-origin and closed-shadow frames are unsupported. Custom widgets are marked unsupported. File upload inside a frame is unsupported. Pass snapshot_id to browser_fill. Chrome debugging bridge only; the Zen/Firefox capture extension does not implement this route. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen is read-only here, needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                ],
+                "wait_for_selector": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "description": "Wait for any visible element matching this CSS selector in the page, including open shadow roots (web components); child frames are not searched, and a timeout says how many were visible. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+                ],
+                "wait_timeout_ms": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+                ],
+                "frame_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "frame_id from browser_frames for one inspectable same-origin frame. Omit to use the top-level document. A snapshot from one document cannot fill another.",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "Read browser form",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_read",
+        "description": "Read the text of the page in one of the agent's tabs: headings marked with #, then paragraphs, lists and table text in reading order, including content scrolled out of view. Use it to read an article, results or documentation; use browser_snapshot to find something to click. Works on a background tab. Long pages come back in chunks: the result says where it stopped, and offset continues from there. Read-only.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen is read-only here, needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "query": [
+                    "type": "string",
+                    "description": "Only return lines containing this text (case-insensitive), each with its neighbouring lines and the heading above it",
+                ],
+                "max_chars": [
+                    "type": "integer",
+                    "description": "Characters to return (default 20000, at most 200000)",
+                ],
+                "offset": [
+                    "type": "integer",
+                    "description": "Character offset to start from, to continue a page that was cut off (default 0)",
+                ],
+                "include_links": [
+                    "type": "boolean",
+                    "description": "Also list the page's links as text and URL (up to 150)",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "Read page text",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_click",
+        "description": "Click in one of the agent's tabs, either an element by its index from browser_snapshot (preferred) or a point given in page coordinates. Pass index or x and y, not both. Works on a background tab. A tab the click opens (a target=_blank link or a popup) becomes one of the agent's tabs; find it with browser_list_tabs. Use click for native app windows. A click can submit forms or follow links, so snapshot first.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\"; it cannot send real mouse input, so clicks there are page events by index.",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "index": [
+                    "type": "integer",
+                    "description": "Element index from the latest browser_snapshot of this tab. Preferred over coordinates.",
+                ],
+                "x": [
+                    "type": "number",
+                    "description": "Page x coordinate in CSS pixels, used together with y when no index is given",
+                ],
+                "y": [
+                    "type": "number",
+                    "description": "Page y coordinate in CSS pixels, used together with x when no index is given",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                ],
+                "wait_for_selector": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "description": "Wait for any visible element matching this CSS selector in the page, including open shadow roots (web components); child frames are not searched, and a timeout says how many were visible. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+                ],
+                "wait_timeout_ms": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "Click in browser",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_type",
+        "description": "Type text into the field that currently has focus in one of the agent's tabs; browser_click the field first. Text is inserted at the caret without clearing existing content. Use browser_press_key for Enter, Tab, Escape or Backspace, and type_text for native apps.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab.",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "text": [
+                    "type": "string",
+                    "description": "Exact text to type into the focused field",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                ],
+                "wait_for_selector": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "description": "Wait for any visible element matching this CSS selector in the page, including open shadow roots (web components); child frames are not searched, and a timeout says how many were visible. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+                ],
+                "wait_timeout_ms": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+                ],
+            ],
+            "required": ["tab_id", "text"],
+        ],
+        "annotations": [
+            "title": "Type in browser",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "browser_fill",
+        "description": "Replace independent ordinary fields in one of the agent's tabs. Requires snapshot_id and field indices from browser_form_snapshot for that same tab and document. Pass the same frame_id when that snapshot was taken in a frame. A top-level snapshot cannot fill a frame, and one frame's snapshot cannot fill a sibling. The whole plan is validated before anything changes: ownership, the committed parent page, child origin policy, frame and document identity, snapshot identity, duplicate indices, radio and select options, and password, code, file or submit controls. Navigating or replacing the frame after the snapshot is refused before mutation. Supported fields are replaced with the native value or checked setter and input/change events, then read back. Does not press Enter or submit. Stops when the structure changes, a new dependent control appears, a value is not retained, or the outcome is unknown. Earlier fields stay as set and are not rolled back; take a new browser_form_snapshot before filling anything else. Custom widgets and file upload inside a frame are unsupported. Chrome debugging bridge only. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab.",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "snapshot_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "snapshot_id from browser_form_snapshot for this tab and document",
+                ],
+                "entries": [
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 40,
+                    "description": "Fields to replace, in order. Each index comes from the same browser_form_snapshot.",
+                    "items": [
+                        "type": "object",
+                        "properties": [
+                            "index": [
+                                "type": "integer",
+                                "description": "Field index from browser_form_snapshot",
+                            ],
+                            "value": [
+                                "description": "String for text, textarea, radio option and single select. Boolean for checkbox. Array of strings for a multiple select.",
+                            ],
+                        ],
+                        "required": ["index", "value"],
+                    ],
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                ],
+                "wait_for_selector": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "description": "Wait for any visible element matching this CSS selector in the page, including open shadow roots (web components); child frames are not searched, and a timeout says how many were visible. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+                ],
+                "wait_timeout_ms": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+                ],
+                "frame_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "frame_id from browser_frames for one inspectable same-origin frame. Omit to use the top-level document. A snapshot from one document cannot fill another.",
+                ],
+            ],
+            "required": ["tab_id", "snapshot_id", "entries"],
+        ],
+        "annotations": [
+            "title": "Fill browser form",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_upload_file",
+        "description": "Chrome debugging bridge only; the Zen/Firefox capture extension does not implement this route. Attach local files to a file input in one of the agent's tabs using the browser debugging protocol, without opening the system file picker or fabricating File objects. Pick the input by its index from browser_snapshot (inputs show as input[file], including styled hidden ones). Pass absolute readable file paths on this machine; the MCP server validates them before the extension attaches them. This confirms the input received the file(s) (selected), not that the website finished uploading or accepted them. Does not submit the form — click the page's upload or submit control yourself after verifying with browser_snapshot. Prefer this over clicking a file input when you already know the exact path. Requires a fresh snapshot of the same committed document. Captures selection event metadata, including when the page clears the input. attachment_unverified means attachment was attempted: inspect before retrying. Post-state errors do not undo a selected result.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\"; it cannot send real mouse input, so clicks there are page events by index.",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "index": [
+                    "type": "integer",
+                    "description": "File-input index from the latest browser_snapshot of this tab",
+                ],
+                "paths": [
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": [
+                        "type": "string",
+                        "description": "Absolute path to a readable regular file on this computer",
+                    ],
+                    "description": "Local file(s) to attach. Use one path for single-file inputs; use several only when the snapshot shows a multiple file input.",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                ],
+                "wait_for_selector": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "description": "Wait for any visible element matching this CSS selector in the page, including open shadow roots (web components); child frames are not searched, and a timeout says how many were visible. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition was checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+                ],
+                "wait_timeout_ms": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+                ],
+            ],
+            "required": ["tab_id", "index", "paths"],
+        ],
+        "annotations": [
+            "title": "Upload file in browser",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_request_credentials",
+        "description": "Ask the user to sign in on the page in one of the agent's tabs without the values passing through you. Chrome shows the user a small window naming the site's real origin, with one field per input you list; what they type goes straight into those inputs and is never returned to you. Use it for passwords, verification codes and any secret instead of browser_type, and never ask the user to paste a secret into the conversation. Take the input indices from browser_snapshot (password inputs show as input[password]), then click the page's sign-in button yourself. Waits until the user answers, cancels, or the time runs out.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to sign in to: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "fields": [
+                    "type": "array",
+                    "description": "The inputs to fill, in the order the user should see them (1 to 6)",
+                    "items": [
+                        "type": "object",
+                        "properties": [
+                            "index": [
+                                "type": "integer",
+                                "description": "Input index from the latest browser_snapshot of this tab",
+                            ],
+                            "kind": [
+                                "type": "string",
+                                "enum": ["username", "email", "password", "code", "text"],
+                                "description": "What the user is asked for; inferred from the input's type when omitted",
+                            ],
+                        ],
+                        "required": ["index"],
+                    ],
+                ],
+                "reason": [
+                    "type": "string",
+                    "description": "One sentence the user sees explaining why you need to sign in",
+                ],
+                "timeout_seconds": [
+                    "type": "integer",
+                    "description": "How long to wait for the user (default 180, at most 600)",
+                ],
+            ],
+            "required": ["tab_id", "fields"],
+        ],
+        "annotations": [
+            "title": "Ask the user to sign in",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_press_key",
+        "description": "Press Enter, Tab, Escape or Backspace in one of the agent's tabs, for example Enter to submit a form after browser_type. Only these four keys are supported; use browser_type for characters. Tab moves focus to the next field and says which element has it; it fails rather than leave focus where it was. Enter can submit forms and Backspace deletes, so check the page state with browser_snapshot first.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "key": [
+                    "type": "string",
+                    "enum": ["Enter", "Tab", "Escape", "Backspace"],
+                    "description": "Key to press",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                ],
+                "wait_for_selector": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "description": "Wait for any visible element matching this CSS selector in the page, including open shadow roots (web components); child frames are not searched, and a timeout says how many were visible. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+                ],
+                "wait_timeout_ms": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+                ],
+            ],
+            "required": ["tab_id", "key"],
+        ],
+        "annotations": [
+            "title": "Press key in browser",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "browser_close_all_tabs",
+        "description": "Close every tab the agent opened, including tabs its clicks opened, and remove its tab group. Tabs taken over with browser_use_tab are released back to the user, not closed. Call this when finished with the browser so no empty group is left in the user's tab strip. The MCP process also runs this automatically when the Computer Use session ends. Unsaved state in the agent's tabs is lost.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+            ] as [String: Any],
+        ],
+        "annotations": [
+            "title": "Close all agent tabs",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
+        "name": "browser_navigate",
+        "description": "Point one of the agent's tabs at a different URL, replacing the current page; unsaved page state is lost. Use browser_open_tab to keep the current page and open another. Follow with browser_snapshot, since element indices reset after navigation.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab.",
+                ],
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "url": [
+                    "type": "string",
+                    "description": "Absolute URL to load in the tab",
+                ],
+                "return_state": [
+                    "type": "boolean",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                ],
+                "wait_for_selector": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000,
+                    "description": "Wait for any visible element matching this CSS selector in the page, including open shadow roots (web components); child frames are not searched, and a timeout says how many were visible. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+                ],
+                "wait_timeout_ms": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+                ],
+            ],
+            "required": ["tab_id", "url"],
+        ],
+        "annotations": [
+            "title": "Navigate browser tab",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "file_picker_state",
+        "description": "Inspect native macOS Open panels linked to the requested app. Prefer browser_upload_file for web attachments. Returns short-lived picker IDs and discovery limits; inaccessible hosted panels are not guessed. Unsupported on Windows/Linux.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                ],
+                "window": [
+                    "type": "integer",
+                    "minimum": 0,
+                ],
+            ],
+            "required": ["app"],
+        ],
+        "annotations": [
+            "title": "Inspect native file picker",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+        "title": "Inspect native file picker",
+    ],
+    [
+        "name": "file_picker_choose",
+        "description": "Choose an exact readable local file or cancel an observed native macOS Open panel. Requires picker_id from file_picker_state (expires after 120 seconds). path is required for choose; omit for cancel. Verifies exact selected URL and panel closure only: independently verify the website attachment/upload. English controls supported. Keyboard recovery requires an already-focused picker and is refused in strict background mode. Unsupported on Windows/Linux.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "app": [
+                    "type": "string",
+                ],
+                "picker_id": [
+                    "type": "string",
+                ],
+                "action": [
+                    "type": "string",
+                    "enum": ["choose", "cancel"],
+                    "default": "choose",
+                ],
+                "path": [
+                    "type": "string",
+                ],
+                "timeout_seconds": [
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 15,
+                    "default": 5,
+                ],
+            ],
+            "required": ["app", "picker_id"],
+        ],
+        "annotations": [
+            "title": "Choose native picker file",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+        "title": "Choose native picker file",
+    ],
+    [
+        "name": "browser_preserve_tab",
+        "title": "Preserve application tab",
+        "description": "Release an owned tab to the user without closing, navigating or activating it. A verified durable marker protects it from stale disconnect cleanup. Redacts checkpoint URL query, fragment and userinfo. This preserves the open tab, not a server-side draft or browser-crash recovery. Old session loses ownership; explicitly re-adopt with browser_use_tab to resume. Inspect preservation_unverified/tab_gone before recreating anything.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "tab_id": [
+                    "type": "integer",
+                    "minimum": 0,
+                ],
+                "session_id": [
+                    "type": "string",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "Preserve application tab",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+]
+
+func advertisedToolDefs() -> [[String: Any]] {
+    let visible = browserControlEnabled ? toolDefs : toolDefs.filter { tool in
+        guard let name = tool["name"] as? String else { return true }
+        return !name.hasPrefix("browser_")
+    }
+    // Newer protocol revisions read a top-level title; older clients read
+    // annotations.title. Derive one from the other so they cannot drift.
+    return visible.map { tool in
+        var tool = tool
+        if let title = (tool["annotations"] as? [String: Any])?["title"] { tool["title"] = title }
+        return tool
+    }
+}
+
+// MARK: - Server identity
+
+let serverVersion = "0.10.0"
+/// Protocol revisions this server speaks. A client asking for one gets it
+/// echoed back; anything else gets the oldest, which every client understands.
+let supportedProtocolVersions: Set<String> = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+let fallbackProtocolVersion = "2024-11-05"
+
+func negotiatedProtocolVersion(_ params: [String: Any]) -> String {
+    if let requested = params["protocolVersion"] as? String, supportedProtocolVersions.contains(requested) {
+        return requested
+    }
+    return fallbackProtocolVersion
+}
+
+/// Returned in the `initialize` result; identical in the Rust server.
+let serverInstructions = "Deskhand operates this computer's desktop apps and, through the browser_* tools, the user's signed-in Chrome. For ordinary web form fields, use browser_form_snapshot then browser_fill with that snapshot_id; browser_fill replaces independent values, verifies them, and does not submit. For an inspectable same-origin frame, call browser_frames and pass that frame_id to browser_form_snapshot and browser_fill; cross-origin, opaque, and closed-shadow frames stay unsupported, and file upload inside a frame is unsupported. browser_snapshot and browser_read remain for general page structure; browser_type still only inserts into the focused control and is not a verified batch fill. Prefer browser_upload_file for known attachments; attachment_unverified means inspect before retrying. Native file_picker_state/file_picker_choose are macOS recovery only. Agent-created tabs close on provider disconnect; adopted tabs are released. For native apps, look, act, verify: call list_apps to find the app, use open_app with activate omitted when it is not running, then get_app_state (narrow it with query) before acting, and act on element ids such as e12 rather than screen coordinates. Ids belong to one snapshot, so call get_app_state again after the UI changes. Use structured state to verify results; use screenshot only for content the tree cannot describe, and zoom to read small text. Where the platform allows, input is delivered to the target app in the background and the agent has its own pointer, so the user can keep working; call activate_app only when a keystroke needs keyboard focus. For web pages prefer the browser_* tools, which work in the agent's own tab group, and release any tab adopted with browser_use_tab when done. For concurrent tasks sharing this MCP server, pass a distinct session_id on every browser call for each task; keep it stable, including cleanup. Separate sessions share website logins and cookies. Desktop apps and clipboard are not session-isolated. Pass return_state on an action to get current state back in the same call. Use run_steps for several actions you already know, like click, type, press return: one call, stopping at the first that fails. For delayed browser UI, use wait_for_selector with return_state and inspect readiness; a loaded tab is not SPA readiness. A timeout does not undo the action: re-observe with browser_snapshot and the same wait before repeating a non-idempotent action. Use browser_read to read a page's text. Never ask for, or type, a password or code yourself: browser_request_credentials lets the user enter it without you seeing it. If an action returns foreground_required, background-only mode refused an interfering fallback; do not work around it or activate the target another way. The user's Computer Use policy can block apps and sites or require their approval; when a call says so, do not work around it. Ask the user before anything irreversible, such as sending, deleting, purchasing or submitting forms on their behalf."
+
+// MARK: - Clipboard
+
+func toolClipboardRead(_ args: [String: Any]) -> String {
+    let maxChars = min(max((args["max_chars"] as? Int) ?? 20_000, 1), 200_000)
+    // NSPasteboard is AppKit; keep it on the main thread like activate.
+    let text = DispatchQueue.main.sync { NSPasteboard.general.string(forType: .string) }
+    guard let text, !text.isEmpty else { return "(the clipboard holds no text)" }
+    let total = text.count
+    if total <= maxChars { return text }
+    return String(text.prefix(maxChars))
+        + "\n… truncated: showing \(maxChars) of \(total) characters; raise max_chars to read more"
+}
+
+func toolClipboardWrite(_ args: [String: Any]) -> String {
+    guard let text = args["text"] as? String else { return "error: missing required argument 'text'" }
+    let written = DispatchQueue.main.sync { () -> Bool in
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
+    }
+    guard written else { return "error: could not write the clipboard" }
+    return "copied \(text.count) characters to the clipboard, replacing what was there"
+}
+
+/// Pause between an action and the snapshot `return_state` takes, when the
+/// app's accessibility notifications cannot be watched (see Settle.swift).
+let returnStateSettle: useconds_t = 300_000
+
+func dispatch(_ name: String, _ args: [String: Any]) -> String {
+    let wantsState = statefulActions.contains(name) && args["return_state"] as? Bool == true
+    // Note which sources were posting before the action, so the wait after it
+    // sees the app react and then go quiet, past any background ticking.
+    var settle: (() -> Settled)?
+    if wantsState, let raw = lastAppStateArgs?["app"] as? String, let pid = pid_t(raw) {
+        let monitor = AXEventMonitor.shared
+        if monitor.watch(pid) {
+            let background = monitor.background()
+            let action = ProcessInfo.processInfo.systemUptime
+            let look = lastReadUsedOCR ? WindowLook(pid: pid) : nil
+            settle = {
+                waitForQuiet(before: 0, probe: { monitor.reactions(since: action, excluding: background) },
+                             look: look.map { l in { l.changed() } })
+            }
+        }
+    }
+    let out = dispatchTool(name, args)
+    guard wantsState, !out.hasPrefix("error:") else {
+        return out
+    }
+    guard var again = lastAppStateArgs else {
+        return out + "\n\n(return_state: no app has been read yet — call get_app_state first)"
+    }
+    if let settle { _ = settle() } else { usleep(returnStateSettle) }
+    if let query = args["state_query"] as? String { again["query"] = query }
+    let state = toolGetAppState(again)
+    if state.hasPrefix("error:") { return out + "\n\n(return_state: could not read the app again: \(state))" }
+    return out + "\n\nstate after the action (earlier ids are no longer valid):\n" + state
+}
+
+func dispatchTool(_ name: String, _ args: [String: Any]) -> String {
+    if name.hasPrefix("browser_"), !browserControlEnabled {
+        return "error: browser control is disabled in Computer Use settings"
+    }
+    if name.hasPrefix("browser_") {
+        BrowserBridge.shared.reconnectIfOrphaned()
+        if let value = args["session_id"] {
+            guard let session = value as? String, !session.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  session.utf16.count <= 128 else {
+                return "error: session_id must be a nonblank string of at most 128 characters"
+            }
+            // The accessibility fallback has one shared window, so it cannot
+            // honor task isolation. Never silently route scoped calls there.
+            // Zen calls never take that fallback, so Chrome's link is irrelevant.
+            guard BrowserBridge.shared.isConnected || args["browser"] as? String == "zen" else {
+                let command = String(name.dropFirst("browser_".count))
+                return "error: isolated browser sessions require the connected Chrome extension. "
+                    + BrowserBridge.shared.explain(command, args, .noHost)
+            }
+        }
+    }
+    switch name {
+    case "list_apps": return toolListApps()
+    case "open_app": return toolOpenApp(args)
+    case "get_app_state": return toolGetAppState(args)
+    case "click": return toolClick(args)
+    case "type_text": return toolTypeText(args)
+    case "press_key": return toolPressKey(args)
+    case "scroll": return toolScroll(args)
+    case "activate_app": return toolActivateApp(args)
+    case "list_displays": return toolListDisplays(args)
+    case "right_click": return toolRightClick(args)
+    case "drag": return toolDrag(args)
+    case "set_value": return toolSetValue(args)
+    case "select_text": return toolSelectText(args)
+    case "hover": return toolHover(args)
+    case "wait": return toolWait(args)
+    case "clipboard_read": return toolClipboardRead(args)
+    case "clipboard_write": return toolClipboardWrite(args)
+    case "wait_for_state": return toolWaitForState(args)
+    case "edit_text": return toolEditText(args)
+    case "open_resource": return toolOpenResource(args)
+    case "list_windows": return toolListWindows(args)
+    case "manage_window": return toolManageWindow(args)
+    case "get_media_state": return toolGetMediaState(args)
+    case "media_control": return toolMediaControl(args)
+    case "menu_action": return toolMenuAction(args)
+    case "browser_open_tab": return toolBrowserOpenTab(args)
+    case "browser_list_tabs": return toolBrowserListTabs(args)
+    case "browser_use_tab": return toolBrowserUseTab(args)
+    case "browser_preserve_tab": return toolBrowserPreserveTab(args)
+    case "browser_release_tab": return toolBrowserReleaseTab(args)
+    case "browser_select_tab": return toolBrowserSelectTab(args)
+    case "browser_close_tab": return toolBrowserCloseTab(args)
+    case "browser_snapshot": return toolBrowserSnapshot(args)
+    case "browser_read": return toolBrowserRead(args)
+    case "browser_click": return toolBrowserClick(args)
+    case "browser_type": return toolBrowserType(args)
+    case "browser_frames": return toolBrowserFrames(args)
+    case "browser_form_snapshot": return toolBrowserFormSnapshot(args)
+    case "browser_fill": return toolBrowserFill(args)
+    case "file_picker_state": return toolFilePickerState(args)
+    case "file_picker_choose": return toolFilePickerChoose(args)
+    case "browser_upload_file": return toolBrowserUploadFile(args)
+    case "browser_request_credentials": return toolBrowserRequestCredentials(args)
+    case "browser_press_key": return toolBrowserPressKey(args)
+    case "browser_navigate": return toolBrowserNavigate(args)
+    case "browser_close_all_tabs": return toolBrowserCloseAllTabs(args)
+    default: return "error: unknown tool \(name)"
+    }
+}
+
+// MARK: - Agent cursor overlay
+//
+// The drawing lives in the DeskhandAgentCursor.app child (see AgentCursor.swift).
+// This facade keeps the older call sites (`CursorOverlay.shared.press`) pointed
+// at the bundle that actually puts a window up.
+
+final class CursorOverlay {
+    static let shared = CursorOverlay()
+
+    /// Move the agent cursor to a Quartz screen point.
+    func show(at point: CGPoint) { AgentCursor.shared.show(at: point) }
+
+    /// Move the agent pointer.
+    func press(at point: CGPoint) { AgentCursor.shared.press(at: point) }
+
+    /// Non-blocking hop for mid-drag visuals.
+    func glide(at point: CGPoint) { AgentCursor.shared.glide(at: point) }
+}
+
+/// The most steps one `run_steps` call may hold.
+let maxSteps = 20
+
+/// Check a `run_steps` list before anything runs, so a typo in step 4 cannot
+/// leave steps 1–3 done and the rest not. Returns each step's tool and the
+/// arguments it will get: `return_state` belongs to the batch, so it is taken
+/// off every step and handed to the last one. Same rules and wording as the
+/// Rust server's `plan_steps`.
+func planSteps(_ args: [String: Any]) -> Result<[(String, [String: Any])], StepPlanError> {
+    guard let steps = args["steps"] as? [Any] else {
+        return .failure(StepPlanError("steps must be a list of {\"tool\": name, \"args\": {...}}"))
+    }
+    if steps.isEmpty { return .failure(StepPlanError("steps is empty — give at least one step")) }
+    if steps.count > maxSteps {
+        return .failure(StepPlanError("\(steps.count) steps is more than the \(maxSteps) one call may run — split them"))
+    }
+    let known = Set(advertisedToolDefs().compactMap { $0["name"] as? String })
+    var plan: [(String, [String: Any])] = []
+    for (index, raw) in steps.enumerated() {
+        let number = index + 1
+        guard let step = raw as? [String: Any], let tool = step["tool"] as? String else {
+            return .failure(StepPlanError("step \(number) has no tool — each step is {\"tool\": name, \"args\": {...}}"))
+        }
+        if tool == "run_steps" { return .failure(StepPlanError("step \(number): run_steps cannot contain run_steps")) }
+        guard known.contains(tool) else { return .failure(StepPlanError("step \(number): unknown tool '\(tool)'")) }
+        var stepArgs: [String: Any] = [:]
+        if let raw = step["args"], !(raw is NSNull) {
+            guard let map = raw as? [String: Any] else {
+                return .failure(StepPlanError("step \(number) (\(tool)): args must be an object"))
+            }
+            stepArgs = map
+        }
+        stepArgs["return_state"] = nil
+        stepArgs["state_query"] = nil
+        plan.append((tool, stepArgs))
+    }
+    if (args["return_state"] as? Bool) == true, var last = plan.popLast() {
+        last.1["return_state"] = true
+        if let query = args["state_query"] as? String { last.1["state_query"] = query }
+        plan.append(last)
+    }
+    return .success(plan)
+}
+
+struct StepPlanError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+/// Run each step through `callTool`, so a step gets exactly the checks a
+/// direct call would, and stop at the first one that fails. Every step's
+/// output is kept, labelled with its number: its first text leads, and its
+/// images and any further text follow.
+func runSteps(_ args: [String: Any], isCancelled: @escaping () -> Bool = { false }) -> [String: Any] {
+    let plan: [(String, [String: Any])]
+    switch planSteps(args) {
+    case .success(let steps): plan = steps
+    case .failure(let error): return textResult("error: \(error.message); nothing was run", isError: true)
+    }
+    var content: [[String: Any]] = []
+    var failed: (number: Int, tool: String)?
+    for (index, (tool, stepArgs)) in plan.enumerated() {
+        let number = index + 1
+        if isCancelled() {
+            failed = (number, tool)
+            content.append(["type": "text", "text": "\(number). \(tool): error: cancelled: run_steps was cancelled"])
+            break
+        }
+        let result = callTool(tool, stepArgs, isCancelled: isCancelled)
+        var items = result["content"] as? [[String: Any]] ?? []
+        var text = "done"
+        if let at = items.firstIndex(where: { ($0["type"] as? String) == "text" }) {
+            text = items.remove(at: at)["text"] as? String ?? text
+        }
+        content.append(["type": "text", "text": "\(number). \(tool): \(text)"])
+        content.append(contentsOf: items)
+        if (result["isError"] as? Bool) == true {
+            failed = (number, tool)
+            break
+        }
+    }
+    let total = plan.count
+    let summary: String
+    switch failed {
+    case nil: summary = "ran all \(total) step\(total == 1 ? "" : "s")"
+    case let (number, tool)? where number == total: summary = "step \(number) of \(total) (\(tool)) failed"
+    case let (number, tool)? where number + 1 == total:
+        summary = "stopped at step \(number) of \(total): \(tool) failed, so step \(total) did not run"
+    case let (number, tool)?:
+        summary = "stopped at step \(number) of \(total): \(tool) failed, so steps \(number + 1)–\(total) did not run"
+    }
+    content.insert(["type": "text", "text": summary], at: 0)
+    return ["content": content, "isError": failed != nil]
+}
+
+/// One tool call's result, as `tools/call` answers it. `run_steps` calls this
+/// for every step, so a step gets exactly the checks a direct call would.
+private let windowUseIndicatorTools: Set<String> = [
+    "open_app", "open_resource", "get_app_state", "observe_app", "screenshot",
+    "click", "right_click", "drag", "hover", "scroll", "type_text", "edit_text",
+    "set_value", "select_text", "press_key", "wait_for_state", "list_windows",
+    "manage_window", "get_media_state", "media_control", "menu_action",
+]
+
+/// Refresh the visible ownership outline before and after a tool. The second
+/// pass catches newly opened and moved windows. Missing/blocked apps simply do
+/// not get a courtesy overlay; they still receive their normal tool error.
+func showWindowUseIndicator(for name: String, args: [String: Any]) {
+    guard useIndicatorEnabled, windowUseIndicatorTools.contains(name) else { return }
+    let resolved: NSRunningApplication?
+    if let query = args["app"] as? String {
+        resolved = resolveApp(query)?.app
+    } else if let pid = Registry.targetPid {
+        resolved = NSRunningApplication(processIdentifier: pid)
+    } else {
+        resolved = nil
+    }
+    guard let app = resolved,
+          PolicyStore.checkApp(app) == nil,
+          app.processIdentifier != getpid(),
+          app.bundleIdentifier != Identity.current.agentCursorBundleId,
+          let target = windowTarget(forPid: app.processIdentifier)
+    else { return }
+    let appName = app.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let label = appName.map { "Deskhand is using \($0)" } ?? "Deskhand is using this app"
+    AgentCursor.shared.highlight(frame: target.frame, label: label)
+}
+
+func callTool(
+    _ name: String,
+    _ args: [String: Any],
+    isCancelled: @escaping () -> Bool = { false }
+) -> [String: Any] {
+    showWindowUseIndicator(for: name, args: args)
+    defer { showWindowUseIndicator(for: name, args: args) }
+    // Handled ahead of the Accessibility check: screen capture is gated by
+    // Screen Recording, a separate permission, so screenshots should still
+    // work if only that one is granted.
+    if name == "wait" {
+        let out = toolWait(args, isCancelled: isCancelled)
+        return textResult(out, isError: out.hasPrefix("error:"))
+    }
+    if name == "zoom" {
+        guard let x0 = args["x0"] as? Double, let y0 = args["y0"] as? Double,
+              let x1 = args["x1"] as? Double, let y1 = args["y1"] as? Double,
+              x0.isFinite, y0.isFinite, x1.isFinite, y1.isFinite
+        else {
+            return textResult(
+                "error: zoom needs x0, y0, x1, y1 in screen coordinates (the space click uses)",
+                isError: true)
+        }
+        let rect = CGRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0))
+        guard rect.width >= 4, rect.height >= 4 else {
+            return textResult(
+                "error: zoom region must be at least 4×4 points", isError: true)
+        }
+        let maxWidth = clampedMaxWidth(args)
+        let encoding: ImageEncoding
+        do { encoding = try ImageEncoding.parse(args) } catch {
+            return textResult("\(error)", isError: true)
+        }
+        guard let shot = captureRegion(rect: rect, maxWidth: maxWidth, encoding: encoding) else {
+            return textResult(
+                captureErrorText("that region"), isError: true)
+        }
+        return imageResult(shot, label: "zoomed region")
+    }
+    if name == "screenshot" {
+        let encoding: ImageEncoding
+        do { encoding = try ImageEncoding.parse(args) } catch {
+            return textResult("\(error)", isError: true)
+        }
+        if let display = args["display"] as? Int {
+            let maxWidth = clampedMaxWidth(args)
+            if (args["live"] as? Bool) == true {
+                return liveScreenshotResult(
+                    args, display: display, maxWidth: maxWidth, encoding: encoding)
+            }
+            guard let shot = captureDisplay(index: display, maxWidth: maxWidth, encoding: encoding) else {
+                return textResult(
+                    captureErrorText("display \(display)"), isError: true)
+            }
+            return imageResult(shot, label: "display \(display)")
+        }
+        guard let query = args["app"] as? String, let resolved = resolveApp(query) else {
+            return textResult(
+                "error: no running app matching \(args["app"] as? String ?? "<missing app argument>")",
+                isError: true)
+        }
+        if let refusal = PolicyStore.checkApp(resolved.app) {
+            return textResult(refusal, isError: true)
+        }
+        let maxWidth = clampedMaxWidth(args)
+        // Firefox can render and capture its active page while its full-screen
+        // window lives on another Space. Prefer that route for Zen: unlike a
+        // desktop screenshot it contains the webpage viewport, not browser UI.
+        if resolved.app.bundleIdentifier == "app.zen-browser.zen" {
+            switch BrowserBridge.shared.zenScreenshot() {
+            case .success(let payload):
+                guard let result = zenPageCaptureResult(
+                    payload, maxWidth: maxWidth, encoding: encoding)
+                else {
+                    return textResult(
+                        "error: the Zen capture extension returned an invalid image", isError: true)
+                }
+                return result
+            case .failure(let message):
+                return textResult("error: could not capture Zen's active page: \(message)", isError: true)
+            case .link:
+                return textResult(
+                    "error: could not capture Zen's active page: the Zen capture extension is not connected",
+                    isError: true)
+            }
+        }
+        // A minimized window or hidden app has nothing to capture until parked.
+        if let refusal = WindowParking.shared.reach(pid: resolved.app.processIdentifier, window: nil) {
+            return textResult("error: cannot capture: \(refusal)", isError: true)
+        }
+        guard let shot = captureWindow(
+            pid: resolved.app.processIdentifier, maxWidth: maxWidth, encoding: encoding)
+        else {
+            return textResult(
+                captureErrorText("a window of \(resolved.app.localizedName ?? query)"),
+                isError: true)
+        }
+        return imageResult(
+            shot, label: "window of \(resolved.app.localizedName ?? query)")
+    }
+
+    // list_displays / browser_* do not need Accessibility — Screen
+    // Recording / Chrome bridge only. Keep them ahead of the AX gate so
+    // the Screen Recording-only flow can still recover (Bot finding).
+    if name == "list_displays" || name.hasPrefix("browser_") || name.hasPrefix("clipboard_") {
+        let out = dispatch(name, args)
+        return textResult(
+            out,
+            isError: out.hasPrefix("error:"),
+            operation: name,
+            sessionID: args["session_id"] as? String)
+    }
+
+    if !AXIsProcessTrusted() {
+        return textResult(
+            "Accessibility permission is not granted to the host app. Enable it in "
+            + "System Settings → Privacy & Security → Accessibility, then restart the app.",
+            isError: true)
+    }
+    if name == "observe_app" { return observeAppResult(args) }
+    let out = dispatch(name, args)
+    return textResult(
+        out,
+        isError: out.hasPrefix("error:"),
+        operation: name,
+        sessionID: args["session_id"] as? String)
+}
+
+// MARK: - JSON-RPC over stdio
+
+private let jsonRPCWriteLock = NSLock()
+
+func send(_ payload: [String: Any]) {
+    guard var data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+    data.append(0x0A)
+    jsonRPCWriteLock.lock()
+    FileHandle.standardOutput.write(data)
+    jsonRPCWriteLock.unlock()
+}
+
+func respond(id: Any, result: [String: Any]) {
+    send(["jsonrpc": "2.0", "id": id, "result": result])
+}
+
+func respondError(id: Any, code: Int, message: String) {
+    send(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
+}
+
+func textResult(
+    _ s: String,
+    isError: Bool = false,
+    operation: String? = nil,
+    sessionID: String? = nil
+) -> [String: Any] {
+    var structured = structuredResult(s, isError: isError)
+    if isError {
+        if let operation { structured["operation"] = operation }
+        if let sessionID { structured["session_id"] = sessionID }
+    }
+    return ["content": [["type": "text", "text": s]], "isError": isError, "structuredContent": structured]
+}
+
+// `--profile` may appear anywhere; it is consumed first so every mode below
+// (server, native host, history recorder, overlay) runs under one identity.
+let cliArguments = Identity.bootstrap(CommandLine.arguments)
+let cliMode = cliArguments.count > 1 ? cliArguments[1] : nil
+
+if cliMode == "broker-adapter" { BrokerAdapter.run() }
+if cliMode == "broker-daemon" { BrokerDaemon.run() }
+if cliMode == "broker-worker" { BrokerWorker.attach() }
+
+// Chrome launches this same binary as its native messaging host; in that mode
+// it is a relay, not an MCP server.
+if cliArguments.contains("native-host") { NativeHost.run() }
+// Zen launches a separate relay so its Firefox extension never replaces the
+// Chrome extension's bridge connection.
+if cliArguments.contains("zen-native-host") { ZenCaptureNativeHost.run() }
+// Register this binary with Chrome for the current identity.
+if cliMode == "install-native-host" { NativeHostInstaller.run(Array(cliArguments.dropFirst(2))) }
+// Print the resolved identity (paths, names) as JSON, for embedders to check.
+if cliMode == "identity" {
+    if let data = try? JSONSerialization.data(
+        withJSONObject: Identity.current.describe(),
+        options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+        let text = String(data: data, encoding: .utf8)
+    {
+        print(text)
+    }
+    exit(0)
+}
+// Computer History background recorder (Skysight-style interaction events).
+if cliArguments.contains("computer-history") {
+    let args = cliArguments
+    if let flag = args.firstIndex(of: "--root"), args.index(after: flag) < args.endIndex {
+        ComputerHistoryDaemon.run(root: args[args.index(after: flag)])
+    }
+    if let root = Identity.current.historyDirectory { ComputerHistoryDaemon.run(root: root) }
+    fputs("deskhand: computer-history requires --root <dir> (or a historyDir in the profile)\n", stderr)
+    exit(2)
+}
+// Ask macOS for the permissions Computer Use needs, from inside the app bundle
+// so TCC records them against the app rather than whatever spawned us.
+//
+// This exists because a TCC row can outlive the signature it was granted to:
+// after a re-sign, System Settings still shows the app enabled while tccd logs
+// "Failed to match existing code requirement" and every AX call is refused.
+// Prompting re-creates the row against the signature running now.
+if cliArguments.contains("request-permissions") {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    let prompted = AXIsProcessTrustedWithOptions(
+        [kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary
+    )
+    // Screen Recording has no prompt API; macOS only lists an app once it has
+    // actually attempted a capture, so attempt one.
+    let screen = CGPreflightScreenCaptureAccess()
+    if !screen { _ = CGRequestScreenCaptureAccess() }
+    let payload: [String: Any] = [
+        "accessibility": prompted,
+        "screenRecording": CGPreflightScreenCaptureAccess(),
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: payload),
+       let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+    exit(prompted ? 0 : 1)
+}
+
+// The agent pointer is a separate LSUIElement .app (see AgentCursor.swift)
+// launched via NSWorkspace with `--socket <path>` for move/hide commands.
+if cliArguments.contains("cursor-overlay") {
+    let args = cliArguments
+    if let flag = args.firstIndex(of: "--socket"), args.index(after: flag) < args.endIndex {
+        AgentCursorOverlay.run(socketPath: args[args.index(after: flag)])
+    }
+    fputs("deskhand: cursor-overlay requires --socket <path>\n", stderr)
+    exit(2)
+}
+
+BrowserBridge.shared.start()
+if cliMode == "doctor" { DeskhandDoctor.printReport() }
+let sessionCoordinator = SessionCoordinator(effects: DeskhandSessionLifecycleEffects())
+private let toolCallQueue = DispatchQueue(
+    label: "dev.deskhand.tool-calls",
+    qos: .userInitiated)
+private let pendingToolCallsLock = NSLock()
+private var pendingToolCalls: [String: (ticket: MCPCallTicket, lease: SessionLease)] = [:]
+
+private func requestKey(_ id: Any) -> String? {
+    guard JSONSerialization.isValidJSONObject([id]),
+          let data = try? JSONSerialization.data(withJSONObject: [id])
+    else { return nil }
+    return String(data: data, encoding: .utf8)
+}
+
+private func registerPendingToolCall(
+    key: String,
+    ticket: MCPCallTicket,
+    lease: SessionLease
+) -> Bool {
+    pendingToolCallsLock.lock()
+    defer { pendingToolCallsLock.unlock() }
+    guard pendingToolCalls[key] == nil else { return false }
+    pendingToolCalls[key] = (ticket, lease)
+    return true
+}
+
+private func pendingToolCall(key: String) -> (ticket: MCPCallTicket, lease: SessionLease)? {
+    pendingToolCallsLock.lock()
+    defer { pendingToolCallsLock.unlock() }
+    return pendingToolCalls[key]
+}
+
+private func removePendingToolCall(key: String, ticket: MCPCallTicket) {
+    pendingToolCallsLock.lock()
+    if pendingToolCalls[key]?.ticket === ticket { pendingToolCalls.removeValue(forKey: key) }
+    pendingToolCallsLock.unlock()
+}
+
+/// Best-effort: drop the agent Chrome tab group when this MCP process is going
+/// away so aborted / unfinished Computer Use turns do not leave an empty
+/// "Deskhand" group in the user's tab strip.
+func cleanupAgentBrowserTabsOnExit() {
+    sessionCoordinator.disconnect(clientID: mcpBrowserClientId)
+}
+
+/// SIGTERM/SIGINT often arrive before stdin EOF when the host tears down the
+/// MCP child. Handle them on a Dispatch queue (not a raw signal handler) so we
+/// can still talk to the Chrome bridge.
+var exitCleanupSignalSources: [DispatchSourceSignal] = []
+func installExitCleanupSignals() {
+    for sig in [SIGTERM, SIGINT] as [Int32] {
+        signal(sig, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: sig, queue: .global(qos: .userInitiated))
+        source.setEventHandler {
+            sessionCoordinator.shutdown(reason: .signal)
+            exit(0)
+        }
+        source.resume()
+        exitCleanupSignalSources.append(source)
+    }
+}
+installExitCleanupSignals()
+
+// ScreenCaptureKit talks to the window server, which asserts (did_initialize)
+// unless the process has been initialised as a GUI app. `.accessory` keeps it
+// out of the Dock and app switcher while still allowing the cursor overlay
+// panel; `.prohibited` would forbid windows entirely.
+_ = NSApplication.shared
+NSApp.setActivationPolicy(.accessory)
+
+setvbuf(stdout, nil, _IOLBF, 0)
+
+// The JSON-RPC loop blocks on readLine, so it cannot own the main thread: AppKit
+// needs the main run loop to draw the overlay. Requests are handled on a
+// background queue and UI work hops back to main.
+func runJSONRPCLoop() {
+while let line = readLine(strippingNewline: true) {
+    if line.trimmingCharacters(in: CharacterSet.whitespaces).isEmpty { continue }
+    let parsed: Any
+    do {
+        parsed = try JSONSerialization.jsonObject(with: Data(line.utf8))
+    } catch {
+        // Same reply as the Rust server: a client that sent garbage should
+        // hear about it rather than wait forever on a request it thinks is live.
+        fputs("deskhand: malformed JSON: \(error.localizedDescription)\n", stderr)
+        respondError(id: NSNull(), code: -32700, message: "Parse error: \(error.localizedDescription)")
+        continue
+    }
+    guard let msg = parsed as? [String: Any], let method = msg["method"] as? String else {
+        // Valid JSON that is not a request. Answer only when there is an id to
+        // answer to (or no way to tell), never a notification.
+        let id = (parsed as? [String: Any])?["id"]
+        if (parsed as? [String: Any]) == nil || id != nil {
+            respondError(id: id ?? NSNull(), code: -32600, message: "Invalid Request: expected a JSON-RPC object with a method")
+        }
+        continue
+    }
+
+    let id = msg["id"]
+
+    switch method {
+    case "initialize":
+        respond(id: id ?? NSNull(), result: [
+            "protocolVersion": negotiatedProtocolVersion(msg["params"] as? [String: Any] ?? [:]),
+            "capabilities": ["tools": ["listChanged": false]],
+            "serverInfo": [
+                "name": "mt-desktop",
+                "title": "Deskhand",
+                "version": serverVersion,
+                "websiteUrl": "https://github.com/all3n2601/deskhand",
+            ],
+            "instructions": serverInstructions,
+        ])
+
+    case "tools/list":
+        respond(id: id ?? NSNull(), result: ["tools": advertisedToolDefs()])
+
+    case "tools/call":
+        // Pointer fade is keyed to Computer Use tool traffic: stay up while
+        // tools are in flight / chained, fade once the task stops calling.
+        do {
+            guard let id else { break }
+            guard let key = requestKey(id) else {
+                respondError(id: id, code: -32600, message: "Invalid Request: unsupported request id")
+                break
+            }
+            let params = msg["params"] as? [String: Any] ?? [:]
+            guard let name = params["name"] as? String else {
+                respondError(id: id, code: -32602, message: "missing tool name")
+                break
+            }
+            let args = params["arguments"] as? [String: Any] ?? [:]
+            let context = SessionContext(
+                clientID: mcpBrowserClientId,
+                sessionID: args["session_id"] as? String)
+            guard case .success(let lease) = sessionCoordinator.startCall(context) else {
+                respondError(id: id, code: -32603, message: "Deskhand is shutting down")
+                break
+            }
+            let ticket = MCPCallTicket()
+            guard registerPendingToolCall(key: key, ticket: ticket, lease: lease) else {
+                sessionCoordinator.finishCall(lease, outcome: .failure)
+                respondError(id: id, code: -32600, message: "Invalid Request: request id is already active")
+                break
+            }
+            toolCallQueue.async {
+                guard ticket.begin() else {
+                    removePendingToolCall(key: key, ticket: ticket)
+                    return
+                }
+                let cancelled = { ticket.isCancellationRequested }
+                let result = name == "run_steps"
+                    ? runSteps(args, isCancelled: cancelled)
+                    : callTool(name, args, isCancelled: cancelled)
+                let wasCancelled = ticket.complete()
+                removePendingToolCall(key: key, ticket: ticket)
+                if wasCancelled {
+                    sessionCoordinator.reconcileCancelledCall(lease)
+                    return
+                }
+                sessionCoordinator.finishCall(
+                    lease,
+                    outcome: result["isError"] as? Bool == true ? .failure : .success)
+                respond(id: id, result: result)
+            }
+        }
+
+    case "ping":
+        respond(id: id ?? NSNull(), result: [:])
+
+    case "notifications/cancelled":
+        let params = msg["params"] as? [String: Any] ?? [:]
+        if let requestID = params["requestId"],
+           let key = requestKey(requestID),
+           let pending = pendingToolCall(key: key),
+           pending.ticket.requestCancellation()
+        {
+            // Acknowledge promptly even when the underlying OS operation cannot
+            // be interrupted. The serial worker reconciles late browser state.
+            sessionCoordinator.cancel(pending.lease)
+            respondError(id: requestID, code: -32800, message: "Request cancelled")
+        }
+        // Host aborted the turn — drop the pointer immediately.
+        AgentCursor.shared.hide()
+
+    default:
+        // Notifications carry no id and require no reply.
+        if let id { respondError(id: id, code: -32601, message: "method not found: \(method)") }
+    }
+}
+    // stdin closed: the client is gone, so the process should follow.
+    sessionCoordinator.shutdown(reason: .stdinEOF)
+    exit(0)
+}
+
+// A dedicated thread: the loop blocks on stdin for the life of the process.
+spawnBlockingThread("mcp.stdin") { runJSONRPCLoop() }
+NSApp.run()
