@@ -23,6 +23,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { parseLiteral, extract, RUST_MARKER, rustPath } from "./check-tool-parity.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -353,7 +354,10 @@ let tab;
 check("tools/list advertises browser_read and browser_request_credentials", async () => {
   const reply = await rpc("tools/list");
   const names = reply.result.tools.map((entry) => entry.name);
-  assert.equal(names.length, 33);
+  // The source's tool list (identical on both servers; check-tool-parity.mjs
+  // enforces that), so adding a tool cannot leave a stale count here.
+  const expected = parseLiteral(extract(fs.readFileSync(rustPath, "utf8"), RUST_MARKER, "Rust all_tool_defs"));
+  assert.deepEqual([...names].sort(), expected.map((tool) => tool.name).sort());
   assert.ok(names.includes("browser_read") && names.includes("browser_request_credentials"));
 });
 

@@ -85,7 +85,9 @@ mod tests {
     #[test]
     fn rejects_relative_missing_and_directory_paths() {
         assert!(validated_paths_from_args(&json!({ "tab_id": 1, "index": 0, "paths": ["resume.pdf"] })).unwrap_err().contains("absolute"));
-        assert!(validated_paths_from_args(&json!({ "tab_id": 1, "index": 0, "paths": ["/no/such/file"] })).unwrap_err().contains("not found"));
+        // Absolute on every OS: "/no/such/file" has no drive letter, so Windows calls it relative.
+        let missing = std::env::temp_dir().join("deskhand-no-such-file").to_string_lossy().into_owned();
+        assert!(validated_paths_from_args(&json!({ "tab_id": 1, "index": 0, "paths": [missing] })).unwrap_err().contains("not found"));
         let path = std::env::temp_dir().to_string_lossy().into_owned();
         assert!(validated_paths_from_args(&json!({ "tab_id": 1, "index": 0, "paths": [path] })).unwrap_err().contains("not a regular file"));
     }
