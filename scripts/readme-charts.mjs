@@ -58,7 +58,8 @@ ${body}
 // Each server's own "read this window" tool on the file manager showing a
 // folder of N files, text only where the server has a switch for it. Median of
 // 10 warm calls (two rounds of 5). Tokens are characters / 4. Measured
-// 4 November 2026; the README's tables carry the same numbers.
+// 4 November 2026 on the base codebase Deskhand forks (0.10.0), before the
+// fork; the README carries the same numbers under "Inherited comparison".
 const SIZES = [100, 1000, 5000, 20000];
 const SCALE_RUNS = {
   windows: {
@@ -66,7 +67,7 @@ const SCALE_RUNS = {
     title: "Windows 11 · File Explorer",
     note: "Windows 11 laptop, one 1920×1080 display.",
     series: [
-      { name: "deskhand 0.10.0", short: "deskhand", ms: [117, 119, 127, 124], tokens: [2008, 2012, 2012, 2014] },
+      { name: "base 0.10.0", short: "base", ms: [117, 119, 127, 124], tokens: [2008, 2012, 2012, 2014] },
       { name: "Cua Driver 0.38.0", short: "Cua Driver", ms: [148, 162, 153, 158], tokens: [3898, 3901, 3901, 3904] },
       { name: "Windows-MCP 0.8.8", short: "Windows-MCP", ms: [15369, 15705, 15237, 15593], tokens: [3869, 1211, 3871, 3873] },
       { name: "computer-use-mcp 7.8.0 (zavora)", short: "zavora", ms: [438, 395, 428, 404], tokens: [9343, 9346, 9348, 9351] },
@@ -78,7 +79,7 @@ const SCALE_RUNS = {
     title: "macOS 27 · Finder (list view)",
     note: "MacBook Air (M1), macOS 27.2, one 1920×1080 display.",
     series: [
-      { name: "deskhand 0.10.0", short: "deskhand", ms: [45, 47, 59, 103], tokens: [1013, 985, 986, 986] },
+      { name: "base 0.10.0", short: "base", ms: [45, 47, 59, 103], tokens: [1013, 985, 986, 986] },
       { name: "Cua Driver 0.38.0", short: "Cua Driver", ms: [287, 287, 304, 351], tokens: [2394, 2395, 2395, 2396] },
       { name: "computer-use-mcp 7.8.0 (zavora)", short: "zavora", ms: [1164, 1178, 1162, 1172], tokens: [22427, 22430, 22435, 22445] },
       { name: "open-computer-use 1.1.3", short: "open-computer-use", ms: [132, 297, 980, 3588], tokens: [1080, 1073, 1073, 1074] },
@@ -90,7 +91,7 @@ const SCALE_RUNS = {
     title: "Linux · Thunar (details view)",
     note: "Ubuntu in WSL 2 on the same laptop, X11 (Xvfb 1920×1080).",
     series: [
-      { name: "deskhand 0.10.0", short: "deskhand", ms: [193, 205, 242, 231], tokens: [1243, 1244, 1244, 1245] },
+      { name: "base 0.10.0", short: "base", ms: [193, 205, 242, 231], tokens: [1243, 1244, 1244, 1245] },
       { name: "Cua Driver 0.38.0", short: "Cua Driver", ms: [660, 301, 292, 289], tokens: [5733, 2300, 2300, 2301] },
       { name: "computer-use-mcp 7.8.0 (zavora)", short: "zavora", ms: [855, 906, 880, 856], tokens: [28577, 28578, 28578, 28578] },
       { name: "open-computer-use 1.1.3", short: "open-computer-use", ms: [1578, 2892, 4931, 12904], tokens: [26038, 42717, 42717, 42718] },
@@ -102,7 +103,7 @@ const SERIES = {
   light: ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"],
   dark: ["#3987e5", "#d95926", "#199e70", "#c98500", "#d55181"],
 };
-const SLOT = { deskhand: 0, "Cua Driver": 1, "Windows-MCP": 2, "MacOS-MCP": 2, zavora: 3, "open-computer-use": 4 };
+const SLOT = { base: 0, "Cua Driver": 1, "Windows-MCP": 2, "MacOS-MCP": 2, zavora: 3, "open-computer-use": 4 };
 
 // A log axis over whichever of `steps` the data needs.
 function logAxis(values, steps) {
@@ -262,10 +263,10 @@ function historyChart(t) {
   const top = 128;
   const H = top + panels.length * plotH + (panels.length - 1) * gapH + 44;
   const x = (i) => left + (i / (HISTORY.length - 1)) * plotW;
-  let body = text(20, 30, "get_app_state in every Windows release", { fill: t.ink, size: 16, weight: 600 });
+  let body = text(20, 30, "get_app_state in every Windows release of the base codebase", { fill: t.ink, size: 16, weight: 600 });
   body += text(20, 50, "The same File Explorer window (C:\\Windows\\System32, 4,837 items) read by each release, median of 10 warm calls.", { fill: t.ink2, size: 12 });
   body += text(20, 66, "0.7.0 started reading only what is on screen; 0.8.0 fetches the whole window in one request instead of one per element.", { fill: t.ink2, size: 12 });
-  body += `<line x1="20" x2="34" y1="85" y2="85" stroke="${t.deskhand}" stroke-width="2"/>` + text(40, 89, "deskhand", { fill: t.ink2, size: 12 });
+  body += `<line x1="20" x2="34" y1="85" y2="85" stroke="${t.deskhand}" stroke-width="2"/>` + text(40, 89, "base codebase", { fill: t.ink2, size: 12 });
   body += `<line x1="170" x2="184" y1="85" y2="85" stroke="${t.other}" stroke-width="2"/>` + text(190, 89, HISTORY_REFERENCE.label + ", same rounds", { fill: t.ink2, size: 12 });
   panels.forEach((p, n) => {
     const y0 = top + n * (plotH + gapH);

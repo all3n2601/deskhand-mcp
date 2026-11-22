@@ -17,24 +17,39 @@
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square" />
 </p>
 
-> Deskhand builds on an Apache-2.0 computer-use server (see `LICENSE` for the original copyright notice) and modifies it throughout: its own binary, native messaging hosts, extension ids and support folder, plus a background-only mode, deep tools, a shared broker, Chrome reconnect diagnostics and full Zen (Firefox) browser control. The benchmarks below were measured on version 0.10.0 of the codebase it builds on.
+> Deskhand is a modified version of an Apache-2.0 licensed computer-use server; the original copyright notice is kept in `LICENSE`. It has its own binary, native-messaging hosts, extension ids and support folder, so it never collides with the project it started from.
 
-## Introduction
+Deskhand is an [MCP](https://modelcontextprotocol.io) server that lets a coding agent (Claude Code, Codex, T3 Code, Cursor or any other MCP client) use your computer the way a person does, **without taking it away from you**. It reads apps through their accessibility trees, acts by element id in the background so your mouse and keyboard stay yours, and drives tabs in your signed-in **Chrome** and **Zen** browsers.
 
-**Deskhand** is an open-source [MCP](https://modelcontextprotocol.io) server — a computer-use agent (CUA) backend — that lets any coding agent use your computer the way a person does. It reads the screen through accessibility trees, clicks and types **in the background** so your mouse stays yours, outlines the window or tab it is using, shows an agent pointer where it is working, zooms in on small text, and drives tabs in your signed-in Chrome and Zen — on **macOS, Windows and Linux**.
+It is built for working next to an agent all day: one shared runtime for every agent session, a strict mode that refuses anything that would interrupt you, browser tools that keep working while Zen is full screen on another Space, and health checks that say what is wrong instead of failing silently. No vision model is needed to interact.
 
-**Works with Claude Code, Codex, Cursor**, or any other MCP client, with any model — no vision model is required for interaction.
+### What Deskhand adds
+
+| Feature | What it does | Platforms |
+| ------- | ------------ | --------- |
+| **Strict background-only mode** | `COMPUTER_USE_BACKGROUND_ONLY=1` refuses every fallback that would move your pointer, take focus or pop a window, with a `foreground_required` result instead | macOS, Windows, Linux |
+| **Shared broker** | Every Claude Code, Codex and T3 session started through the launcher connects to one per-user runtime with one browser bridge; sessions keep their own tabs and clean up only their own | macOS |
+| **Zen browser control** | The same browser tools as Chrome, through a Zen add-on: read, snapshot, fill, type, click, upload, press keys, frames, sign-in prompts, and take over or release your tabs | macOS |
+| **Deep tools** | `observe_app`, `wait_for_state`, `edit_text`, `open_resource`, `list_windows`, `manage_window`, `get_media_state`, `media_control`, `menu_action`, and `structuredContent` error codes on every result | macOS, Windows, Linux (`manage_window`, `menu_action` macOS only) |
+| **Health checks** | `deskhand doctor` reports permissions, bridges, extension versions, native hosts and processes, with fixes; the Chrome extension logs its last 200 connection events | macOS (doctor), Chrome |
+| **Site-rule hardening** | Site patterns are normalized the same way in the servers and both extensions, so a rule cannot miss because of case, `*.` or a trailing dot | all |
+
+Everything else (accessibility-first reading, background input, the agent pointer, zoom, OCR fallback, app and site policy, credential prompts) carries over from the codebase Deskhand builds on.
 
 ## Table of contents
 
+- [Status board](#status-board)
 - [Quick start](#quick-start)
-- [T3-only shared runtime](#t3-only-shared-runtime)
-- [Capability matrix](#capability-matrix)
-- [Benchmarks](#benchmarks)
-- [Why it works well](#why-it-works-well)
+- [How it works](#how-it-works)
+- [Browser control: Chrome and Zen](#browser-control-chrome-and-zen)
 - [Works alongside you](#works-alongside-you)
 - [Apps and sites the agent may use](#apps-and-sites-the-agent-may-use)
-- [Tools](#tools-48)
+- [Tools](#tools-50)
+- [Benchmarks](#benchmarks)
+- [Findings](#findings)
+- [Capability matrix](#capability-matrix)
+- [Why it works well](#why-it-works-well)
+- [Troubleshooting](#troubleshooting)
 - [Repository layout](#repository-layout)
 - [Environment flags](#environment-flags)
 - [Embedding in an app](#embedding-in-an-app)
@@ -42,189 +57,306 @@
 - [Contributing](#contributing)
 - [Credits and license](#credits-and-license)
 
+## Status board
+
+Done in this fork:
+
+- [x] Strict background-only mode (`COMPUTER_USE_BACKGROUND_ONLY=1`) that refuses foreground fallbacks with `foreground_required`
+- [x] Deep tools (`observe_app`, `wait_for_state`, `edit_text`, `open_resource`, `list_windows`, `manage_window`, `get_media_state`, `media_control`, `menu_action`) and `structuredContent` on every result
+- [x] Shared broker, so every Claude Code, Codex and T3 session uses one MCP runtime and one browser bridge
+- [x] Chrome reconnect diagnostics: the extension keeps a log of its last 200 connect, disconnect, alarm and wake events
+- [x] Zen read tools: `browser_list_tabs`, `browser_read`, `browser_snapshot`, `browser_form_snapshot`
+- [x] Zen write tools: `browser_open_tab`, `browser_navigate`, `browser_type`, `browser_fill`, `browser_close_tab`
+- [x] Zen interaction tools: `browser_click`, `browser_upload_file`, `browser_press_key`, `browser_use_tab`, `browser_release_tab`, `browser_frames`, `browser_request_credentials`
+- [x] Zen page readers generated from the Chrome extension, with a CI check that fails while the copy is stale
+- [x] Site rules normalized the same way in Swift, Rust and both extensions (case, leading `*.`, trailing dot)
+- [x] Renamed to Deskhand, with its own binary, native hosts, extension ids, support folder and logo
+- [x] macOS Finder and Zen read times re-measured on Deskhand (see [Benchmarks](#benchmarks))
+- [x] Tool descriptions match what Zen supports (navigating and releasing tabs taken over with `browser_use_tab`)
+
+Still open:
+
+- [ ] Find the cause of the Chrome reconnect outage. It was seen once (over 150 s, after the bridge owner changed) and not reproduced since; the diagnostics log is in place for the next one
+- [ ] Keep agent tabs across a server restart. The browser client id is random per process, so a restart leaves old agent tabs to close when their 180 s lease runs out
+- [ ] Keep the broker running between sessions (for example under launchd) instead of exiting 5 s after the last client
+- [ ] Get a Mozilla-signed build of the Zen add-on; the temporary add-on disappears whenever Zen restarts
+- [ ] Re-measure Windows, Linux and the Chrome browser tools on Deskhand
+- [ ] Publish signed release binaries, and pick an npm name: `deskhand` on npm belongs to an unrelated project
+
 ## Quick start
 
-1. Download the latest binary for your platform from [Releases](https://github.com/all3n2601/deskhand/releases/latest) (`deskhand-macos-universal.zip`, `deskhand-windows-x64.zip`) or [build from source](#build-from-source).
-2. Put it somewhere on your `PATH` (`/usr/local/bin/deskhand`, or `%LOCALAPPDATA%\Programs\deskhand\deskhand.exe`).
+There are no Deskhand release binaries yet, and the `deskhand` package on npm is an unrelated project, so do not install it with `npx`. Build from a checkout instead:
+
+1. [Build from source](#build-from-source): `cd macos && swift build -c release` on macOS, `cd windows-linux && cargo build --release` on Windows and Linux.
+2. Put the binary somewhere stable (`macos/.build/release/deskhand`, or copy it to `/usr/local/bin/deskhand`; `windows-linux/target/release/deskhand.exe` on Windows).
 3. macOS only: run `deskhand request-permissions` once to be prompted for Accessibility and Screen Recording.
-4. Register it with your agent:
+4. Register it with your agent, using the binary's absolute path:
 
 ```sh
-# Claude Code — fastest: the npm launcher fetches the signed binary on first run.
-# Add `--scope user` to register it for every project instead of just this one.
-claude mcp add deskhand -- npx -y deskhand
-# or point at a downloaded binary
+# Claude Code. Add `--scope user` to register it for every project instead of just this one.
 claude mcp add deskhand -- /usr/local/bin/deskhand
 ```
 
 ```sh
 # Codex — writes the entry below into ~/.codex/config.toml for you (needs a Codex CLI
 # with `codex mcp`; check with `codex mcp --help`)
-codex mcp add deskhand -- npx -y deskhand
+codex mcp add deskhand -- /usr/local/bin/deskhand
 ```
 
 ```toml
 # Codex — ~/.codex/config.toml, if you would rather edit it yourself
 [mcp_servers.deskhand]
-command = "npx"
-args = ["-y", "deskhand"]
-```
-
-```sh
-# Cursor — no MCP subcommand in its CLI, so write the config. ~/.cursor/mcp.json applies
-# to every project; .cursor/mcp.json in a repo applies to that one.
-mkdir -p ~/.cursor && [ -s ~/.cursor/mcp.json ] || echo '{}' > ~/.cursor/mcp.json
-jq '.mcpServers["deskhand"] = {"command":"npx","args":["-y","deskhand"]}' \
-  ~/.cursor/mcp.json > ~/.cursor/mcp.json.tmp && mv ~/.cursor/mcp.json.tmp ~/.cursor/mcp.json
+command = "/usr/local/bin/deskhand"
 ```
 
 ```json
-// Cursor — the entry that produces, in .cursor/mcp.json
-{ "mcpServers": { "deskhand": { "command": "npx", "args": ["-y", "deskhand"] } } }
+// Cursor — ~/.cursor/mcp.json (every project) or .cursor/mcp.json (one repo)
+{ "mcpServers": { "deskhand": { "command": "/usr/local/bin/deskhand" } } }
 ```
+
+5. For browser control, set up [Chrome and Zen](#browser-control-chrome-and-zen).
+6. Check everything with `deskhand doctor` (macOS).
 
 Then ask: _"Open Safari, find the cheapest flight to Denver on Tuesday and put it in a note."_ The agent reads the UI with `get_app_state`, acts by element id, and verifies with `screenshot`.
 
-## T3-only shared runtime
+## How it works
 
-This checkout includes a guarded launcher for installations where Deskhand must be
-available inside T3 Code and nowhere else:
-
-```sh
-scripts/t3-only-deskhand-mcp.sh
+```mermaid
+flowchart LR
+  S1["Claude Code session"] --> L
+  S2["Codex session"] --> L
+  S3["T3 Code session"] --> L
+  L["t3-only-deskhand-mcp.sh<br/>(one broker-adapter per session)"] --> B["Broker daemon<br/>(one per user)"]
+  B --> W["Deskhand worker"]
+  W --> A["Accessibility / UI Automation / AT-SPI<br/>apps, windows, screenshots"]
+  W --> CB["Chrome bridge"] --> CH["native host"] --> CE["Chrome extension"]
+  W --> ZB["Zen bridge"] --> ZH["zen-native-host"] --> ZE["Zen add-on"]
 ```
 
-Point T3's provider-level MCP registrations at that script. It accepts a launch
-only when the process environment or ancestor chain belongs to T3 Code, and
-exits with status 78 everywhere else. Do not also register the raw binary in a
-global Codex, Claude Code, or Cursor MCP configuration.
+Each agent session is an **adapter**. All adapters share one owner-only Unix-socket **broker**, which runs a single **worker**, remaps colliding JSON-RPC ids, scopes browser sessions per adapter, and closes only that adapter's tabs when it disconnects. If the worker crashes, the next request starts a new one. The broker exits five seconds after the last adapter leaves.
 
-The launcher connects each provider to one per-user broker. The broker keeps a
-single native Deskhand worker alive, remaps colliding JSON-RPC ids, scopes browser
-sessions per provider, and closes only that provider's browser leases when it
-disconnects. If the worker crashes, the next request starts a replacement. The
-broker exits and removes its owner-only Unix socket five seconds after the last
-provider disconnects.
+### T3-only launcher
 
-Run the machine-readable health check when behavior looks stale:
+`scripts/t3-only-deskhand-mcp.sh` accepts a launch only when its environment or parent processes belong to T3 Code, and exits with status 78 anywhere else. Point T3's provider MCP registrations (Claude Code and Codex) at it, and do not also register the raw binary globally. Give every registration the same `env`: the broker keeps the environment of whichever client started it.
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.deskhand]
+command = "/path/to/deskhand/scripts/t3-only-deskhand-mcp.sh"
+env_vars = ["T3CODE_THREAD_ID", "T3CODE_CLI_PATH"]
+env = { COMPUTER_USE_BROWSER = "1" }
+```
+
+### Health check
 
 ```sh
 macos/.build/release/deskhand doctor
 ```
 
-It reports permissions, bridge and extension versions, native-host manifests,
-Deskhand processes, overlay windows, provider registrations, and concrete repair
-recommendations. See [Reliability and recovery](docs/reliability.md) for the
-lifecycle guarantees and runbook.
+It reports permissions, bridge and extension versions, native-host manifests, Deskhand processes, overlay windows and provider registrations, with concrete fixes. [docs/reliability.md](docs/reliability.md) has the lifecycle guarantees and the recovery runbook.
 
-## Capability matrix
+## Browser control: Chrome and Zen
 
-**Deskhand** is the highlighted first column; the others are the computer-use servers people reach for. each cell comes from that project's own README or docs in September and October 2026 (sources under [Credits and license](#credits-and-license)). ✅ present · ❌ absent or not documented · ⚠️ partial.
+The `browser_*` tools drive your real, signed-in browsers. Chrome is the default; pass `browser: "zen"` to use Zen (macOS). Both extensions talk to Deskhand over native messaging, so no remote-debugging port is opened.
 
-| Capability                                     | **Deskhand** | Cua Driver  | Codex Computer Use | OpenAI Agents API | Anthropic reference demo | Windows-MCP | MacOS-MCP | open-computer-use | computer-use-mcp (zavora) | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ---------------------------------------------- | ---------------------- | ----------- | ------------------ | ----------------- | ------------------------ | ----------- | --------- | ----------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS                                          | **✅**                 | ✅          | ✅                 | n/a               | ❌                       | ❌          | ✅        | ✅                | ✅                        | The Anthropic demo drives a Linux desktop inside Docker, not your machine. The OpenAI Agents API (September 2026) runs a browser OpenAI hosts, so it never drives your machine either.                                                                                                                                                                                                                                                                                                                                                    |
-| Windows                                        | **✅**                 | ✅          | ✅                 | n/a               | ❌                       | ✅          | ❌        | ✅                | ✅                        | Windows-MCP is Windows only; MacOS-MCP is macOS only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Linux                                          | **✅**                 | ✅          | ❌                 | n/a               | ✅ (sandbox)             | ❌          | ❌        | ✅                | ✅                        | Deskhand uses AT-SPI + X11; native Wayland apps get element actions but not coordinate clicks.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Accessibility tree with element ids            | **✅**                 | ✅          | ⚠️                 | ❌                | ❌                       | ✅          | ✅        | ✅                | ✅                        | Codex reads the accessibility tree first on macOS and works from screenshots on Windows; the Agents API and the Anthropic demo are screenshot-driven. Ids let the agent press _the button_ instead of a pixel.                                                                                                                                                                                                                                                                                                                            |
-| Background input (your mouse never moves)      | **✅**                 | ✅          | ⚠️                 | n/a               | n/a                      | ❌          | ❌        | ❌                | ❌                        | Deskhand addresses events to the target window: always on macOS (SkyLight and per-process events), for UI Automation patterns and classic Win32 controls on Windows; other Windows UI and all Linux pointer input (XTEST) still move the real pointer. Codex works in the background on macOS with cursors of its own, and takes over the pointer on Windows. Cua Driver delivers in the background by default and falls back to the foreground when that does not land. The other servers in this table drive the real cursor. |
-| Agent pointer overlay                          | **✅**                 | ✅          | ✅                 | ❌                | ❌                       | ⚠️          | ❌        | ❌                | ❌                        | Windows-MCP flashes a border around captures; Codex and Cua Driver draw their own cursor on your screen.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Zoom into a region at full resolution          | **✅**                 | ✅          | ❌                 | ❌                | ✅                       | ❌          | ❌        | ❌                | ❌                        | Anthropic's toolset has `zoom`; here it is a tool on every platform.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Screenshots carry screen-coordinate mapping    | **✅**                 | ⚠️          | n/a                | n/a               | n/a                      | ❌          | ❌        | ❌                | ❌                        | Origin and pixels-per-point in every capture, so clicks from Retina or downscaled images land.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Hover, wait, label query                       | **✅**                 | ⚠️          | ⚠️                 | ❌                | ⚠️                       | ✅          | ⚠️        | ❌                | ⚠️                        | Windows-MCP has Wait/WaitFor; MacOS-MCP has Wait; Anthropic has `wait`/`mouse_move`.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Your signed-in Chrome, own tab group or yours  | **✅**                 | ⚠️          | ⚠️                 | ❌                | ❌                       | ⚠️          | ❌        | ❌                | ❌                        | Codex uses its in-app browser; Cua Driver attaches to a browser over CDP; Windows-MCP reads the DOM of open browsers. Deskhand opens its own labelled tab group in your real Chrome, and can also take over a tab you already have open when you ask it to.                                                                                                                                                                                                                                                                     |
-| Act and observe in one call                    | **✅**                 | ✅          | n/a                | n/a               | ✅                       | ❌          | ❌        | ❌                | ❌                        | `return_state` on any action appends the fresh accessibility tree or page snapshot, so one call acts and checks. Cua Driver's `run_steps` runs several actions and reports what changed. The Anthropic demo returns a screenshot after each action; Codex and the Agents API run the loop themselves.                                                                                                                                                                                                                                     |
-| Several actions in one call                    | **✅**                 | ✅          | n/a                | n/a               | ❌                       | ⚠️          | ❌        | ❌                | ✅                        | Cua Driver and computer-use-mcp (zavora) run a list of steps in one call with `run_steps`; Windows-MCP's `MultiSelect` and `MultiEdit` act on several elements at once. Deskhand's `run_steps` does the same, checks the whole list before running any of it, and stops at the first failure.                                                                                                                                                                                                                                                                       |
-| Read a page's text in a signed-in tab          | **✅**                 | ⚠️          | ❌                 | ❌                | ❌                       | ⚠️          | ❌        | ❌                | ❌                        | `browser_read` returns the page as text with headings, in chunks, with a `query` filter, from a background tab. Windows-MCP scrapes pages.                                                                                                                                                                                                                                                                                                                                                                                                |
-| Sign-in without the model seeing the password  | **✅**                 | ❌          | ❌                 | ✅                | ❌                       | ❌          | ❌        | ❌                | ❌                        | `browser_request_credentials` opens a Chrome window naming the site's real origin; what the user types goes into the page and never into the conversation. The Agents API hands sign-in to the developer's app the same way. Desktop password fields refuse typing by default.                                                                                                                                                                                                                                                            |
-| Per-app and per-site allow / ask / block rules | **✅**                 | ❌          | ⚠️                 | ⚠️                | ❌                       | ❌          | ❌        | ❌                | ❌                        | A policy file the user controls; `ask` shows an approval prompt once per task. Codex asks before each new app and keeps an "Always allow" list; the Agents API asks the developer's app before each new website.                                                                                                                                                                                                                                                                                                                          |
-| Works with any MCP client                      | **✅**                 | ✅          | ❌                 | ❌                | ❌                       | ✅          | ✅        | ✅                | ✅                        | Codex Computer Use is Codex only; the Anthropic demo is Claude only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Identical tool surface on every platform       | **✅**                 | ⚠️          | n/a                | n/a               | n/a                      | n/a         | n/a       | ⚠️                | ✅                        | 43 tools with byte-identical schemas across the Swift and Rust servers. Cua Driver keeps shared parameters in step with a CI check, with a few tools on one platform only.                                                                                                                                                                                                                                                                                                                                                                |
-| Prebuilt signed binaries + npm launcher        | **✅**                 | ✅ (script) | ✅                 | n/a               | ❌                       | ❌          | ❌        | ✅ (npm)          | ✅ (npm)                  | macOS universal (Developer ID signed) and Windows x64 on Releases.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Open source                                    | **✅ Apache-2.0**      | ✅ MIT      | ❌                 | ❌                | ✅                       | ✅ MIT      | ✅ MIT    | ✅ MIT            | ✅ MIT                    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+### Chrome
 
-Also looked at: [mediar-ai/mcp-server-macos-use](https://github.com/mediar-ai/mcp-server-macos-use) (macOS, accessibility, real input), [deploymenttheory/windows-mcp-server](https://github.com/deploymenttheory/windows-mcp-server) (Windows, UIA Invoke patterns, WaitFor), [nuphus-mcp](https://github.com/mrpulor-gh/nuphus-mcp) (OCR + bring-your-own vision model, CDP Chrome), [computer-control-mcp](https://github.com/AB498/computer-control-mcp) (PyAutoGUI + OCR), and [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp) (browser only). Corrections welcome — open an issue with a link.
+1. `chrome://extensions` → Developer mode → **Load unpacked** → select `chrome-extension/`.
+2. Register the native-messaging hosts: `deskhand install-native-host`, or from a checkout `sh chrome-extension/install.sh` (macOS/Linux) / `powershell -File chrome-extension/install.ps1` (Windows). Point `COMPUTER_USE_PATH` at the binary if it is not in the default build location.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./.github/resources/chart-coverage-dark.svg">
-  <img alt="Capability coverage: Deskhand 19 of 19 rows; Cua Driver 12 plus 5 partly of 19; computer-use-mcp (zavora) 9 plus 1 partly of 19; open-computer-use 7 plus 1 partly of 19; Windows-MCP 5 plus 4 partly of 18; Codex Computer Use 4 plus 5 partly of 15; Anthropic reference demo 4 plus 1 partly of 16; MacOS-MCP 4 plus 1 partly of 18; OpenAI Agents API 1 plus 1 partly of 10" src="./.github/resources/chart-coverage-light.svg" width="820">
-</picture>
+The agent works in its own labelled **Deskhand** tab group and leaves your tabs alone unless you hand one over with `browser_use_tab`. The standalone server's host is `dev.deskhand.desktop`; an app that bundles Deskhand registers `dev.deskhand.embedded`, and the extension serves both at once. If the tools say the extension is not connected, run `deskhand check-native-host` in an ordinary terminal; it looks the host up the way Chrome does and names the step that fails ([details](docs/browser-tools.md#chrome-native-messaging-troubleshooting)).
 
-The chart counts the table above (`n/a` cells are left out), so it shares the table's bias: we picked the rows.
+### Zen (macOS)
+
+1. Run `deskhand install-native-host`; it also writes Zen's Mozilla native-messaging manifest (`dev.deskhand.zen`).
+2. Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select `firefox-extension/manifest.json`. Temporary add-ons disappear when Zen restarts; a permanent install needs a Mozilla-signed XPI (**Add-ons and themes → Install Add-on From File**).
+
+Zen runs the Chrome extension's page readers through `tabs.executeScript`, so the tools return the same text, snapshots and form fields whatever Space or full-screen state Zen is in. `screenshot(app: "Zen")` captures the active page's viewport through the same add-on when the window is full screen on another Space.
+
+| | Chrome | Zen |
+| --- | --- | --- |
+| Tabs the agent sees | its own tab group; `all: true` for every tab | every tab; unloaded (💤) tabs are marked and cannot run scripts until opened |
+| New tabs | in the agent's tab group | in the background, no group |
+| Navigate | tabs it opened or took over | tabs it opened or took over |
+| Click | real mouse input through the debugger, page events as fallback | page events by snapshot index only; some pages ignore them |
+| Press a key | real key events | the key event plus its default effect (Backspace, Enter, Tab) |
+| Upload | Chrome debugging bridge | `DataTransfer`, sent in base64 chunks (25 MB total) |
+| Frames | same-origin frames | every frame, cross-origin included (`zf…` ids) |
+| Close a taken-over tab | released, not closed | released, not closed |
+| `browser_select_tab`, `browser_close_all_tabs`, `browser_preserve_tab` | yes | Chrome only |
+
+Typing refuses password fields in both, `browser_request_credentials` opens the same sign-in prompt in both, and site rules apply to every frame. `firefox-extension/page-scripts.js` and the Zen prompt files are generated from `chrome-extension/background.js`: after changing a page reader there, run `node scripts/build-zen-page-scripts.mjs` (CI fails while the copy is stale).
+
+Wait rules, snapshot scoping, safe retries and the indicator failsafe are in [docs/browser-tools.md](docs/browser-tools.md).
+
+## Works alongside you
+
+The agent has its own pointer; yours stays yours.
+
+**macOS — guaranteed.** Every action goes through accessibility (press, set value, select text, show menu, scroll bars) or through events addressed to the target app's process and window. The server never moves your pointer, never posts into the system-wide input stream, and never holds or blocks your input, so you can keep clicking and typing in other apps while the agent works — even in the same app, on another window. Events come from a private source, so a modifier you are holding does not leak into the agent's clicks. The target app may be brought forward when that is the point of the step (`activate_app`, or handing you a password field), but not on every action.
+
+Command shortcuts sent to a background app run through its menu bar (macOS gives menu key equivalents only to the front app), so `cmd+W`, `cmd+S` and the like work without bringing it forward. A minimized window, or a hidden app, is moved for the moment it needs pixels or input (typing, a coordinate click, a screenshot, OCR) onto an invisible display, where it works while nobody sees it; it is minimized or hidden again after 20 idle seconds, when another app's window needs the display, or when the server exits. If you bring the app up yourself meanwhile, its windows come back on screen where they were. Accessibility actions on such a window (press, set value) need none of this. `COMPUTER_USE_PARK_WINDOWS=0` turns it off, and those actions then return an error asking for the window to be restored.
+
+The exceptions refuse instead of borrowing your pointer: a click, hover or scroll with no target app (coordinates over the desktop before any `get_app_state`), and drags that leave the source window (between apps, or onto the desktop). The error says what to pass instead.
+
+**Windows — best effort, reported.** Element presses (Invoke), `set_value`, `select_text` and scrolling through UI Automation's ScrollPattern never touch your pointer, and classic Win32 controls also take clicks, hovers, wheel and drags as posted window messages. Other UI (Chromium, Electron, WPF, UWP) only reacts to real mouse input, so those clicks, hovers and drags move your pointer, and `type_text`/`press_key` go to the focused window. Whenever the real pointer was used, the result says `via cursor`. A coordinate action on an element that another app's window covers is refused rather than clicking that window, and pointer and keyboard actions on a minimized window return an error asking for it to be restored (accessibility actions still work on it).
+
+**Linux — pointer actions use it.** XTEST input moves the real pointer and goes to the focused window, and results say `via cursor`. Element actions through AT-SPI (press, set value, insert text, select) do not move it.
+
+### Strict background-only mode
+
+Set `COMPUTER_USE_BACKGROUND_ONLY=1` for an agent that must not interrupt the
+user's foreground work. Background-safe accessibility actions, window-targeted
+input and background browser operations continue. Before any fallback can move
+the real pointer, borrow keyboard focus, activate a window, force a Chrome tab
+forward or show an approval/credential popup, the server fails closed with a
+`foreground_required` result. The caller can continue with another background
+route or ask the user for a separate foreground handoff; an agent argument
+cannot disable the process policy.
+
+On Windows and Linux, some apps accept only real pointer or focused-keyboard
+input. Strict mode deliberately refuses those actions instead of claiming they
+ran in the background. Prefer element actions such as `click`/Invoke,
+`set_value`, `select_text`, and element-targeted scrolling where the platform
+supports them.
+
+## Apps and sites the agent may use
+
+You decide which apps and websites the agent may touch. Put a `policy.json` in the server's support directory (`~/Library/Application Support/deskhand` on macOS, `%LOCALAPPDATA%\deskhand` on Windows, `~/.local/share/deskhand` on Linux; `deskhand identity` prints it as `supportDir`), or point `COMPUTER_USE_POLICY` at a file anywhere. An app that [embeds](#embedding-in-an-app) the server under its own profile reads the file from its own support directory:
+
+```json
+{
+  "apps": { "Keychain Access": "block", "com.apple.MobileSMS": "ask" },
+  "sites": { "bank.example": "block", "mail.google.com": "ask", "*": "allow" }
+}
+```
+
+- **`allow`**, **`ask`** or **`block`** per app or site. `ask` shows the user a prompt the first time the agent reaches for it (a system dialog for apps, a small Chrome window for sites), App approvals currently last for the shared worker process; site approvals are keyed by the browser session client ID. These are not per-action confirmations. An unanswered prompt counts as no after two minutes.
+- **Apps** match their name or bundle id, ignoring case. The rule applies when the agent reads, captures or activates the app. Actions then target elements from a snapshot that was allowed.
+- **Sites** match a host and all its subdomains, and the most specific pattern wins. They are checked on every browser action against the page the tab is showing at that moment, so following a link into a blocked site does not get around it.
+- **`*`** sets the default, which is otherwise `allow`, so `{"apps": {"*": "block", "Notes": "allow"}}` is an allow-list.
+- Changes apply at once, with no restart. A file that is not valid blocks everything rather than being ignored, so a typo cannot quietly turn a block into an allow.
+
+This is a guard rail for an agent that follows its instructions, not a sandbox. A coordinate click lands wherever it points, and a whole-display screenshot shows every window.
+
+## Tools (50)
+
+Native picker recovery: `file_picker_state`, `file_picker_choose` (macOS only). See [exact-file application uploads](docs/application-uploads.md) for verification and recovery limits. Browser upload uses the Chrome debugging bridge in Chrome; in Zen, files reach the snapshotted input through `DataTransfer` (see [Browser control](#browser-control-chrome-and-zen)).
+
+| Area    | Tools                                                                                                                                                                                                      |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| See     | `list_apps`, `get_app_state` (with `query`), `observe_app`, `list_windows`, `get_media_state`, `screenshot`, `zoom`, `list_displays`, `wait_for_state`                                                    |
+| Act     | `open_app`, `open_resource`, `click`, `right_click`, `hover`, `drag`, `scroll`, `type_text`, `set_value`, `edit_text`, `select_text`, `press_key`, `manage_window`, `media_control`, `menu_action`, `activate_app`, `wait`, `run_steps` |
+| Clipboard | `clipboard_read`, `clipboard_write` (plain text)                                                                                                                                                         |
+| Browser | `browser_open_tab`, `browser_list_tabs`, `browser_use_tab`, `browser_release_tab`, `browser_select_tab`, `browser_navigate`, `browser_snapshot`, `browser_form_snapshot`, `browser_read`, `browser_click`, `browser_type`, `browser_fill`, `browser_upload_file`, `browser_request_credentials`, `browser_press_key`, `browser_frames`, `browser_preserve_tab`, `browser_close_tab`, `browser_close_all_tabs` |
+
+Every action tool also takes `return_state`, which returns current state after the action in the same call. `run_steps` runs a list of them in one call and stops at the first that fails.
+
+Every text result also carries `structuredContent` — `{ok, error_code, text}` — so an agent can branch on `stale_element`, `verification_failed`, `timeout`, `foreground_required` and the rest without parsing prose. What each of the newer tools does on each platform, and the exact rules they share, is in [docs/deep-tools.md](docs/deep-tools.md).
+
+### Codex/T3 intelligent workflow
+
+The model-invoked [`deskhand` skill](skills/deskhand/SKILL.md) supplies the host-side operating loop: define an observable completion condition, inspect semantically first, act through fresh element IDs, verify the actual result, escalate through OCR/screenshots only when needed, and stop bounded recovery attempts. The MCP remains the deterministic driver and policy boundary; the host model supplies planning and visual judgment. See the [Codex parity map](docs/codex-computer-use-parity.md) for the capability comparison and remaining gaps.
+
+Names, argument shapes and descriptions are the same on every platform apart from the few platform-only parameters listed in `scripts/check-tool-parity.mjs`, and CI enforces it; a model that learned them on a Mac needs nothing new on Windows. To change a tool, edit both literals at once with `scripts/tool-defs.mjs` rather than by hand.
+
+Wait rules, snapshot scoping and safe retries for the browser tools are in [docs/browser-tools.md](docs/browser-tools.md).
 
 ## Benchmarks
 
-Reading a window is the step an agent repeats most, so every server we could run reads the same file manager window on each system as the folder grows from 100 to 20,000 files: File Explorer on Windows, Finder on macOS and Thunar on Linux. Each one ran its latest release on 4 November 2026. deskhand is the fastest at every folder size on all three, and returns the fewest tokens on all three.
+Reading a window is the step an agent repeats most. The first two tables were measured on Deskhand on 21 November 2026. The comparison with other servers further down is inherited from the base codebase (0.10.0, measured 4 November 2026, before this fork) and its rows are labelled **base**. Deskhand's Windows and Linux reads and its Chrome browser tools have not been re-measured yet.
 
-### Windows 11 · File Explorer
+### Deskhand on macOS · Finder
+
+| Read tool | 100 files | 1,000 | 5,000 | 20,000 | Tokens per read (≈) | Files listed |
+| --------- | --------- | ----- | ----- | ------ | ------------------- | ------------ |
+| `get_app_state`, `window: 0` | 0.037 s | 0.034 s | 0.042 s | 0.071 s | 1.0K | 18 |
+
+MacBook Pro (Apple M4 Pro, 24 GB) on macOS 27.0.1, release build of this repository. Calls went through the T3-only launcher and the shared broker (`broker-adapter` → daemon → worker), the path agents use, so broker overhead is included. Finder stayed in the background (`frontmost=false`), in list view, with a fresh window for each folder size. Same method as the inherited runs: one warm-up call dropped, then 5 timed calls, the whole run twice, so each time is the median of 10; tokens are characters / 4. The result hardly grows with the folder (4,153 to 4,162 characters) because only the rows on screen are listed. The base codebase's 0.04 to 0.10 s below was measured on an M1 MacBook Air, so the two tables are not a like-for-like comparison.
+
+### Deskhand · Zen browser reads
+
+| Tool | Call | Median | Tokens (≈) |
+| ---- | ---- | ------ | ---------- |
+| `browser_list_tabs` | `browser: "zen"`, `all: true`, 33 tabs | 0.011 s | 1.4K |
+| `browser_read` | a loaded GitHub repository page | 0.033 s | 5.1K |
+| `browser_snapshot` | the same page | 0.029 s | 2.3K |
+
+Same Mac, method and broker path. The page was loaded but was not Zen's active tab. These times include the round trip through the Zen extension and its native-messaging host.
+
+### Inherited comparison (base 0.10.0)
+
+Every server that could be run read the same file manager window on each system as the folder grew from 100 to 20,000 files: File Explorer on Windows, Finder on macOS and Thunar on Linux. Each ran its latest release on 4 November 2026. The base codebase was the fastest at every folder size on all three systems, and returned the fewest tokens.
+
+#### Windows 11 · File Explorer
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./.github/resources/chart-scale-dark.svg">
-  <img alt="Five servers reading File Explorer with 100 to 20,000 files on Windows 11. Time per read: deskhand 0.10.0 about 0.12 s, Cua Driver about 0.16 s, computer-use-mcp (zavora) about 0.42 s, open-computer-use about 3.1 s, Windows-MCP 0.8.8 about 15.5 s. Tokens per read: deskhand about 2.0K, Cua Driver and Windows-MCP about 3.9K, open-computer-use about 4.9K, zavora about 9.3K." src="./.github/resources/chart-scale-light.svg" width="820">
+  <img alt="Five servers reading File Explorer with 100 to 20,000 files on Windows 11. Time per read: base 0.10.0 about 0.12 s, Cua Driver about 0.16 s, computer-use-mcp (zavora) about 0.42 s, open-computer-use about 3.1 s, Windows-MCP 0.8.8 about 15.5 s. Tokens per read: base about 2.0K, Cua Driver and Windows-MCP about 3.9K, open-computer-use about 4.9K, zavora about 9.3K." src="./.github/resources/chart-scale-light.svg" width="820">
 </picture>
 
 | Server | Read tool | 100 files | 1,000 | 5,000 | 20,000 | Tokens per read (≈) | Files listed |
 | ------ | --------- | --------- | ----- | ----- | ------ | ------------------- | ------------ |
-| **deskhand 0.10.0** | `get_app_state` | **0.12 s** | **0.12 s** | **0.13 s** | **0.12 s** | **2.0K** | 16 |
-| deskhand 0.9.3 | `get_app_state` | 0.12 s | 0.12 s | 0.13 s | 0.13 s | 2.0K | 16 |
+| **base 0.10.0** | `get_app_state` | **0.12 s** | **0.12 s** | **0.13 s** | **0.12 s** | **2.0K** | 16 |
+| base 0.9.3 | `get_app_state` | 0.12 s | 0.12 s | 0.13 s | 0.13 s | 2.0K | 16 |
 | Cua Driver 0.38.0 | `get_window_state`, `include_screenshot: false` | 0.15 s | 0.16 s | 0.15 s | 0.16 s | 3.9K | 17 |
 | Windows-MCP 0.8.8 | `Snapshot` | 15.37 s | 15.71 s | 15.24 s | 15.59 s | 1.2–3.9K | 0 |
 | computer-use-mcp 7.8.0 (zavora) | `get_ui_tree` (`COMPUTER_USE_PROFILE=full`) | 0.44 s | 0.40 s | 0.43 s | 0.40 s | 9.3–9.4K | 17 |
 | open-computer-use 1.1.3 | `get_app_state`, `include_screenshot: false` | 3.09 s | 2.96 s | 3.23 s | 3.22 s | 4.9K | 17 |
 
-Windows-MCP 0.8.8 takes about 15 s per `Snapshot` on this PC, where 0.8.5 took 0.7 s on the same windows the same day (and in our 27 October run), so the slowdown is in that release. At 1,000 files its last read left the File Explorer window out (1.2K tokens, no files). deskhand lists 16 rows and the others 17: deskhand's on-screen check leaves out the row at the bottom edge of the list.
+Windows-MCP 0.8.8 takes about 15 s per `Snapshot` on this PC, where 0.8.5 took 0.7 s on the same windows the same day (and in our 27 October run), so the slowdown is in that release. At 1,000 files its last read left the File Explorer window out (1.2K tokens, no files). The base server lists 16 rows and the others 17: its on-screen check leaves out the row at the bottom edge of the list.
 
-### macOS 27 · Finder
+#### macOS 27 · Finder
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./.github/resources/chart-scale-macos-dark.svg">
-  <img alt="Five servers reading a Finder list view with 100 to 20,000 files on macOS 27. Time per read: deskhand 0.10.0 0.04 to 0.10 s, Cua Driver about 0.3 s, open-computer-use 0.13 s growing to 3.6 s, zavora about 1.2 s, MacOS-MCP 0.36 s growing to 74 s. Tokens per read: deskhand about 1.0K, open-computer-use about 1.1K, Cua Driver about 2.4K, MacOS-MCP 2.6 to 17K, zavora about 22K." src="./.github/resources/chart-scale-macos-light.svg" width="820">
+  <img alt="Five servers reading a Finder list view with 100 to 20,000 files on macOS 27. Time per read: base 0.10.0 0.04 to 0.10 s, Cua Driver about 0.3 s, open-computer-use 0.13 s growing to 3.6 s, zavora about 1.2 s, MacOS-MCP 0.36 s growing to 74 s. Tokens per read: base about 1.0K, open-computer-use about 1.1K, Cua Driver about 2.4K, MacOS-MCP 2.6 to 17K, zavora about 22K." src="./.github/resources/chart-scale-macos-light.svg" width="820">
 </picture>
 
 | Server | Read tool | 100 files | 1,000 | 5,000 | 20,000 | Tokens per read (≈) | Files listed |
 | ------ | --------- | --------- | ----- | ----- | ------ | ------------------- | ------------ |
-| **deskhand 0.10.0** | `get_app_state`, `window: 0` | **0.04 s** | **0.05 s** | **0.06 s** | **0.10 s** | **1.0K** | 18 |
-| deskhand 0.9.3 | `get_app_state`, `window: 0` | 0.04 s | 0.05 s | 0.06 s | 0.10 s | 2.3–2.4K | 18 |
+| **base 0.10.0** | `get_app_state`, `window: 0` | **0.04 s** | **0.05 s** | **0.06 s** | **0.10 s** | **1.0K** | 18 |
+| base 0.9.3 | `get_app_state`, `window: 0` | 0.04 s | 0.05 s | 0.06 s | 0.10 s | 2.3–2.4K | 18 |
 | Cua Driver 0.38.0 | `get_window_state`, `include_screenshot: false` | 0.29 s | 0.29 s | 0.30 s | 0.35 s | 2.4K | 13 |
 | computer-use-mcp 7.8.0 (zavora) | `get_ui_tree` (`COMPUTER_USE_PROFILE=full`) | 1.16 s | 1.18 s | 1.16 s | 1.17 s | 22.4K | 38 |
 | open-computer-use 1.1.3 | `get_app_state`, `include_screenshot: false` | 0.13 s | 0.30 s | 0.98 s | 3.59 s | 1.1K | 20 |
 | MacOS-MCP 0.4.7 | `Snapshot`, `use_vision: false` | 0.36 s | 2.26 s | 8.63 s | 73.91 s | 2.6–17.3K | 18 |
 
-A MacBook Air (M1) on macOS 27.2. deskhand reads one window here (`window: 0`), as the others do; without it, `get_app_state` lists every Finder window. Cua Driver ran with `mcp --direct` and open-computer-use with `OPEN_COMPUTER_USE_DISABLE_APP_AGENT_PROXY=1`, their documented switches for running inside the process that holds the permissions, since their own apps had none on this Mac. Cua Driver's read stops at 99 elements, which leaves out part of the file list; zavora lists rows scrolled out of view too. MacOS-MCP's reads swing between about 0.3 s and 17 s at 5,000 files and take over a minute at 20,000.
+A MacBook Air (M1) on macOS 27.2. The base server reads one window here (`window: 0`), as the others do; without it, `get_app_state` lists every Finder window. Cua Driver ran with `mcp --direct` and open-computer-use with `OPEN_COMPUTER_USE_DISABLE_APP_AGENT_PROXY=1`, their documented switches for running inside the process that holds the permissions, since their own apps had none on this Mac. Cua Driver's read stops at 99 elements, which leaves out part of the file list; zavora lists rows scrolled out of view too. MacOS-MCP's reads swing between about 0.3 s and 17 s at 5,000 files and take over a minute at 20,000.
 
-### Linux · Thunar
+#### Linux · Thunar
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./.github/resources/chart-scale-linux-dark.svg">
-  <img alt="Four servers reading Thunar's details view with 100 to 20,000 files on Linux. Time per read: deskhand 0.10.0 about 0.2 s, Cua Driver 0.29 to 0.66 s, zavora about 0.9 s, open-computer-use 1.6 s growing to 12.9 s. Tokens per read: deskhand about 1.2K, Cua Driver 2.3 to 5.7K, zavora about 29K, open-computer-use 26 to 43K." src="./.github/resources/chart-scale-linux-light.svg" width="820">
+  <img alt="Four servers reading Thunar's details view with 100 to 20,000 files on Linux. Time per read: base 0.10.0 about 0.2 s, Cua Driver 0.29 to 0.66 s, zavora about 0.9 s, open-computer-use 1.6 s growing to 12.9 s. Tokens per read: base about 1.2K, Cua Driver 2.3 to 5.7K, zavora about 29K, open-computer-use 26 to 43K." src="./.github/resources/chart-scale-linux-light.svg" width="820">
 </picture>
 
 | Server | Read tool | 100 files | 1,000 | 5,000 | 20,000 | Tokens per read (≈) | Files listed |
 | ------ | --------- | --------- | ----- | ----- | ------ | ------------------- | ------------ |
-| **deskhand 0.10.0** | `get_app_state` | **0.19 s** | **0.20 s** | **0.24 s** | **0.23 s** | **1.2K** | 33 |
-| deskhand 0.9.3 | `get_app_state` | 0.51 s | 0.52 s | 0.55 s | 0.20 s | 0.4–1.9K | 33 |
+| **base 0.10.0** | `get_app_state` | **0.19 s** | **0.20 s** | **0.24 s** | **0.23 s** | **1.2K** | 33 |
+| base 0.9.3 | `get_app_state` | 0.51 s | 0.52 s | 0.55 s | 0.20 s | 0.4–1.9K | 33 |
 | Cua Driver 0.38.0 | `get_window_state`, `include_screenshot: false` | 0.66 s | 0.30 s | 0.29 s | 0.29 s | 2.3–5.7K | 0 |
 | computer-use-mcp 7.8.0 (zavora) | `get_ui_tree` (`COMPUTER_USE_PROFILE=full`) | 0.85 s | 0.91 s | 0.88 s | 0.86 s | 28.6K | 0 |
 | open-computer-use 1.1.3 | `get_app_state`, `include_screenshot: false` | 1.58 s | 2.89 s | 4.93 s | 12.90 s | 26.0–42.7K | 175 |
 
-Ubuntu in WSL 2 on the same laptop, X11 (Xvfb, 1920×1080) with bspwm and AT-SPI. Thunar's default icon view tells assistive technology nothing about its files, so every server read its details view. Only deskhand lists exactly the 33 rows in view: Cua Driver's read listed files only at 100 files, zavora's tree lists none of them, and open-computer-use lists every row it has, in or out of view, and timed out at 20,000 files on some calls. deskhand 0.9.3 read nothing of the 20,000-file folder, because AT-SPI refuses to hand over more than 65,536 children at once; 0.10.0 walks such a list by index.
+Ubuntu in WSL 2 on the same laptop, X11 (Xvfb, 1920×1080) with bspwm and AT-SPI. Thunar's default icon view tells assistive technology nothing about its files, so every server read its details view. Only the base server lists exactly the 33 rows in view: Cua Driver's read listed files only at 100 files, zavora's tree lists none of them, and open-computer-use lists every row it has, in or out of view, and timed out at 20,000 files on some calls. Base 0.9.3 read nothing of the 20,000-file folder, because AT-SPI refuses to hand over more than 65,536 children at once; 0.10.0 walks such a list by index.
 
-### How it was measured
+#### How it was measured
 
 For each folder size a fresh file manager window was opened in front and every server was started once, called over stdio with its own read tool (text only where the tool has a switch for it), one warm-up call dropped, then 5 timed calls; the whole run was done twice, so each time is the median of 10. Tokens are estimates at 4 characters per token. "Files listed" counts the folder's file names in the 1,000-file read. [Terminator](https://github.com/mediar-ai/terminator) was left out: its `get_window_tree` picks the first `explorer` process, which is the taskbar, and it takes no pid. The scripts are in a scratch kit, not this repository; ask in an issue if you want them.
 
-### Acting
+#### Acting (Windows)
 
 On the same Windows PC: the five clicks of 1 + 2 = on Calculator (clear, 1, +, 2, =), each a separate call by element id, after one read. Median of 3 runs.
 
 | Server                        | Five clicks | Per click  |
 | ----------------------------- | ----------- | ---------- |
-| **deskhand 0.10.0** | **1.70 s**  | **0.34 s** |
+| **base 0.10.0** | **1.70 s**  | **0.34 s** |
 | Cua Driver 0.38.0             | 2.31 s      | 0.46 s     |
 
 Most of a click is the agent pointer flying to the target so you can see where the agent acts. `run_steps` sends all five in one call.
 
-### Every Windows release
+#### Every Windows release of the base codebase
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./.github/resources/chart-history-dark.svg">
@@ -262,10 +394,75 @@ The same window read by every Windows release, from the release binaries, in two
 
 `node scripts/readme-charts.mjs` redraws the charts; the coverage chart is counted from the capability matrix.
 
+## Findings
+
+What testing this fork against Claude Code, Codex and T3 turned up.
+
+**Connection reliability**
+
+- The shared broker daemon keeps the environment of whichever client started it. A flag such as `COMPUTER_USE_BROWSER=0` in one client's config therefore applies to every session until the daemon exits. Give every client config the same `env`, and restart the broker after changing it.
+- A Codex config without a `deskhand` entry means Codex threads have no Deskhand tools at all, even while Claude Code sessions work.
+- A Chrome window on screen may be a Playwright or Chrome for Testing instance with its own profile and no extension. Check which profile it is before debugging the extension.
+- Chrome's native-messaging host is a relay that exits when its socket closes. The extension's service worker reconnects on a one-minute alarm, when a page loads, and with 5 quick retries. One outage of over 150 s after a bridge owner change ended only when a page loaded; it has not happened again since.
+- Agent tabs belong to a browser client id that is random for each process. After a restart, the old agent tabs close once their 180 s lease runs out.
+- The broker exits 5 s after its last client disconnects, and the next session starts it again.
+
+**macOS capture limits**
+
+- ScreenCaptureKit cannot capture a full-screen window on a Space that is not active, and Gecko browsers expose only a thin accessibility tree while in the background. Zen in full screen on another Space is invisible to desktop tools for both reasons, which is why the Zen extension exists.
+
+**Zen**
+
+- Tabs Zen has unloaded (💤) cannot run scripts until the user opens them; `browser_list_tabs` marks them.
+- Temporary add-ons disappear when Zen restarts. A permanent install needs a Mozilla-signed build.
+- In a Firefox background script, `chrome.*` takes callbacks and returns nothing, while `browser.*` returns promises. The generated Zen code is rewritten to use `browser.*`.
+- Native-messaging messages are capped at about 1 MB, so uploads go to the extension in base64 chunks.
+- Zen extensions cannot send real mouse input. Clicks are page events and some pages ignore them.
+- Cross-origin frames can be read and filled in Zen, which the Chrome path does not support.
+
+**Security**
+
+- Site rules are now normalized the same way everywhere: lower-cased, a leading `*.` removed, trailing dots removed. Before this, a pattern written one way in the policy file could fail to match the host the browser reported.
+
+## Capability matrix
+
+**Deskhand** is the highlighted first column; the others are the computer-use servers people reach for. each cell comes from that project's own README or docs in September and October 2026 (sources under [Credits and license](#credits-and-license)). ✅ present · ❌ absent or not documented · ⚠️ partial.
+
+| Capability                                     | **Deskhand** | Cua Driver  | Codex Computer Use | OpenAI Agents API | Anthropic reference demo | Windows-MCP | MacOS-MCP | open-computer-use | computer-use-mcp (zavora) | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------------- | ---------------------- | ----------- | ------------------ | ----------------- | ------------------------ | ----------- | --------- | ----------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| macOS                                          | **✅**                 | ✅          | ✅                 | n/a               | ❌                       | ❌          | ✅        | ✅                | ✅                        | The Anthropic demo drives a Linux desktop inside Docker, not your machine. The OpenAI Agents API (September 2026) runs a browser OpenAI hosts, so it never drives your machine either.                                                                                                                                                                                                                                                                                                                                                    |
+| Windows                                        | **✅**                 | ✅          | ✅                 | n/a               | ❌                       | ✅          | ❌        | ✅                | ✅                        | Windows-MCP is Windows only; MacOS-MCP is macOS only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Linux                                          | **✅**                 | ✅          | ❌                 | n/a               | ✅ (sandbox)             | ❌          | ❌        | ✅                | ✅                        | Deskhand uses AT-SPI + X11; native Wayland apps get element actions but not coordinate clicks.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Accessibility tree with element ids            | **✅**                 | ✅          | ⚠️                 | ❌                | ❌                       | ✅          | ✅        | ✅                | ✅                        | Codex reads the accessibility tree first on macOS and works from screenshots on Windows; the Agents API and the Anthropic demo are screenshot-driven. Ids let the agent press _the button_ instead of a pixel.                                                                                                                                                                                                                                                                                                                            |
+| Background input (your mouse never moves)      | **✅**                 | ✅          | ⚠️                 | n/a               | n/a                      | ❌          | ❌        | ❌                | ❌                        | Deskhand addresses events to the target window: always on macOS (SkyLight and per-process events), for UI Automation patterns and classic Win32 controls on Windows; other Windows UI and all Linux pointer input (XTEST) still move the real pointer. Codex works in the background on macOS with cursors of its own, and takes over the pointer on Windows. Cua Driver delivers in the background by default and falls back to the foreground when that does not land. The other servers in this table drive the real cursor. |
+| Agent pointer overlay                          | **✅**                 | ✅          | ✅                 | ❌                | ❌                       | ⚠️          | ❌        | ❌                | ❌                        | Windows-MCP flashes a border around captures; Codex and Cua Driver draw their own cursor on your screen.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Zoom into a region at full resolution          | **✅**                 | ✅          | ❌                 | ❌                | ✅                       | ❌          | ❌        | ❌                | ❌                        | Anthropic's toolset has `zoom`; here it is a tool on every platform.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Screenshots carry screen-coordinate mapping    | **✅**                 | ⚠️          | n/a                | n/a               | n/a                      | ❌          | ❌        | ❌                | ❌                        | Origin and pixels-per-point in every capture, so clicks from Retina or downscaled images land.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Hover, wait, label query                       | **✅**                 | ⚠️          | ⚠️                 | ❌                | ⚠️                       | ✅          | ⚠️        | ❌                | ⚠️                        | Windows-MCP has Wait/WaitFor; MacOS-MCP has Wait; Anthropic has `wait`/`mouse_move`.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Your signed-in Chrome, own tab group or yours  | **✅**                 | ⚠️          | ⚠️                 | ❌                | ❌                       | ⚠️          | ❌        | ❌                | ❌                        | Codex uses its in-app browser; Cua Driver attaches to a browser over CDP; Windows-MCP reads the DOM of open browsers. Deskhand opens its own labelled tab group in your real Chrome, and can also take over a tab you already have open when you ask it to. On macOS the same tools drive Zen with `browser: "zen"`.                                                                                                                                                                                                                                                                     |
+| Act and observe in one call                    | **✅**                 | ✅          | n/a                | n/a               | ✅                       | ❌          | ❌        | ❌                | ❌                        | `return_state` on any action appends the fresh accessibility tree or page snapshot, so one call acts and checks. Cua Driver's `run_steps` runs several actions and reports what changed. The Anthropic demo returns a screenshot after each action; Codex and the Agents API run the loop themselves.                                                                                                                                                                                                                                     |
+| Several actions in one call                    | **✅**                 | ✅          | n/a                | n/a               | ❌                       | ⚠️          | ❌        | ❌                | ✅                        | Cua Driver and computer-use-mcp (zavora) run a list of steps in one call with `run_steps`; Windows-MCP's `MultiSelect` and `MultiEdit` act on several elements at once. Deskhand's `run_steps` does the same, checks the whole list before running any of it, and stops at the first failure.                                                                                                                                                                                                                                                                       |
+| Read a page's text in a signed-in tab          | **✅**                 | ⚠️          | ❌                 | ❌                | ❌                       | ⚠️          | ❌        | ❌                | ❌                        | `browser_read` returns the page as text with headings, in chunks, with a `query` filter, from a background tab. Windows-MCP scrapes pages.                                                                                                                                                                                                                                                                                                                                                                                                |
+| Sign-in without the model seeing the password  | **✅**                 | ❌          | ❌                 | ✅                | ❌                       | ❌          | ❌        | ❌                | ❌                        | `browser_request_credentials` opens a Chrome (or Zen) window naming the site's real origin; what the user types goes into the page and never into the conversation. The Agents API hands sign-in to the developer's app the same way. Desktop password fields refuse typing by default.                                                                                                                                                                                                                                                            |
+| Per-app and per-site allow / ask / block rules | **✅**                 | ❌          | ⚠️                 | ⚠️                | ❌                       | ❌          | ❌        | ❌                | ❌                        | A policy file the user controls; `ask` shows an approval prompt once per task. Codex asks before each new app and keeps an "Always allow" list; the Agents API asks the developer's app before each new website.                                                                                                                                                                                                                                                                                                                          |
+| Works with any MCP client                      | **✅**                 | ✅          | ❌                 | ❌                | ❌                       | ✅          | ✅        | ✅                | ✅                        | Codex Computer Use is Codex only; the Anthropic demo is Claude only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Identical tool surface on every platform       | **✅**                 | ⚠️          | n/a                | n/a               | n/a                      | n/a         | n/a       | ⚠️                | ✅                        | The same 50 tools on every platform, checked in CI; the schemas match except a few platform-only parameters (`get_app_state.window` and the Zen `browser` switch on macOS, `activate_app.window_id` on Windows and Linux). Cua Driver keeps shared parameters in step with a CI check, with a few tools on one platform only.                                                                                                                                                                                                                                                                                                                                                                |
+| Prebuilt signed binaries + npm launcher        | **✅**                 | ✅ (script) | ✅                 | n/a               | ❌                       | ❌          | ❌        | ✅ (npm)          | ✅ (npm)                  | macOS universal (Developer ID signed) and Windows x64 on Releases.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Open source                                    | **✅ Apache-2.0**      | ✅ MIT      | ❌                 | ❌                | ✅                       | ✅ MIT      | ✅ MIT    | ✅ MIT            | ✅ MIT                    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+
+Also looked at: [mediar-ai/mcp-server-macos-use](https://github.com/mediar-ai/mcp-server-macos-use) (macOS, accessibility, real input), [deploymenttheory/windows-mcp-server](https://github.com/deploymenttheory/windows-mcp-server) (Windows, UIA Invoke patterns, WaitFor), [nuphus-mcp](https://github.com/mrpulor-gh/nuphus-mcp) (OCR + bring-your-own vision model, CDP Chrome), [computer-control-mcp](https://github.com/AB498/computer-control-mcp) (PyAutoGUI + OCR), and [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp) (browser only). Corrections welcome — open an issue with a link.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./.github/resources/chart-coverage-dark.svg">
+  <img alt="Capability coverage: Deskhand 19 of 19 rows; Cua Driver 12 plus 5 partly of 19; computer-use-mcp (zavora) 9 plus 1 partly of 19; open-computer-use 7 plus 1 partly of 19; Windows-MCP 5 plus 4 partly of 18; Codex Computer Use 4 plus 5 partly of 15; Anthropic reference demo 4 plus 1 partly of 16; MacOS-MCP 4 plus 1 partly of 18; OpenAI Agents API 1 plus 1 partly of 10" src="./.github/resources/chart-coverage-light.svg" width="820">
+</picture>
+
+The chart counts the table above (`n/a` cells are left out), so it shares the table's bias: we picked the rows.
+
 ## Why it works well
 
 - **Accessibility first, pixels second.** `get_app_state` returns the app's accessibility tree with stable element ids, so the agent presses _the button_ instead of guessing at a coordinate. It costs a fraction of the tokens of a screenshot and it is what scores highest on OSWorld-style tasks. Screenshots are for verifying and for content the tree cannot describe.
-- **What is on screen, fast.** `get_app_state` lists what is in view: a list or table gives its visible rows, and anything scrolled away is skipped and counted (`offscreen: true` lists it too). Attributes are read in one request per element, and on Windows the whole window comes back in a single request. Rows of a list print one to a line. A Finder window reads in about 0.05 s, File Explorer in about 0.12 s and Thunar in about 0.2 s, faster than any other server we measured on each system (see [Benchmarks](#benchmarks)).
+- **What is on screen, fast.** `get_app_state` lists what is in view: a list or table gives its visible rows, and anything scrolled away is skipped and counted (`offscreen: true` lists it too). Attributes are read in one request per element, and on Windows the whole window comes back in a single request. Rows of a list print one to a line. Deskhand reads a Finder window in 0.03 to 0.07 s on an M4 Pro. In the base codebase's runs, File Explorer took about 0.12 s and Thunar about 0.2 s, faster than any other server measured on each system (see [Benchmarks](#benchmarks)).
 - **Dialogs first.** While a sheet, alert or popover blocks a window, only its controls are listed, with a note saying so, so the agent answers the dialog instead of clicking behind it.
 - **Electron and Chromium apps (macOS).** Slack, VS Code, Discord and other Chromium-based apps expose their tree only to a client that asks; `get_app_state` asks, and says so while a background app is still building it.
 - **Text the tree cannot describe.** When an app exposes no labelled controls, its window is read with on-device OCR (Apple Vision on macOS, Windows OCR on Windows) and the text is listed with ids that `click`, `hover`, `right_click` and `drag` accept. The image never leaves the machine. `ocr: "always"` or `"never"` overrides it.
@@ -288,178 +485,31 @@ The same window read by every Windows release, from the release binaries, in two
 - **Passwords stay out of the conversation.** `browser_request_credentials` asks the user to sign in in a small Chrome window that shows the site's real origin. What they type goes straight into the page's fields and is never returned to the model. `browser_snapshot` never shows a password field's value, and on the desktop, typing into password fields is refused by default.
 - **Pick up what you are looking at.** `get_app_state` and `screenshot` take `app: "frontmost"` for the app in front of the user, so a client can hand the agent "this window" in one step.
 
-## Works alongside you
+## Troubleshooting
 
-The agent has its own pointer; yours stays yours.
+- **Run `deskhand doctor` first** (macOS). It names the broken piece and the fix.
+- **Browser tools missing in one agent but not another:** that agent's MCP config has no `deskhand` entry, or its `env` differs. The broker keeps the first client's environment, so restart it after changing configs (quit every agent session, or wait for the broker to exit).
+- **Chrome "not connected":** make sure the Chrome on screen is your own profile and not a Playwright or Chrome for Testing window, that the Deskhand extension is enabled, and run `deskhand check-native-host`. Reloading the extension reconnects at once.
+- **Zen tools fail:** the temporary add-on is gone after every Zen restart; load it again. A 💤 tab must be opened by you before it can be read.
+- **Nothing visible for a full-screen app on another Space:** macOS cannot capture it; for Zen, use the browser tools or `screenshot(app: "Zen")` through the add-on.
 
-**macOS — guaranteed.** Every action goes through accessibility (press, set value, select text, show menu, scroll bars) or through events addressed to the target app's process and window. The server never moves your pointer, never posts into the system-wide input stream, and never holds or blocks your input, so you can keep clicking and typing in other apps while the agent works — even in the same app, on another window. Events come from a private source, so a modifier you are holding does not leak into the agent's clicks. The target app may be brought forward when that is the point of the step (`activate_app`, or handing you a password field), but not on every action.
+### Sandboxed agents (Windows)
 
-Command shortcuts sent to a background app run through its menu bar (macOS gives menu key equivalents only to the front app), so `cmd+W`, `cmd+S` and the like work without bringing it forward. A minimized window, or a hidden app, is moved for the moment it needs pixels or input (typing, a coordinate click, a screenshot, OCR) onto an invisible display, where it works while nobody sees it; it is minimized or hidden again after 20 idle seconds, when another app's window needs the display, or when the server exits. If you bring the app up yourself meanwhile, its windows come back on screen where they were. Accessibility actions on such a window (press, set value) need none of this. `COMPUTER_USE_PARK_WINDOWS=0` turns it off, and those actions then return an error asking for the window to be restored.
-
-The exceptions refuse instead of borrowing your pointer: a click, hover or scroll with no target app (coordinates over the desktop before any `get_app_state`), and drags that leave the source window (between apps, or onto the desktop). The error says what to pass instead.
-
-**Windows — best effort, reported.** Element presses (Invoke), `set_value`, `select_text` and scrolling through UI Automation's ScrollPattern never touch your pointer, and classic Win32 controls also take clicks, hovers, wheel and drags as posted window messages. Other UI (Chromium, Electron, WPF, UWP) only reacts to real mouse input, so those clicks, hovers and drags move your pointer, and `type_text`/`press_key` go to the focused window. Whenever the real pointer was used, the result says `via cursor`. A coordinate action on an element that another app's window covers is refused rather than clicking that window, and pointer and keyboard actions on a minimized window return an error asking for it to be restored (accessibility actions still work on it).
-
-**Linux — pointer actions use it.** XTEST input moves the real pointer and goes to the focused window, and results say `via cursor`. Element actions through AT-SPI (press, set value, insert text, select) do not move it.
-
-### Strict background-only mode
-
-Set `COMPUTER_USE_BACKGROUND_ONLY=1` for an agent that must not interrupt the
-user's foreground work. Background-safe accessibility actions, window-targeted
-input and background browser operations continue. Before any fallback can move
-the real pointer, borrow keyboard focus, activate a window, force a Chrome tab
-forward or show an approval/credential popup, the server fails closed with a
-`foreground_required` result. The caller can continue with another background
-route or ask the user for a separate foreground handoff; an agent argument
-cannot disable the process policy.
-
-On Windows and Linux, some apps accept only real pointer or focused-keyboard
-input. Strict mode deliberately refuses those actions instead of claiming they
-ran in the background. Prefer element actions such as `click`/Invoke,
-`set_value`, `select_text`, and element-targeted scrolling where the platform
-supports them.
-
-## Apps and sites the agent may use
-
-You decide which apps and websites the agent may touch. Put a `policy.json` in the server's support directory (`~/Library/Application Support/computer-use` on macOS, `%LOCALAPPDATA%\deskhand` on Windows, `~/.local/share/deskhand` on Linux; `deskhand identity` prints it as `supportDir`), or point `COMPUTER_USE_POLICY` at a file anywhere. An app that [embeds](#embedding-in-an-app) the server under its own profile reads the file from its own support directory:
-
-```json
-{
-  "apps": { "Keychain Access": "block", "com.apple.MobileSMS": "ask" },
-  "sites": { "bank.example": "block", "mail.google.com": "ask", "*": "allow" }
-}
-```
-
-- **`allow`**, **`ask`** or **`block`** per app or site. `ask` shows the user a prompt the first time the agent reaches for it (a system dialog for apps, a small Chrome window for sites), App approvals currently last for the shared worker process; site approvals are keyed by the browser session client ID. These are not per-action confirmations. An unanswered prompt counts as no after two minutes.
-- **Apps** match their name or bundle id, ignoring case. The rule applies when the agent reads, captures or activates the app. Actions then target elements from a snapshot that was allowed.
-- **Sites** match a host and all its subdomains, and the most specific pattern wins. They are checked on every browser action against the page the tab is showing at that moment, so following a link into a blocked site does not get around it.
-- **`*`** sets the default, which is otherwise `allow`, so `{"apps": {"*": "block", "Notes": "allow"}}` is an allow-list.
-- Changes apply at once, with no restart. A file that is not valid blocks everything rather than being ignored, so a typo cannot quietly turn a block into an allow.
-
-This is a guard rail for an agent that follows its instructions, not a sandbox. A coordinate click lands wherever it points, and a whole-display screenshot shows every window.
-
-## Tools (48)
-
-Native picker recovery: `file_picker_state`, `file_picker_choose` (macOS only). See [exact-file application uploads](docs/application-uploads.md) for verification and recovery limits. Browser upload uses the Chrome debugging bridge; the Zen/Firefox capture bridge does not implement it.
-
-
-| Area    | Tools                                                                                                                                                                                                      |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| See     | `list_apps`, `get_app_state` (with `query`), `observe_app`, `list_windows`, `get_media_state`, `screenshot`, `zoom`, `list_displays`, `wait_for_state`                                                    |
-| Act     | `open_app`, `open_resource`, `click`, `right_click`, `hover`, `drag`, `scroll`, `type_text`, `set_value`, `edit_text`, `select_text`, `press_key`, `manage_window`, `media_control`, `menu_action`, `activate_app`, `wait`, `run_steps` |
-| Clipboard | `clipboard_read`, `clipboard_write` (plain text)                                                                                                                                                         |
-| Browser | `browser_open_tab`, `browser_list_tabs`, `browser_use_tab`, `browser_release_tab`, `browser_select_tab`, `browser_navigate`, `browser_snapshot`, `browser_form_snapshot`, `browser_read`, `browser_click`, `browser_type`, `browser_fill`, `browser_upload_file`, `browser_request_credentials`, `browser_press_key`, `browser_close_tab`, `browser_close_all_tabs` |
-
-Every action tool also takes `return_state`, which returns current state after the action in the same call. `run_steps` runs a list of them in one call and stops at the first that fails.
-
-Every text result also carries `structuredContent` — `{ok, error_code, text}` — so an agent can branch on `stale_element`, `verification_failed`, `timeout`, `foreground_required` and the rest without parsing prose. What each of the newer tools does on each platform, and the exact rules they share, is in [docs/deep-tools.md](docs/deep-tools.md).
-
-### Codex/T3 intelligent workflow
-
-The model-invoked [`deskhand` skill](skills/deskhand/SKILL.md) supplies the host-side operating loop: define an observable completion condition, inspect semantically first, act through fresh element IDs, verify the actual result, escalate through OCR/screenshots only when needed, and stop bounded recovery attempts. The MCP remains the deterministic driver and policy boundary; the host model supplies planning and visual judgment. See the [Codex parity map](docs/codex-computer-use-parity.md) for the capability comparison and remaining gaps.
-
-### Browser readiness and safe re-observation
-
-`browser_click`, `browser_type`, `browser_press_key`, and `browser_navigate` accept
-`wait_for_selector` together with `return_state: true`. `browser_snapshot` accepts
-the same wait **without performing an action**:
-
-```json
-{"tab_id": 42, "index": 0, "return_state": true,
- "wait_for_selector": "[role=dialog] button", "wait_timeout_ms": 3000}
-```
-
-The extension polls for any matching visible element in the page, open shadow
-roots included (each root is matched on its own, so one selector cannot span a
-host and its shadow tree), independently of resource loading, including
-same-document rendering. It shares
-the snapshot's visibility rules: at least 2×2 CSS pixels; no hidden, aria-hidden,
-inert or fully transparent ancestor. Self-transparent native form controls remain
-available for styled upload/checkbox hit targets; transparent containers do not.
-This is not a guarantee of clickability or
-lack of occlusion. Child frames and closed shadow roots are not searched; a
-timeout says how many visible frames the page had. Choose a selector specific to the **new expected UI**;
-an element already present can satisfy it immediately. No arbitrary page script
-is accepted, and a selector may not test the `value` attribute: React mirrors a
-controlled input's value there, password fields included, so a wait could
-otherwise confirm a password one guessed character at a time.
-
-- `wait_timeout_ms`: defaults to `8000`, accepts integers `0`–`10000`; `0` checks
-  once. Requires `wait_for_selector`. The budget covers polling, not browser/API
-  latency or user site-approval prompts. Site rules are rechecked before every
-  observation and before the final snapshot.
-- `readiness: met (visible_selector, … ms)`: the specified condition was observed,
-  not a guarantee that all network requests, animations, or application work ended.
-- `readiness: timeout`: the condition was not observed within the budget. The
-  action's success remains separate, and the current snapshot is still returned.
-- `readiness: error`: the condition could not be evaluated (for example invalid
-  CSS); the action can still have succeeded. Correct the wait and re-observe.
-- Without a selector, `return_state` retains the short pause and bounded
-  navigation-load wait, but reports `not_requested (document_load, … ms)` rather
-  than claiming SPA readiness. A navigation-load budget expiry reports `timeout`.
-  A plain `browser_snapshot` without a wait remains an immediate observation.
-
-If a returned snapshot looks unchanged, **do not repeat a non-idempotent click**
-just because expected UI is absent. Wait/re-observe first:
-
-```json
-{"tab_id": 42, "wait_for_selector": "[role=dialog] button", "wait_timeout_ms": 3000}
-```
-
-Send this to `browser_snapshot`, inspect its readiness and fresh indices, then
-choose the next action. A timeout or tool error does not roll back a click,
-submission, typing, or navigation. Use current state to decide whether a retry is
-safe. Invalid wait types/bounds or an action wait without `return_state: true` are
-rejected before acting. `null` for an optional argument means the same as leaving
-it out. These options require an updated extension as well as the native server;
-when an older extension ignores them, the result says so and asks for a reload.
-
-Regression checks: `node --test chrome-extension/background.test.mjs` covers the
-wait contract and site-policy guards. The real-browser CI harness
-`scripts/e2e-browser.mjs` tests a dialog delayed by 1100 ms without navigation,
-one click only, plus timeout and read-only recovery. The dependency-free CDP
-regressions cover both snapshot scoping/pagination and SPA readiness. Run against
-an isolated Chrome/Chromium profile; no Playwright module is required:
-
-```bash
-node scripts/snapshot-dom.test.mjs --chrome /path/to/chrome
-# Extract the pre-fix source; each suite must fail independently:
-git show deb4c7a:chrome-extension/background.js > original-background.js
-node scripts/snapshot-dom.test.mjs --chrome /path/to/chrome --source original-background.js --suite snapshot
-node scripts/snapshot-dom.test.mjs --chrome /path/to/chrome --source original-background.js --suite readiness
-```
-
-`browser_snapshot` automatically scopes to the topmost visible dialog when one is
-open, so covered background controls cannot consume the dialog's budget. A
-dialog's portalled popups stay in scope: elements its controls point at through
-`aria-controls`/`aria-owns`, open popovers, and controls painted on top of the
-dialog, such as a select's options rendered at the end of `<body>`. Hidden
-and inert subtrees are excluded; reachable offscreen controls remain available.
-Native modeless dialogs and explicit `aria-modal="false"` do not scope the page.
-Native modal dialogs and explicit `aria-modal="true"` are definitive candidates.
-Implicit ARIA dialogs are heuristically scoped only when they cover the viewport
-centre and are topmost there, rather than merely at their own centre. With no
-hit-test stack, centre coverage is the fallback. Corner chat widgets and bottom
-cookie banners therefore retain the page's indexed controls.
-It returns up to `limit` controls (default and maximum `250`), reports `scope`,
-`offset`, `limit`, and `total`, and explicitly says when it is truncated and which
-`offset` to request next. Continue on the same `tab_id` and `session_id`. Indices
-are global within the selected scope and stay actionable across pages of an
-unchanged UI; after a UI change or navigation, take a fresh snapshot from
-`offset=0`. An action's `return_state` also starts at `offset=0` and uses the same
-scope and truncation reporting.
-
-Names, argument shapes and descriptions are identical on every platform, and CI enforces it (`node scripts/check-tool-parity.mjs`); a model that learned them on a Mac needs nothing new on Windows. To change a tool, edit both literals at once with `scripts/tool-defs.mjs` rather than by hand.
+Some agents run their commands in a sandbox: a restricted or low-integrity token, a separate Windows account, or another desktop. A server started there can still list windows and their titles, but other apps' UI Automation refuses it and captures come back black, without any error. When that happens the server says so: `get_app_state` explains an empty tree, `screenshot` and `zoom` flag a capture that is one flat colour, and `activate_app` checks that the window really came forward. Each names the cause it found (for example "runs at low integrity" or "runs as another account"). Retrying from the same context will not help; configure the agent to start the MCP server in your own, unsandboxed context.
 
 ## Repository layout
 
-| Directory           | What                                                                   | Build                                                             |
-| ------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `macos/`            | Swift server on the Accessibility API and ScreenCaptureKit (macOS 14+) | `swift build -c release` → `.build/release/deskhand`          |
-| `windows-linux/`    | Rust server: UI Automation on Windows, AT-SPI + X11 on Linux           | `cargo build --release` → `target/release/deskhand`           |
-| `chrome-extension/` | Chrome extension + native messaging host for the `browser_*` tools     | Load unpacked; `sh install.sh` / `install.ps1` registers the host; `node background.test.mjs` |
-| `firefox-extension/` | Zen/Firefox active-page capture used by `screenshot(app: "Zen")` | Load temporarily from `about:debugging`, or install a Mozilla-signed unlisted XPI permanently; the same native-host installer registers its separate bridge |
-| `Dockerfile`        | Headless Linux build of the Rust server for registry introspection (Glama and similar); no desktop control inside a container | `docker build -t deskhand .` |
+| Path | What |
+| ---- | ---- |
+| `macos/` | Swift server on the Accessibility API and ScreenCaptureKit (macOS 14+), plus the broker, doctor and Zen bridge |
+| `windows-linux/` | Rust server: UI Automation on Windows, AT-SPI + X11 on Linux |
+| `chrome-extension/` | Chrome extension and native-messaging host installers |
+| `firefox-extension/` | Zen add-on: page capture and the Zen browser tools (`page-scripts.js` and the prompt files are generated) |
+| `scripts/` | T3-only launcher, test suites, tool-definition and chart generators, Zen page-script generator |
+| `skills/deskhand/` | The agent skill for Claude Code and Codex |
+| `docs/` | Reliability, deep tools, browser tools, embedding, uploads and design notes |
+| `npm/` | npm launcher (not published; see [Status board](#status-board)) |
+| `Dockerfile` | Headless Linux build of the Rust server for registry introspection; no desktop control inside a container |
 
 ### Build from source
 
@@ -496,7 +546,8 @@ node scripts/zen-bridge.test.mjs macos/.build/release/deskhand
 # needs Accessibility and Screen Recording for the terminal:
 node scripts/deep-tools.e2e.mjs macos/.build/debug/deskhand
 node chrome-extension/background.test.mjs       # extension, against a fake Chrome
-node firefox-extension/background.test.mjs      # Zen capture extension
+node firefox-extension/background.test.mjs      # Zen extension, against a fake Firefox
+node scripts/build-zen-page-scripts.test.mjs    # Zen page scripts match the Chrome extension
 node scripts/check-tool-parity.mjs              # Swift and Rust tool lists match
 # Snapshot and SPA readiness regressions (dependency-free CDP, isolated profile):
 node scripts/snapshot-dom.test.mjs --chrome <Chrome for Testing binary>
@@ -504,45 +555,6 @@ node scripts/snapshot-dom.test.mjs --chrome <Chrome for Testing binary>
 # never touches your own Chrome (npx playwright install chromium to get one):
 node scripts/e2e-browser.mjs --server <deskhand binary> --chrome <Chrome for Testing binary>
 ```
-
-### Chrome extension (optional)
-
-1. `chrome://extensions` → Developer mode → **Load unpacked** → select `chrome-extension/`.
-2. Register the native messaging host: `deskhand install-native-host` (for example `npx -y deskhand install-native-host`), or from a checkout `sh chrome-extension/install.sh` (macOS/Linux) / `powershell -File chrome-extension/install.ps1` (Windows), which find the build and run the same command. Point `COMPUTER_USE_PATH` at the binary if it is not in the default build location.
-
-If the extension still gets `Specified native messaging host not found.`, or the browser tools say the extension is not connected, run `deskhand check-native-host` in an ordinary terminal. It looks the host up the way Chrome does (on Windows: registry views and policies; everywhere: the manifest's encoding, name, type and allowed origins), starts it with Chrome's command line, and names the step that would fail. Two Windows causes look fine from the inside. An installer run by an MSIX-packaged app (some agent desktop apps are packaged) writes to a private, virtualised copy of HKCU and `%LOCALAPPDATA%` that Chrome never reads. One run by a sandbox with its own Windows account writes to that account's HKCU. The check detects both; run `install-native-host` again from your own terminal. `install-native-host` reports the same findings under `problems`.
-
-The standalone server's host is `dev.deskhand.desktop`; an app that bundles this server registers `dev.deskhand.embedded`. The extension connects to every host it knows at once and answers each on its own connection, so an embedding app and a standalone server (npx, Claude Code, Cursor, a checkout) can both drive Chrome at the same time, each in its own tab groups.
-
-Open the extension's **Details → Extension options** page to run the manual
-indicator failsafe. **Clean up now** removes expired cursors plus orphaned glows
-and favicon badges; **Remove cursors** removes every page cursor immediately.
-Neither action hides the ownership glow of a tab with a live lease. The same
-conservative cleanup runs automatically once per minute and when the extension
-starts.
-
-### Zen page capture (macOS)
-
-The Firefox-compatible extension in `firefox-extension/` lets `screenshot(app: "Zen")` capture Zen's active webpage while its full-screen window is on another Space. The result is the web viewport, not Zen's tabs or browser chrome.
-
-The same extension reads Zen pages. Pass `browser: "zen"` to `browser_list_tabs`, `browser_read`, `browser_snapshot` or `browser_form_snapshot`: they return what the Chrome tools return, because Zen runs the Chrome extension's page readers through `tabs.executeScript`, whatever Space or full-screen state the window is in. Zen has no agent tab group, so its tab list is every tab. `browser_open_tab`, `browser_navigate`, `browser_type` and `browser_fill` also take `browser: "zen"`: tabs open in the background, navigation is limited to tabs Deskhand opened (every other Zen tab is the user's), typing refuses secure fields like Chrome, and the tab glows while Deskhand fills, types or clicks. `browser_click` and `browser_upload_file` take it too: Zen extensions cannot send real mouse input, so a Zen click is the page-event sequence Chrome falls back to, by snapshot index only, and some pages ignore it; files reach the snapshotted file input through `DataTransfer`, sent to the extension in base64 chunks (25 MB in total). `browser_press_key` fires the key and then its default effect (Backspace deletes, Enter breaks a line or submits the field's form, Tab moves focus). `browser_use_tab` / `browser_release_tab` take over one of the user's Zen tabs as in Chrome: it may then be navigated, and `browser_close_tab` only releases it. `browser_frames` lists every frame, cross-origin ones included, as `zf…` ids that `browser_form_snapshot` and `browser_fill` accept (site rules apply per frame; uploads in frames stay unsupported). `browser_request_credentials` opens the same sign-in prompt as Chrome. The Zen prompt page and the copied credential code are generated too, with `chrome.*` rewritten to `browser.*`, because a Firefox background script's `chrome.*` takes callbacks instead of returning promises. Tabs Zen has unloaded (💤) cannot run scripts until the user opens them; `browser_list_tabs` marks them. `firefox-extension/page-scripts.js` is generated from `chrome-extension/background.js`; after changing a page reader there, run `node scripts/build-zen-page-scripts.mjs` (CI fails while it is stale).
-
-1. Run `deskhand install-native-host`; it also writes Zen's separate Mozilla native-messaging manifest.
-2. For development, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `firefox-extension/manifest.json` (or a packaged `.xpi`). Temporary add-ons disappear when Zen restarts.
-3. For a persistent installation, submit the package to Mozilla as an unlisted/self-distributed add-on, then open **Add-ons and themes > Install Add-on From File** and select the Mozilla-signed XPI. Zen's release build rejects unsigned permanent extensions.
-
-A temporary add-on lasts until Zen restarts. Persistent installation requires a Mozilla-signed build; standard Firefox-family release builds reject unsigned permanent add-ons.
-
-The capture glow is a short ownership lease rather than a permanent page
-decoration. It is removed immediately after capture, on native-host disconnect,
-on timeout, during extension startup reconciliation, and by a one-minute stale
-indicator sweep. Zen's add-on **Options** page exposes the same cleanup as a
-manual failsafe and preserves any glow protected by a live capture lease. Reload
-the temporary add-on after changing files in `firefox-extension/`.
-
-### Sandboxed agents (Windows)
-
-Some agents run their commands in a sandbox: a restricted or low-integrity token, a separate Windows account, or another desktop. A server started there can still list windows and their titles, but other apps' UI Automation refuses it and captures come back black, without any error. When that happens the server says so: `get_app_state` explains an empty tree, `screenshot` and `zoom` flag a capture that is one flat colour, and `activate_app` checks that the window really came forward. Each names the cause it found (for example "runs at low integrity" or "runs as another account"). Retrying from the same context will not help; configure the agent to start the MCP server in your own, unsandboxed context.
 
 ## Environment flags
 
@@ -582,35 +594,7 @@ the agent's behalf.
 
 ## Embedding in an app
 
-An app can ship this binary inside its own bundle and run it under its own identity, so it never shares a browser bridge, agent-cursor app or native-messaging host with a standalone install on the same machine. Pass a profile, either as a JSON object or a path to a JSON file, with `--profile <json|file>` (any position) or `COMPUTER_USE_PROFILE`:
-
-```json
-{
-  "name": "example-desktop",
-  "envPrefix": "EXAMPLE_DESKTOP_",
-  "agentCursorName": "ExampleAgentCursor",
-  "agentCursorBundleId": "com.example.agent-cursor",
-  "nativeHostNames": ["com.example.desktop"],
-  "extensionIds": ["abcdefghijklmnopabcdefghijklmnop"],
-  "nativeHostDescription": "Example desktop control bridge"
-}
-```
-
-| Key                                        | Default                                                            | Meaning                                                                                              |
-| ------------------------------------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `name`                                     | none (standalone paths)                                            | Moves the support dir, bridge socket and Windows pipe under this name                                |
-| `supportDir`                               | `~/Library/Application Support/computer-use`, `$XDG_DATA_HOME/deskhand`, `%LOCALAPPDATA%\deskhand` | Native-host wrapper, profile copy; on macOS also the bridge socket and a bare build's overlay app |
-| `bridgeSocket`                             | `<supportDir>/bridge.sock` (macOS), `$XDG_RUNTIME_DIR/<name>/bridge.sock` (Linux), `<name>-bridge-<user>` pipe (Windows) | Where the MCP server and the Chrome relay meet                                     |
-| `envPrefix`                                | none                                                               | Tunables are read as `<prefix>BROWSER`, `<prefix>AGENT_CURSOR`, … before `COMPUTER_USE_*`           |
-| `agentCursorName` / `agentCursorBundleId`  | `DeskhandAgentCursor` / `dev.deskhand.agent-cursor`     | The pointer overlay's app, executable and window-class name, and its macOS bundle id                 |
-| `historyDir`                               | none                                                               | Default `--root` for `computer-history`                                                              |
-| `nativeHostNames` / `extensionIds`         | `dev.deskhand.desktop`, `dev.deskhand.embedded` / `gkfmmnlcnghnofeehbehnijclcinfhed` | What `install-native-host` registers, and for which extension. The first name is this identity's own; later ones are aliases, written only if no other installed app owns them |
-
-Each of `supportDir`, `bridgeSocket`, `envPrefix`, `agentCursorName`, `agentCursorBundleId` and `historyDir` can also be overridden by `COMPUTER_USE_<SNAKE_CASE>` (for example `COMPUTER_USE_SUPPORT_DIR`), which wins over the profile. `deskhand identity` prints the resolved values.
-
-- **Browser bridge.** Run `deskhand install-native-host` with the same profile. It writes a wrapper that relays Chrome into this identity's bridge (replaying the profile), and a host manifest for each name in every Chrome/Chromium profile directory (the registry on Windows). It rewrites nothing that is already current, so an app can call it on every launch.
-- **Extension.** Use the stock extension (it connects to `dev.deskhand.embedded` and `dev.deskhand.desktop`), or build a variant with its own host names, tab-group title and key: `node scripts/build-extension.mjs --out <dir> --host com.example.desktop --group-title "Example" --key <base64>`. It prints the variant's extension id for `extensionIds`.
-- **macOS permissions.** The MCP server is a bare executable, so Accessibility and Screen Recording are granted to the app that spawns it. Only the agent-cursor overlay has a bundle of its own; ship `<agentCursorName>.app` (a copy of the binary plus an `LSUIElement` Info.plist) beside the binary, or it is materialised under `supportDir` on first use.
+An app can ship the Deskhand binary inside its own bundle and run it under its own identity (support folder, bridge socket, agent-cursor app, native-host names and extension ids), so it never shares a browser bridge with a standalone install. Pass a profile with `--profile <json|file>` or `COMPUTER_USE_PROFILE`. The profile keys, the extension-variant builder and the macOS permission notes are in [docs/embedding.md](docs/embedding.md).
 
 ## Prompting your agent
 
@@ -619,6 +603,11 @@ Look → act → verify. `get_app_state` for ids, act by id with `return_state: 
 ## Contributing
 
 Deskhand is maintained at [all3n2601/deskhand](https://github.com/all3n2601/deskhand). Issues and pull requests are welcome.
+
+- Run the suites under [Tests](#tests) before sending a change; changes are made test-first.
+- Edit tool definitions with `scripts/tool-defs.mjs`, which rewrites the Swift and Rust lists together; `node scripts/check-tool-parity.mjs` must pass.
+- After changing a Chrome page reader, regenerate the Zen copy with `node scripts/build-zen-page-scripts.mjs`.
+- After changing benchmark numbers or the capability matrix, redraw the charts with `node scripts/readme-charts.mjs`.
 
 ## Credits and license
 

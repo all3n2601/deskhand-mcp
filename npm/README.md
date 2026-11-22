@@ -1,9 +1,7 @@
 # deskhand
 
-npm launcher for [Computer Use](https://github.com/all3n2601/deskhand), the open-source Deskhand MCP server. On first run it downloads the signed native binary for your platform from GitHub Releases and starts it over stdio.
+npm launcher for [Deskhand](https://github.com/all3n2601/deskhand), the open-source computer-use MCP server. On first run it downloads the native binary for your platform from GitHub Releases and starts it over stdio.
 
-```sh
-claude mcp add deskhand -- npx -y deskhand
-```
+**Not published.** The `deskhand` name on npm belongs to an unrelated project, and Deskhand has no release binaries yet, so `npx -y deskhand` does not run this launcher. Build from source and register the binary directly (see the main README's Quick start), or set `COMPUTER_USE_BINARY` to a build when running this launcher from a checkout.
 
-macOS (universal), Windows x64 and Linux x64/arm64 (glibc 2.39+, X11) are prebuilt. Elsewhere, build from source and set `COMPUTER_USE_BINARY` to the result. Full documentation: https://github.com/all3n2601/deskhand
+Full documentation: https://github.com/all3n2601/deskhand

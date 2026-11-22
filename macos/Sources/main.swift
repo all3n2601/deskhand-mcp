@@ -4933,7 +4933,7 @@ let toolDefs: [[String: Any]] = [
                 "browser": [
                     "type": "string",
                     "enum": ["chrome", "zen"],
-                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab.",
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab or taken over with browser_use_tab.",
                 ],
                 "session_id": [
                     "type": "string",
@@ -4964,7 +4964,7 @@ let toolDefs: [[String: Any]] = [
                 "browser": [
                     "type": "string",
                     "enum": ["chrome", "zen"],
-                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen is read-only here, needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
                 ],
                 "session_id": [
                     "type": "string",
@@ -5093,7 +5093,7 @@ let toolDefs: [[String: Any]] = [
                 "browser": [
                     "type": "string",
                     "enum": ["chrome", "zen"],
-                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". In Zen only tabs opened with browser_open_tab can be closed.",
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". In Zen, tabs opened with browser_open_tab are closed, a tab taken over with browser_use_tab is released instead, and other tabs are refused.",
                 ],
                 "session_id": [
                     "type": "string",
@@ -5128,7 +5128,7 @@ let toolDefs: [[String: Any]] = [
                 "browser": [
                     "type": "string",
                     "enum": ["chrome", "zen"],
-                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen is read-only here, needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
                 ],
                 "session_id": [
                     "type": "string",
@@ -5216,7 +5216,7 @@ let toolDefs: [[String: Any]] = [
                 "browser": [
                     "type": "string",
                     "enum": ["chrome", "zen"],
-                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen is read-only here, needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
                 ],
                 "session_id": [
                     "type": "string",
@@ -5270,7 +5270,7 @@ let toolDefs: [[String: Any]] = [
                 "browser": [
                     "type": "string",
                     "enum": ["chrome", "zen"],
-                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen is read-only here, needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group and takes tab_id values from browser_list_tabs with browser \"zen\".",
                 ],
                 "session_id": [
                     "type": "string",
@@ -5378,7 +5378,7 @@ let toolDefs: [[String: Any]] = [
                 "browser": [
                     "type": "string",
                     "enum": ["chrome", "zen"],
-                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab.",
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab or taken over with browser_use_tab.",
                 ],
                 "session_id": [
                     "type": "string",
@@ -5430,7 +5430,7 @@ let toolDefs: [[String: Any]] = [
                 "browser": [
                     "type": "string",
                     "enum": ["chrome", "zen"],
-                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab.",
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab or taken over with browser_use_tab.",
                 ],
                 "session_id": [
                     "type": "string",
@@ -5705,7 +5705,7 @@ let toolDefs: [[String: Any]] = [
                 "browser": [
                     "type": "string",
                     "enum": ["chrome", "zen"],
-                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab.",
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension, has no agent tab group, takes tab_id values from browser_list_tabs with browser \"zen\", and only navigates tabs opened with browser_open_tab or taken over with browser_use_tab.",
                 ],
                 "session_id": [
                     "type": "string",
