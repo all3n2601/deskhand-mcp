@@ -13,10 +13,10 @@ behind them, so the two implementations agree.
 | `edit_text` | AX write or select-and-type, read back | set_value / type_text, not read back |
 | `open_resource` | Launch Services, no activation | ShellExecute / xdg-open |
 | `list_windows` | AX windows | capture window list |
-| `manage_window` | AX minimize/restore/move/resize/close | `unsupported` |
+| `manage_window` | AX minimize/restore/move/resize/close | not advertised; a direct call returns `unsupported` |
 | `get_media_state` | parsed from the outline | same parser |
 | `media_control` | presses the parsed control, re-reads | same |
-| `menu_action` | lists or presses menu items by path | `unsupported` |
+| `menu_action` | lists or presses menu items by path | not advertised; a direct call returns `unsupported` |
 
 ## Structured results
 

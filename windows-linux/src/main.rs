@@ -542,6 +542,9 @@ fn plan_steps(args: &Value) -> Result<Vec<(String, Value)>, String> {
         if tool == "run_steps" {
             return Err(format!("step {number}: run_steps cannot contain run_steps"));
         }
+        if tools::MACOS_ONLY_TOOLS.contains(&tool) {
+            return Err(format!("step {number}: '{tool}' is macOS only"));
+        }
         if !known.iter().any(|name| name == tool) {
             return Err(format!("step {number}: unknown tool '{tool}'"));
         }

@@ -316,10 +316,18 @@ if (swiftInstructions !== rustInstructions) {
   problems.push(`initialize instructions differ:\n    swift: ${swiftInstructions}\n    rust:  ${rustInstructions}`);
 }
 
+// Tools the Rust server keeps in its schema but does not advertise (macOS only).
+const macosOnly = [...rustSource.matchAll(/MACOS_ONLY_TOOLS: \[&str; \d+\] = \[([^\]]*)\]/g)]
+  .flatMap((match) => [...match[1].matchAll(/"([a-z_]+)"/g)].map((name) => name[1]));
+if (macosOnly.length === 0) problems.push("MACOS_ONLY_TOOLS not found in tools.rs");
+for (const name of macosOnly) {
+  if (!swiftNames.includes(name)) problems.push(`MACOS_ONLY_TOOLS lists ${name}, which the Swift server does not have`);
+}
+
 if (problems.length) {
   console.error(`Tool parity check failed (${problems.length} problem${problems.length === 1 ? "" : "s"}):\n`);
   for (const problem of problems) console.error(`  - ${problem}`);
   process.exit(1);
 }
-console.log(`Tool parity OK: ${swiftNames.length} tools, identical in order, text and schema (allowed extras: get_app_state.window on macOS).`);
+console.log(`Tool parity OK: ${swiftNames.length} tools, identical in order, text and schema (allowed extras: get_app_state.window on macOS; ${macosOnly.length} macOS-only tools are not advertised on Windows/Linux).`);
 }
