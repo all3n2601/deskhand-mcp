@@ -26,7 +26,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const swiftPath = path.join(root, "macos/Sources/main.swift");
+const swiftPath = path.join(root, "macos/Sources/ToolSchemas.swift");
+const swiftIdentityPath = path.join(root, "macos/Sources/ServerIdentity.swift");
 const rustPath = path.join(root, "windows-linux/src/tools.rs");
 
 const ALLOWED_EXTRAS = {
@@ -309,7 +310,7 @@ for (const tool of rustComparable) {
   if (!swiftComparable.some((entry) => entry.name === tool.name)) problems.push(`${tool.name}: only in Rust`);
 }
 
-const swiftInstructions = stringConstant(swiftSource, /let serverInstructions = ("(?:[^"\\]|\\.)*")/, "Swift serverInstructions");
+const swiftInstructions = stringConstant(readFileSync(swiftIdentityPath, "utf8"), /let serverInstructions = ("(?:[^"\\]|\\.)*")/, "Swift serverInstructions");
 const rustInstructions = stringConstant(rustSource, /SERVER_INSTRUCTIONS: &str = ("(?:[^"\\]|\\.)*")/, "Rust SERVER_INSTRUCTIONS");
 if (swiftInstructions !== rustInstructions) {
   problems.push(`initialize instructions differ:\n    swift: ${swiftInstructions}\n    rust:  ${rustInstructions}`);
