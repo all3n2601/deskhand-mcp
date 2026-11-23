@@ -774,9 +774,10 @@ fn launch_like_chrome(program: &Path, origin: &str) -> Step {
         let _ = pipe.read_to_string(&mut stderr);
     }
     if !cfg!(windows)
-        && let Some(dir) = Path::new(&bridge).parent() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
+        && let Some(dir) = Path::new(&bridge).parent()
+    {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     // cmd wraps its messages; one line reads better in a step.
     let stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     match status {

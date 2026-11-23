@@ -698,11 +698,9 @@ impl BrowserBridge {
             && !session
                 .as_str()
                 .is_some_and(|id| !id.trim().is_empty() && id.encode_utf16().count() <= 128)
-            {
-                return Err(
-                    "session_id must be a nonblank string of at most 128 characters".into(),
-                );
-            }
+        {
+            return Err("session_id must be a nonblank string of at most 128 characters".into());
+        }
         if command == "fill" || command == "form_snapshot" {
             validated_frame_id(args)?;
         }
@@ -761,14 +759,13 @@ impl BrowserBridge {
         let mut params = normalise(command, args);
         if matches!(command, "select_tab" | "close_tab") {
             let needs_tab = params.get("tabId").and_then(Value::as_i64).is_none();
-            if needs_tab
-                && let Some(index) = args.get("index").and_then(Value::as_i64) {
-                    let tab_id = self.tab_id_for_index(index, args)?;
-                    if let Some(map) = params.as_object_mut() {
-                        map.insert("tabId".into(), json!(tab_id));
-                        map.remove("index");
-                    }
+            if needs_tab && let Some(index) = args.get("index").and_then(Value::as_i64) {
+                let tab_id = self.tab_id_for_index(index, args)?;
+                if let Some(map) = params.as_object_mut() {
+                    map.insert("tabId".into(), json!(tab_id));
+                    map.remove("index");
                 }
+            }
         }
         Ok(params)
     }
@@ -1858,13 +1855,15 @@ fn format_file_input_snapshot_suffix(element: &Value) -> String {
         extra.push_str(" (multiple)");
     }
     if let Some(accept) = element.get("accept").and_then(Value::as_str)
-        && !accept.is_empty() {
-            extra.push_str(&format!(" accept={accept}"));
-        }
+        && !accept.is_empty()
+    {
+        extra.push_str(&format!(" accept={accept}"));
+    }
     if let Some(count) = element.get("selectedCount").and_then(Value::as_u64)
-        && count > 0 {
-            extra.push_str(&format!(" {count} selected"));
-        }
+        && count > 0
+    {
+        extra.push_str(&format!(" {count} selected"));
+    }
     extra
 }
 
@@ -2159,9 +2158,10 @@ fn describe_snapshot(result: &Value) -> String {
             "scope: {scope}; offset={offset}, limit={limit}, total={total}"
         ));
         if result.get("truncated").and_then(Value::as_bool) == Some(true)
-            && let Some(next) = result.get("nextOffset").and_then(Value::as_u64) {
-                lines.push(format!("truncated — continue with browser_snapshot offset={next}, limit={limit} (same tab_id/session_id; unchanged UI keeps indices)"));
-            }
+            && let Some(next) = result.get("nextOffset").and_then(Value::as_u64)
+        {
+            lines.push(format!("truncated — continue with browser_snapshot offset={next}, limit={limit} (same tab_id/session_id; unchanged UI keeps indices)"));
+        }
         if let Some(frames) = result
             .get("frames")
             .and_then(Value::as_u64)

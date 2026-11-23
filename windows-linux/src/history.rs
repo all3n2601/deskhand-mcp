@@ -661,22 +661,23 @@ fn path_needle_matches(page: &str, raw_needle: &str) -> bool {
     }
     // Host-qualified: localhost/admin, trusted.example/path, example.com/
     if let Some((host_part, path_part)) = needle.split_once('/')
-        && !host_part.is_empty() {
-            let Some(host) = extract_hosts(page).into_iter().next() else {
-                return false;
-            };
-            let host_ok = host == host_part || host.ends_with(&format!(".{host_part}"));
-            if !host_ok {
-                return false;
-            }
-            let path_part = path_part.trim_matches('/');
-            // `example.com/` → whole host.
-            if path_part.is_empty() {
-                return true;
-            }
-            let want = format!("/{path_part}");
-            return path_prefix_match(&normalize_path(&page_path(page)), &want);
+        && !host_part.is_empty()
+    {
+        let Some(host) = extract_hosts(page).into_iter().next() else {
+            return false;
+        };
+        let host_ok = host == host_part || host.ends_with(&format!(".{host_part}"));
+        if !host_ok {
+            return false;
         }
+        let path_part = path_part.trim_matches('/');
+        // `example.com/` → whole host.
+        if path_part.is_empty() {
+            return true;
+        }
+        let want = format!("/{path_part}");
+        return path_prefix_match(&normalize_path(&page_path(page)), &want);
+    }
     false
 }
 
@@ -954,7 +955,7 @@ fn now_secs() -> u64 {
 
 fn secs_to_iso(secs: u64) -> String {
     // Keep it simple and stable for filenames/metadata.
-    
+
     chrono_lite(secs)
 }
 

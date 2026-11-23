@@ -187,9 +187,10 @@ fn lookup_tunable(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
     if let Some(prefix) = identity.env_prefix.as_deref().filter(|p| !p.is_empty())
-        && let Some(value) = env(&format!("{prefix}{suffix}")) {
-            return Some(value);
-        }
+        && let Some(value) = env(&format!("{prefix}{suffix}"))
+    {
+        return Some(value);
+    }
     env(&format!("COMPUTER_USE_{suffix}"))
 }
 
