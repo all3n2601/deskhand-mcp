@@ -38,9 +38,13 @@ jobs:
             libdrm-dev libgbm-dev libegl-dev libwayland-dev \
             libxcb1-dev libxcb-randr0-dev
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows-linux
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - name: Install Python for Windows native-host regression
         if: runner.os == 'Windows'

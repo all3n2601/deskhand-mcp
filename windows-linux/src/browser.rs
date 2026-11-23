@@ -21,20 +21,20 @@
 //! the socket and owns the extension; later servers share it through the
 //! owner's `.rpc` endpoint, each with its own client id and tabs.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use interprocess::local_socket::{ListenerOptions, SendHalf, Stream};
 #[cfg(unix)]
 use interprocess::local_socket::{GenericFilePath, ToFsName};
 #[cfg(windows)]
 use interprocess::local_socket::{GenericNamespaced, ToNsName};
+use interprocess::local_socket::{ListenerOptions, SendHalf, Stream};
 // Imported anonymously: the traits share their names with the enums above.
 use interprocess::local_socket::traits::{Listener as _, Stream as _};
 use serde_json::{Value, json};
@@ -163,7 +163,12 @@ enum Link {
     OwnerGone,
     /// This server is a peer and the owner could not reach Chrome: the owner's
     /// own account, with its pid and version when it is new enough to send them.
-    Owner { kind: String, pid: Option<u64>, version: Option<String>, detail: String },
+    Owner {
+        kind: String,
+        pid: Option<u64>,
+        version: Option<String>,
+        detail: String,
+    },
 }
 
 impl Link {
@@ -236,14 +241,32 @@ impl Hub {
         if self.rpc.lock().is_ok_and(|guard| guard.is_some()) {
             // The owner applies its own timeout first; wait a little longer so
             // its error, which says what actually went wrong, reaches us.
-            return self.send(&self.rpc, &self.rpc_pending, command, params, timeout + Duration::from_secs(5),
-                Link::OwnerGone);
+            return self.send(
+                &self.rpc,
+                &self.rpc_pending,
+                command,
+                params,
+                timeout + Duration::from_secs(5),
+                Link::OwnerGone,
+            );
         }
         self.direct_call(command, params, timeout)
     }
 
-    fn direct_call(&self, command: &str, params: Value, timeout: Duration) -> Result<Value, CallError> {
-        self.send(&self.extension, &self.pending, command, params, timeout, Link::NoHost)
+    fn direct_call(
+        &self,
+        command: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
+        self.send(
+            &self.extension,
+            &self.pending,
+            command,
+            params,
+            timeout,
+            Link::NoHost,
+        )
     }
 
     /// Write one request to `writer` and wait for the reply routed to its id.
@@ -279,7 +302,9 @@ impl Hub {
             Ok(outcome) => outcome,
             Err(_) => {
                 lock(pending).remove(&id);
-                Err(CallError::Timeout(format!("browser_{command} timed out waiting for the extension")))
+                Err(CallError::Timeout(format!(
+                    "browser_{command} timed out waiting for the extension"
+                )))
             }
         }
     }
@@ -290,8 +315,9 @@ impl Hub {
 
     /// This owner, as `bridge-owner.json` and the `bridge_status` reply say it.
     fn owner_record(&self) -> OwnerRecord {
-        let started_unix = lock(&self.owned_since)
-            .map_or(0, |at| bridge_diag::unix_now().saturating_sub(at.elapsed().as_secs()));
+        let started_unix = lock(&self.owned_since).map_or(0, |at| {
+            bridge_diag::unix_now().saturating_sub(at.elapsed().as_secs())
+        });
         OwnerRecord {
             pid: std::process::id(),
             version: VERSION.into(),
@@ -312,10 +338,14 @@ impl Hub {
 
     /// What the owner knows about its native host connections.
     fn host_history(&self) -> String {
-        let since = lock(&self.owned_since).map(|at| ago(at.elapsed())).unwrap_or_else(|| "?".into());
+        let since = lock(&self.owned_since)
+            .map(|at| ago(at.elapsed()))
+            .unwrap_or_else(|| "?".into());
         let host = lock(&self.host);
         match (host.connections, host.changed_at) {
-            (0, _) | (_, None) => format!("none has connected since it took the bridge {since} ago"),
+            (0, _) | (_, None) => {
+                format!("none has connected since it took the bridge {since} ago")
+            }
             (count, Some(at)) => format!(
                 "the last one disconnected {} ago, after {count} connection{} since it took the bridge {since} ago",
                 ago(at.elapsed()),
@@ -327,9 +357,16 @@ impl Hub {
     /// An owner's account of a link error, sent to the peer whose call it was.
     fn owner_detail(&self, link: &Link) -> String {
         match link {
-            Link::NoHost => format!("Chrome's native host is not connected to it — {}", self.host_history()),
-            Link::HostDropped => "Chrome's native host disconnected from it while the call was waiting".into(),
-            Link::WriteFailed(error) => format!("it could not write to Chrome's native host: {error}"),
+            Link::NoHost => format!(
+                "Chrome's native host is not connected to it — {}",
+                self.host_history()
+            ),
+            Link::HostDropped => {
+                "Chrome's native host disconnected from it while the call was waiting".into()
+            }
+            Link::WriteFailed(error) => {
+                format!("it could not write to Chrome's native host: {error}")
+            }
             Link::OwnerGone | Link::Owner { .. } => format!("{link:?}"),
         }
     }
@@ -350,7 +387,9 @@ impl Hub {
                     self.host_history()
                 );
                 let next = match extension_problem() {
-                    Some((said, step)) => format!("{said}, so {step}. {CHECK_HOST}. {DESKTOP_MEANWHILE}"),
+                    Some((said, step)) => {
+                        format!("{said}, so {step}. {CHECK_HOST}. {DESKTOP_MEANWHILE}")
+                    }
                     None => format!(
                         "the extension is installed, so Chrome reconnects within a minute on its own, and reloading \
                          it at chrome://extensions reconnects at once. {CHECK_HOST}. {DESKTOP_MEANWHILE}"
@@ -368,7 +407,9 @@ impl Hub {
                 format!("{RETRY_ONCE}. If it keeps failing, {CHECK_HOST}"),
             ),
             Link::WriteFailed(error) => (
-                format!("this MCP server (pid {me}) could not pass the call on toward Chrome: {error}"),
+                format!(
+                    "this MCP server (pid {me}) could not pass the call on toward Chrome: {error}"
+                ),
                 format!("{RETRY_ONCE}. If it keeps failing, {CHECK_HOST}"),
             ),
             Link::OwnerGone => (
@@ -381,8 +422,16 @@ impl Hub {
                      it within seconds more, so {RETRY_ONCE}"
                 ),
             ),
-            Link::Owner { kind, pid, version, detail } => {
-                let owner = pid.map_or_else(|| "another MCP server".to_string(), |pid| format!("pid {pid}"));
+            Link::Owner {
+                kind,
+                pid,
+                version,
+                detail,
+            } => {
+                let owner = pid.map_or_else(
+                    || "another MCP server".to_string(),
+                    |pid| format!("pid {pid}"),
+                );
                 let build = match version {
                     Some(version) if version != VERSION => {
                         format!(", deskhand {version} while this server is {VERSION}")
@@ -430,7 +479,11 @@ impl Hub {
         let me = std::process::id();
         let owner = bridge_diag::read_owner_record().filter(|record| record.pid != me);
         let holder = match &owner {
-            Some(record) => format!("it is held by {}, {}", record.describe(), record.extension_state()),
+            Some(record) => format!(
+                "it is held by {}, {}",
+                record.describe(),
+                record.extension_state()
+            ),
             None => {
                 let servers = bridge_diag::running_servers();
                 if servers.is_empty() {
@@ -438,8 +491,11 @@ impl Hub {
                      program, or by a server running as another user, elevated, or in a sandbox"
                         .to_string()
                 } else {
-                    let listed: Vec<String> =
-                        servers.iter().take(6).map(|server| format!("pid {} ({})", server.pid, server.exe)).collect();
+                    let listed: Vec<String> = servers
+                        .iter()
+                        .take(6)
+                        .map(|server| format!("pid {} ({})", server.pid, server.exe))
+                        .collect();
                     format!(
                         "its owner did not record itself (servers before 0.7.3 do not); the other \
                          deskhand processes running now, one of which is probably the owner: {}",
@@ -492,14 +548,20 @@ impl Hub {
             .enumerate()
             .map(|(index, step)| if index == 0 { step } else { capitalised(&step) })
             .collect();
-        let what = if said.is_empty() { what.trim_end_matches('.').to_string() } else { format!("{what}{said}") };
+        let what = if said.is_empty() {
+            what.trim_end_matches('.').to_string()
+        } else {
+            format!("{what}{said}")
+        };
         (what, steps.join(". "))
     }
 }
 
 fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// The extension this identity talks to is missing or off, as a sentence and
@@ -528,15 +590,23 @@ fn ago(elapsed: Duration) -> String {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Hand a reply line to the call waiting on its id. `from_owner` marks replies
 /// from the bridge owner, whose link errors are told apart from the extension's.
 fn route(pending: &Mutex<HashMap<u64, Waiter>>, line: &str, from_owner: bool) {
-    let Ok(reply) = serde_json::from_str::<Value>(line) else { return };
-    let Some(id) = reply.get("id").and_then(Value::as_u64) else { return };
-    let Some(waiter) = lock(pending).remove(&id) else { return };
+    let Ok(reply) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+    let Some(id) = reply.get("id").and_then(Value::as_u64) else {
+        return;
+    };
+    let Some(waiter) = lock(pending).remove(&id) else {
+        return;
+    };
     let outcome = if reply.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(reply.get("result").cloned().unwrap_or(json!({})))
     } else {
@@ -547,18 +617,27 @@ fn route(pending: &Mutex<HashMap<u64, Waiter>>, line: &str, from_owner: bool) {
             .to_string();
         match reply.get("link").filter(|_| from_owner) {
             Some(link) => Err(CallError::Link(Link::Owner {
-                kind: link.get("kind").and_then(Value::as_str).unwrap_or("unknown").to_string(),
+                kind: link
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string(),
                 pid: link.get("pid").and_then(Value::as_u64),
-                version: link.get("version").and_then(Value::as_str).map(str::to_string),
+                version: link
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 detail: message,
             })),
             // What owners before 0.7.2 said for every lost or missing host.
-            None if from_owner && message == "the extension disconnected" => Err(CallError::Link(Link::Owner {
-                kind: "unknown".into(),
-                pid: None,
-                version: None,
-                detail: message,
-            })),
+            None if from_owner && message == "the extension disconnected" => {
+                Err(CallError::Link(Link::Owner {
+                    kind: "unknown".into(),
+                    pid: None,
+                    version: None,
+                    detail: message,
+                }))
+            }
             None => Err(CallError::Extension(message)),
         }
     };
@@ -566,7 +645,11 @@ fn route(pending: &Mutex<HashMap<u64, Waiter>>, line: &str, from_owner: bool) {
 }
 
 /// Clear a dropped connection's writer, then fail everything still waiting on it.
-fn drop_connection(writer: &Mutex<Option<SendHalf>>, pending: &Mutex<HashMap<u64, Waiter>>, link: &Link) {
+fn drop_connection(
+    writer: &Mutex<Option<SendHalf>>,
+    pending: &Mutex<HashMap<u64, Waiter>>,
+    link: &Link,
+) {
     *lock(writer) = None;
     let stranded: Vec<Waiter> = lock(pending).drain().map(|(_, waiter)| waiter).collect();
     for waiter in stranded {
@@ -586,13 +669,19 @@ impl BrowserBridge {
         let hub = Hub::new();
         let background = Arc::clone(&hub);
         std::thread::spawn(move || run_bridge(&background));
-        Self { hub, client_id: new_browser_client_id() }
+        Self {
+            hub,
+            client_id: new_browser_client_id(),
+        }
     }
 
     /// No listener — used when browser control is disabled so this process does
     /// not claim the single per-user bridge socket/pipe.
     pub fn inert() -> Self {
-        Self { hub: Hub::new(), client_id: new_browser_client_id() }
+        Self {
+            hub: Hub::new(),
+            client_id: new_browser_client_id(),
+        }
     }
 
     pub fn is_connected(&self) -> bool {
@@ -605,10 +694,12 @@ impl BrowserBridge {
 
     /// Dispatch a `browser_*` call. `command` has the `browser_` prefix stripped.
     pub fn call(&mut self, command: &str, args: &Value) -> Result<String, String> {
-        if let Some(session) = args.get("session_id") {
-            if !session.as_str().is_some_and(|id| !id.trim().is_empty() && id.encode_utf16().count() <= 128) {
-                return Err("session_id must be a nonblank string of at most 128 characters".into());
-            }
+        if let Some(session) = args.get("session_id")
+            && !session
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty() && id.encode_utf16().count() <= 128)
+        {
+            return Err("session_id must be a nonblank string of at most 128 characters".into());
         }
         if command == "fill" || command == "form_snapshot" {
             validated_frame_id(args)?;
@@ -617,10 +708,16 @@ impl BrowserBridge {
             validated_fill(args)?;
         }
         if !self.connected() {
-            return Err(self.hub.explain(command, args, CallError::Link(Link::NoHost)));
+            return Err(self
+                .hub
+                .explain(command, args, CallError::Link(Link::NoHost)));
         }
 
-        let command = if command == "press_key" { "press" } else { command };
+        let command = if command == "press_key" {
+            "press"
+        } else {
+            command
+        };
         let mut params = self.params_for(command, args)?;
         if command == "upload_file" {
             let paths = crate::browser_upload::validated_paths_from_args(args)?;
@@ -661,17 +758,12 @@ impl BrowserBridge {
     fn params_for(&mut self, command: &str, args: &Value) -> Result<Value, String> {
         let mut params = normalise(command, args);
         if matches!(command, "select_tab" | "close_tab") {
-            let needs_tab = params
-                .get("tabId")
-                .and_then(Value::as_i64)
-                .is_none();
-            if needs_tab {
-                if let Some(index) = args.get("index").and_then(Value::as_i64) {
-                    let tab_id = self.tab_id_for_index(index, args)?;
-                    if let Some(map) = params.as_object_mut() {
-                        map.insert("tabId".into(), json!(tab_id));
-                        map.remove("index");
-                    }
+            let needs_tab = params.get("tabId").and_then(Value::as_i64).is_none();
+            if needs_tab && let Some(index) = args.get("index").and_then(Value::as_i64) {
+                let tab_id = self.tab_id_for_index(index, args)?;
+                if let Some(map) = params.as_object_mut() {
+                    map.insert("tabId".into(), json!(tab_id));
+                    map.remove("index");
                 }
             }
         }
@@ -683,7 +775,10 @@ impl BrowserBridge {
             return Err("index must be a 1-based tab position from browser_list_tabs".into());
         }
         let listed = self
-            .dispatch("list_tabs", normalise("list_tabs", &json!({"session_id": args.get("session_id")})))
+            .dispatch(
+                "list_tabs",
+                normalise("list_tabs", &json!({"session_id": args.get("session_id")})),
+            )
             .map_err(|error| self.hub.explain("list_tabs", args, error))?;
         let tabs = listed
             .get("tabs")
@@ -704,7 +799,12 @@ impl BrowserBridge {
         self.dispatch_with_timeout(command, params, CALL_TIMEOUT)
     }
 
-    fn dispatch_with_timeout(&mut self, command: &str, params: Value, timeout: Duration) -> Result<Value, CallError> {
+    fn dispatch_with_timeout(
+        &mut self,
+        command: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, CallError> {
         let mut params = params;
         if let Some(map) = params.as_object_mut() {
             map.entry("clientId".to_string())
@@ -735,8 +835,7 @@ fn bridge_socket_is_live(path: &std::path::Path) -> Result<bool, ()> {
         {
             Ok(false)
         }
-        Err(error) if error.raw_os_error() == Some(107) =>
-        {
+        Err(error) if error.raw_os_error() == Some(107) => {
             // ECONNREFUSED on platforms that map it oddly.
             Ok(false)
         }
@@ -746,11 +845,8 @@ fn bridge_socket_is_live(path: &std::path::Path) -> Result<bool, ()> {
 
 #[cfg(unix)]
 fn unlink_stale_bridge_socket(path: &std::path::Path) {
-    match bridge_socket_is_live(path) {
-        Ok(false) => {
-            let _ = std::fs::remove_file(path);
-        }
-        Ok(true) | Err(()) => {}
+    if let Ok(false) = bridge_socket_is_live(path) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -775,18 +871,29 @@ fn endpoint_name(path: &std::path::Path) -> std::io::Result<interprocess::local_
 
 /// Bind the bridge the native host connects to. Failing means another live
 /// server owns it (a stale Unix socket file is cleared and retried once).
-fn bind_bridge() -> Option<(interprocess::local_socket::Listener, Option<BridgeSocketCleanup>)> {
+fn bind_bridge() -> Option<(
+    interprocess::local_socket::Listener,
+    Option<BridgeSocketCleanup>,
+)> {
     #[cfg(unix)]
     {
         let path = bridge_socket_path()?;
         // Create-first: never unlink based on a probe that can race another
         // server binding between `bridge_socket_is_live` and `remove_file`.
-        let listener = ListenerOptions::new().name(endpoint_name(&path).ok()?).create_sync().ok().or_else(|| {
-            unlink_stale_bridge_socket(&path);
-            ListenerOptions::new().name(endpoint_name(&path).ok()?).create_sync().ok()
-        })?;
+        let listener = ListenerOptions::new()
+            .name(endpoint_name(&path).ok()?)
+            .create_sync()
+            .ok()
+            .or_else(|| {
+                unlink_stale_bridge_socket(&path);
+                ListenerOptions::new()
+                    .name(endpoint_name(&path).ok()?)
+                    .create_sync()
+                    .ok()
+            })?;
         use std::os::unix::fs::PermissionsExt;
-        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+        if let Err(error) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        {
             eprintln!("deskhand: bridge socket chmod failed: {error}");
             return None;
         }
@@ -795,7 +902,11 @@ fn bind_bridge() -> Option<(interprocess::local_socket::Listener, Option<BridgeS
     #[cfg(windows)]
     {
         let name = bridge_pipe_name().to_ns_name::<GenericNamespaced>().ok()?;
-        ListenerOptions::new().name(name).create_sync().ok().map(|listener| (listener, None))
+        ListenerOptions::new()
+            .name(name)
+            .create_sync()
+            .ok()
+            .map(|listener| (listener, None))
     }
 }
 
@@ -808,21 +919,33 @@ fn rpc_socket_path() -> Option<PathBuf> {
     Some(path.with_file_name(name))
 }
 
-fn bind_rpc() -> Option<(interprocess::local_socket::Listener, Option<BridgeSocketCleanup>)> {
+fn bind_rpc() -> Option<(
+    interprocess::local_socket::Listener,
+    Option<BridgeSocketCleanup>,
+)> {
     #[cfg(unix)]
     {
         let path = rpc_socket_path()?;
         // Only the bridge owner reaches this, so any file here is a dead owner's.
         let _ = std::fs::remove_file(&path);
-        let listener = ListenerOptions::new().name(endpoint_name(&path).ok()?).create_sync().ok()?;
+        let listener = ListenerOptions::new()
+            .name(endpoint_name(&path).ok()?)
+            .create_sync()
+            .ok()?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok()?;
         Some((listener, Some(BridgeSocketCleanup(path))))
     }
     #[cfg(windows)]
     {
-        let name = format!("{}.rpc", bridge_pipe_name()).to_ns_name::<GenericNamespaced>().ok()?;
-        ListenerOptions::new().name(name).create_sync().ok().map(|listener| (listener, None))
+        let name = format!("{}.rpc", bridge_pipe_name())
+            .to_ns_name::<GenericNamespaced>()
+            .ok()?;
+        ListenerOptions::new()
+            .name(name)
+            .create_sync()
+            .ok()
+            .map(|listener| (listener, None))
     }
 }
 
@@ -831,7 +954,9 @@ pub(crate) fn connect_rpc() -> std::io::Result<Stream> {
     #[cfg(unix)]
     {
         let path = rpc_socket_path().ok_or_else(|| {
-            std::io::Error::other("there is no private directory for the bridge socket (see the server's log)")
+            std::io::Error::other(
+                "there is no private directory for the bridge socket (see the server's log)",
+            )
         })?;
         Stream::connect(endpoint_name(&path)?)
     }
@@ -971,15 +1096,26 @@ fn serve_peer(hub: &Hub, stream: Stream) {
         let response = match serde_json::from_str::<Value>(&line) {
             // Answered here, never forwarded: check-native-host asks it to say
             // who owns the bridge and whether the extension is connected.
-            Ok(request) if request.get("command").and_then(Value::as_str) == Some("bridge_status") => json!({
-                "id": request.get("id").cloned().unwrap_or(json!(-1)),
-                "ok": true,
-                "result": hub.owner_record().to_json(),
-            }),
+            Ok(request)
+                if request.get("command").and_then(Value::as_str) == Some("bridge_status") =>
+            {
+                json!({
+                    "id": request.get("id").cloned().unwrap_or(json!(-1)),
+                    "ok": true,
+                    "result": hub.owner_record().to_json(),
+                })
+            }
             Ok(request) if request.get("command").and_then(Value::as_str).is_some() => {
                 let id = request.get("id").cloned().unwrap_or(json!(-1));
-                let command = request.get("command").and_then(Value::as_str).unwrap_or_default();
-                let mut params = request.get("params").cloned().filter(Value::is_object).unwrap_or(json!({}));
+                let command = request
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let mut params = request
+                    .get("params")
+                    .cloned()
+                    .filter(Value::is_object)
+                    .unwrap_or(json!({}));
                 let client_id = match params.get("clientId").and_then(Value::as_str) {
                     Some(client_id) if !client_id.is_empty() => client_id.to_string(),
                     // A peer that sends no clientId still gets one stable id.
@@ -1008,12 +1144,19 @@ fn serve_peer(hub: &Hub, stream: Stream) {
             }
             _ => json!({ "id": -1, "ok": false, "error": "invalid RPC request" }),
         };
-        if writeln!(send, "{response}").and_then(|()| send.flush()).is_err() {
+        if writeln!(send, "{response}")
+            .and_then(|()| send.flush())
+            .is_err()
+        {
             break;
         }
     }
     for client_id in client_ids {
-        let _ = hub.direct_call("close_client_tabs", json!({ "clientId": client_id }), Duration::from_secs(2));
+        let _ = hub.direct_call(
+            "close_client_tabs",
+            json!({ "clientId": client_id }),
+            Duration::from_secs(2),
+        );
     }
 }
 
@@ -1039,7 +1182,9 @@ fn call_timeout(command: &str, args: &Value, sites_ask: bool) -> Duration {
         // The extension's site approval prompt waits up to two minutes.
         timeout = timeout.max(Duration::from_secs(120) + PROMPT_GRACE);
     }
-    if args.get("return_state").and_then(Value::as_bool) == Some(true) || args.get("wait_for_selector").is_some() {
+    if args.get("return_state").and_then(Value::as_bool) == Some(true)
+        || args.get("wait_for_selector").is_some()
+    {
         timeout += Duration::from_secs(15);
     }
     timeout
@@ -1055,7 +1200,10 @@ fn normalise(_command: &str, args: &Value) -> Value {
     if let Some(session) = args.get("session_id").filter(|v| !v.is_null()) {
         map.insert("sessionId".into(), session.clone());
     }
-    for key in ["url", "text", "key", "index", "x", "y", "all", "query", "offset", "limit", "fields", "reason", "entries"] {
+    for key in [
+        "url", "text", "key", "index", "x", "y", "all", "query", "offset", "limit", "fields",
+        "reason", "entries",
+    ] {
         if let Some(value) = args.get(key) {
             map.insert(key.into(), value.clone());
         }
@@ -1075,7 +1223,10 @@ fn normalise(_command: &str, args: &Value) -> Value {
         }
     }
     if let Some(seconds) = args.get("timeout_seconds").and_then(Value::as_u64) {
-        map.insert("timeoutMs".into(), json!(seconds.clamp(10, CREDENTIAL_MAX_WAIT_SECS) * 1000));
+        map.insert(
+            "timeoutMs".into(),
+            json!(seconds.clamp(10, CREDENTIAL_MAX_WAIT_SECS) * 1000),
+        );
     }
     // Keep `index` in the wire params for commands that still accept it; select_tab
     // / close_tab resolve index → tabId in `BrowserBridge::params_for` before dispatch.
@@ -1115,7 +1266,10 @@ fn validated_frame_id(args: &Value) -> Result<(), String> {
 }
 
 fn validated_fill(args: &Value) -> Result<(), String> {
-    let snapshot = args.get("snapshot_id").and_then(Value::as_str).unwrap_or("");
+    let snapshot = args
+        .get("snapshot_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if snapshot.trim().is_empty() || snapshot.chars().count() > 200 {
         return Err("snapshot_id must be the nonblank id from browser_form_snapshot".into());
     }
@@ -1134,7 +1288,9 @@ fn validated_fill(args: &Value) -> Result<(), String> {
             return Err("each entry needs an index from browser_form_snapshot".into());
         }
         if !seen.insert(index) {
-            return Err(format!("duplicate index {index} — each field may be filled once"));
+            return Err(format!(
+                "duplicate index {index} — each field may be filled once"
+            ));
         }
         let Some(value) = entry.get("value") else {
             return Err(format!("index {index} has an unsupported value"));
@@ -1153,8 +1309,16 @@ fn fill_value_ok(value: &Value) -> bool {
         Value::Array(items) => {
             !items.is_empty()
                 && items.len() <= 40
-                && items.iter().all(|item| item.as_str().is_some_and(|text| text.chars().count() <= 20_000))
-                && items.iter().filter_map(Value::as_str).collect::<std::collections::HashSet<_>>().len() == items.len()
+                && items.iter().all(|item| {
+                    item.as_str()
+                        .is_some_and(|text| text.chars().count() <= 20_000)
+                })
+                && items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == items.len()
         }
         _ => false,
     }
@@ -1182,7 +1346,11 @@ fn describe_form_field(field: &Value) -> String {
         field.get("index").and_then(Value::as_i64).unwrap_or(-1),
         field.get("type").and_then(Value::as_str).unwrap_or("?")
     );
-    if let Some(name) = field.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
+    if let Some(name) = field
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+    {
         line.push_str(&format!(" \"{name}\""));
     }
     if field.get("secret").and_then(Value::as_bool) == Some(true) {
@@ -1194,7 +1362,11 @@ fn describe_form_field(field: &Value) -> String {
         }
     }
     if let Some(checked) = field.get("checked").and_then(Value::as_bool) {
-        line.push_str(if checked { " checked=true" } else { " checked=false" });
+        line.push_str(if checked {
+            " checked=true"
+        } else {
+            " checked=false"
+        });
     }
     if let Some(option) = field.get("option") {
         let rendered = form_text(option);
@@ -1208,21 +1380,44 @@ fn describe_form_field(field: &Value) -> String {
     if field.get("invalid").and_then(Value::as_bool) == Some(true) {
         line.push_str(" invalid");
     }
-    if let Some(validation) = field.get("validation").and_then(Value::as_str).filter(|text| !text.is_empty()) {
-        line.push_str(&format!(" validation={}", form_text(&Value::String(validation.to_string()))));
+    if let Some(validation) = field
+        .get("validation")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    {
+        line.push_str(&format!(
+            " validation={}",
+            form_text(&Value::String(validation.to_string()))
+        ));
     }
-    if let Some(options) = field.get("options").and_then(Value::as_array).filter(|options| !options.is_empty()) {
-        let rendered = options.iter().map(|option| {
-            let value = option.get("value").and_then(Value::as_str).unwrap_or("");
-            let label = option.get("label").and_then(Value::as_str).unwrap_or("");
-            if label.is_empty() || label == value { value.to_string() } else { format!("{value}|{label}") }
-        }).collect::<Vec<_>>().join(", ");
+    if let Some(options) = field
+        .get("options")
+        .and_then(Value::as_array)
+        .filter(|options| !options.is_empty())
+    {
+        let rendered = options
+            .iter()
+            .map(|option| {
+                let value = option.get("value").and_then(Value::as_str).unwrap_or("");
+                let label = option.get("label").and_then(Value::as_str).unwrap_or("");
+                if label.is_empty() || label == value {
+                    value.to_string()
+                } else {
+                    format!("{value}|{label}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         line.push_str(&format!(" options={rendered}"));
     }
     if field.get("multiple").and_then(Value::as_bool) == Some(true) {
         line.push_str(" multiple");
     }
-    if let Some(unsupported) = field.get("unsupported").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+    if let Some(unsupported) = field
+        .get("unsupported")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    {
         line.push_str(&format!(" unsupported={unsupported}"));
     }
     line
@@ -1230,7 +1425,11 @@ fn describe_form_field(field: &Value) -> String {
 
 fn form_document_url(result: &Value) -> String {
     let raw = result.get("url").and_then(Value::as_str).unwrap_or("");
-    if result.get("frameId").and_then(Value::as_str).is_none_or(str::is_empty) {
+    if result
+        .get("frameId")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
         return raw.to_string();
     }
     match raw.find(['?', '#']) {
@@ -1241,22 +1440,38 @@ fn form_document_url(result: &Value) -> String {
 
 fn describe_frames(result: &Value) -> String {
     let frames = result.get("frames").and_then(Value::as_array);
-    let origin = result.get("parentOrigin").and_then(Value::as_str).unwrap_or("");
-    let path = result.get("parentPath").and_then(Value::as_str).unwrap_or("");
-    let mut lines = vec![format!("frames: {} in {origin}{path}", frames.map(Vec::len).unwrap_or(0))];
+    let origin = result
+        .get("parentOrigin")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let path = result
+        .get("parentPath")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut lines = vec![format!(
+        "frames: {} in {origin}{path}",
+        frames.map(Vec::len).unwrap_or(0)
+    )];
     if let Some(frames) = frames {
         for frame in frames {
             let id = frame.get("frameId").and_then(Value::as_str).unwrap_or("?");
             let frame_origin = frame.get("origin").and_then(Value::as_str).unwrap_or("");
             let frame_path = frame.get("path").and_then(Value::as_str).unwrap_or("");
             let mut line = format!("{id} {frame_origin}{frame_path}");
-            if let Some(title) = frame.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()) {
+            if let Some(title) = frame
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.is_empty())
+            {
                 line.push_str(&format!(" \"{title}\""));
             }
             if frame.get("supported").and_then(Value::as_bool) == Some(true) {
                 line.push_str(" supported");
             } else {
-                let reason = frame.get("reason").and_then(Value::as_str).unwrap_or("unsupported");
+                let reason = frame
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unsupported");
                 line.push_str(&format!(" unsupported: {reason}"));
             }
             lines.push(line);
@@ -1269,8 +1484,15 @@ fn describe_frames(result: &Value) -> String {
 fn describe_form_snapshot(result: &Value) -> String {
     let fields = result.get("fields").and_then(Value::as_array);
     let mut summary = format!("fields: {}", fields.map(Vec::len).unwrap_or(0));
-    if let Some(frames) = result.get("frames").and_then(Value::as_u64).filter(|frames| *frames > 0) {
-        summary.push_str(&format!("; {} not inspected; use browser_frames", frames_phrase(frames)));
+    if let Some(frames) = result
+        .get("frames")
+        .and_then(Value::as_u64)
+        .filter(|frames| *frames > 0)
+    {
+        summary.push_str(&format!(
+            "; {} not inspected; use browser_frames",
+            frames_phrase(frames)
+        ));
     }
     let mut lines = vec![
         format!(
@@ -1278,9 +1500,19 @@ fn describe_form_snapshot(result: &Value) -> String {
             result.get("title").and_then(Value::as_str).unwrap_or("?"),
             form_document_url(result)
         ),
-        format!("snapshot_id: {}", result.get("snapshotId").and_then(Value::as_str).unwrap_or("")),
+        format!(
+            "snapshot_id: {}",
+            result
+                .get("snapshotId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        ),
     ];
-    if let Some(frame_id) = result.get("frameId").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+    if let Some(frame_id) = result
+        .get("frameId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
         lines.push(format!("frame_id: {frame_id}"));
     }
     lines.push(summary);
@@ -1292,11 +1524,23 @@ fn describe_form_snapshot(result: &Value) -> String {
 }
 
 fn form_index_list(values: Option<&Vec<Value>>) -> String {
-    values.map(|items| items.iter().filter_map(Value::as_i64).map(|index| index.to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+    values
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_i64)
+                .map(|index| index.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
 }
 
 fn describe_form_fill(result: &Value, tab: i64) -> String {
-    let status = result.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    let status = result
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
     let applied = result.get("applied").and_then(Value::as_array);
     let remaining = result.get("remaining").and_then(Value::as_array);
     let applied_list = form_index_list(applied);
@@ -1316,12 +1560,23 @@ fn describe_form_fill(result: &Value, tab: i64) -> String {
             "filled {} field(s) in tab {tab}; values retained",
             applied.map(Vec::len).unwrap_or(0)
         );
-        if let Some(validation) = result.get("validation").and_then(Value::as_array).filter(|items| !items.is_empty()) {
-            let notes = validation.iter().map(|item| {
-                let index = item.get("index").and_then(Value::as_i64).unwrap_or(-1);
-                let message = item.get("message").and_then(Value::as_str).unwrap_or("");
-                format!("[{index}] {}", form_text(&Value::String(message.to_string())))
-            }).collect::<Vec<_>>().join("; ");
+        if let Some(validation) = result
+            .get("validation")
+            .and_then(Value::as_array)
+            .filter(|items| !items.is_empty())
+        {
+            let notes = validation
+                .iter()
+                .map(|item| {
+                    let index = item.get("index").and_then(Value::as_i64).unwrap_or(-1);
+                    let message = item.get("message").and_then(Value::as_str).unwrap_or("");
+                    format!(
+                        "[{index}] {}",
+                        form_text(&Value::String(message.to_string()))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
             text.push_str(&format!("; validation: {notes}"));
         } else {
             text.push_str("; no validation errors");
@@ -1330,35 +1585,71 @@ fn describe_form_fill(result: &Value, tab: i64) -> String {
         text
     } else if status == "stopped" {
         let mut text = format!("stopped in tab {tab}; {applied_text}; {remaining_text}");
-        if let Some(reason) = result.get("reason").and_then(Value::as_str).filter(|reason| !reason.is_empty() && *reason != "value not retained") {
+        if let Some(reason) = result
+            .get("reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty() && *reason != "value not retained")
+        {
             text.push_str(&format!("; {reason}"));
         }
-        if let Some(index) = result.get("mismatch").and_then(|item| item.get("index")).and_then(Value::as_i64) {
+        if let Some(index) = result
+            .get("mismatch")
+            .and_then(|item| item.get("index"))
+            .and_then(Value::as_i64)
+        {
             text.push_str(&format!("; value not retained at index {index}"));
         }
-        if let Some(fresh) = result.get("newFields").and_then(Value::as_array).filter(|items| !items.is_empty()) {
-            let names = fresh.iter().map(|field| {
-                let name = field.get("name").and_then(Value::as_str).unwrap_or("");
-                let kind = field.get("type").and_then(Value::as_str).unwrap_or("?");
-                let required = if field.get("required").and_then(Value::as_bool) == Some(true) { ", required" } else { "" };
-                format!("\"{name}\" ({kind}{required})")
-            }).collect::<Vec<_>>().join(", ");
+        if let Some(fresh) = result
+            .get("newFields")
+            .and_then(Value::as_array)
+            .filter(|items| !items.is_empty())
+        {
+            let names = fresh
+                .iter()
+                .map(|field| {
+                    let name = field.get("name").and_then(Value::as_str).unwrap_or("");
+                    let kind = field.get("type").and_then(Value::as_str).unwrap_or("?");
+                    let required = if field.get("required").and_then(Value::as_bool) == Some(true) {
+                        ", required"
+                    } else {
+                        ""
+                    };
+                    format!("\"{name}\" ({kind}{required})")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             text.push_str(&format!("; new field {names}"));
         }
         text.push_str("; take a new browser_form_snapshot before filling anything else");
         text
     } else {
-        let mut text = format!("fill outcome unknown in tab {tab}; {applied_text}; {remaining_text}; inspect the page before any further fill");
-        if let Some(message) = result.get("message").and_then(Value::as_str).filter(|message| !message.is_empty()) {
+        let mut text = format!(
+            "fill outcome unknown in tab {tab}; {applied_text}; {remaining_text}; inspect the page before any further fill"
+        );
+        if let Some(message) = result
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+        {
             text.push_str(&format!("; {message}"));
         }
         text
     };
-    if let Some(frame_id) = result.get("frameId").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+    if let Some(frame_id) = result
+        .get("frameId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
         line.push_str(&format!("; frame_id {frame_id}"));
     }
-    if let Some(error) = result.get("postStateError").and_then(Value::as_str).filter(|error| !error.is_empty()) {
-        line.push_str(&format!("; post-fill observation unavailable: {error}; inspect the page before any further fill"));
+    if let Some(error) = result
+        .get("postStateError")
+        .and_then(Value::as_str)
+        .filter(|error| !error.is_empty())
+    {
+        line.push_str(&format!(
+            "; post-fill observation unavailable: {error}; inspect the page before any further fill"
+        ));
     }
     line
 }
@@ -1401,12 +1692,23 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
                 result.get("url").and_then(Value::as_str).unwrap_or("")
             )
         }
-        "preserve_tab" => format!("{}: tab {}; ownership_released={}; {}; browser-session handle only; website draft saving unverified; re-adopt explicitly to resume. {}",
-            result.get("status").and_then(Value::as_str).unwrap_or("preservation_unverified"),
+        "preserve_tab" => format!(
+            "{}: tab {}; ownership_released={}; {}; browser-session handle only; website draft saving unverified; re-adopt explicitly to resume. {}",
+            result
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("preservation_unverified"),
             result.get("tabId").and_then(Value::as_i64).unwrap_or(-1),
-            result.get("ownershipReleased").and_then(Value::as_bool).unwrap_or(false),
-            result.get("resumeUrl").and_then(Value::as_str).unwrap_or("URL unavailable"),
-            result.get("cleanupWarnings").unwrap_or(&Value::Null)),
+            result
+                .get("ownershipReleased")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            result
+                .get("resumeUrl")
+                .and_then(Value::as_str)
+                .unwrap_or("URL unavailable"),
+            result.get("cleanupWarnings").unwrap_or(&Value::Null)
+        ),
         "release_tab" => {
             let tab = result
                 .get("released")
@@ -1415,10 +1717,18 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
                 .unwrap_or(-1);
             format!("released tab {tab} back to the user")
         }
-        "snapshot" => format!("{}{}", describe_readiness(result), describe_snapshot(result)),
+        "snapshot" => format!(
+            "{}{}",
+            describe_readiness(result),
+            describe_snapshot(result)
+        ),
         "frames" => describe_frames(result),
         "form_snapshot" => {
-            let mut line = format!("{}{}", describe_readiness(result), describe_form_snapshot(result));
+            let mut line = format!(
+                "{}{}",
+                describe_readiness(result),
+                describe_form_snapshot(result)
+            );
             if let Some(snapshot) = result.get("snapshot") {
                 line.push_str(&format!(
                     "\n\npage after the action (earlier indices are no longer valid):\n{}",
@@ -1458,7 +1768,12 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
                 ));
             }
             if let Some(warnings) = result.get("warnings").and_then(Value::as_array) {
-                parts.extend(warnings.iter().filter_map(Value::as_str).map(|w| format!("warning: {w}")));
+                parts.extend(
+                    warnings
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|w| format!("warning: {w}")),
+                );
             }
             if parts.is_empty() {
                 "nothing to clean up — the agent had no tabs open".to_string()
@@ -1486,7 +1801,11 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
                 "click" => format!("clicked in tab {tab}{}", describe_click_route(result)),
                 "type" => format!(
                     "typed {} characters into tab {tab}",
-                    args.get("text").and_then(Value::as_str).unwrap_or("").chars().count()
+                    args.get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .chars()
+                        .count()
                 ),
                 "press" => {
                     let mut line = format!(
@@ -1535,24 +1854,33 @@ fn format_file_input_snapshot_suffix(element: &Value) -> String {
     if element.get("multiple").and_then(Value::as_bool) == Some(true) {
         extra.push_str(" (multiple)");
     }
-    if let Some(accept) = element.get("accept").and_then(Value::as_str) {
-        if !accept.is_empty() {
-            extra.push_str(&format!(" accept={accept}"));
-        }
+    if let Some(accept) = element.get("accept").and_then(Value::as_str)
+        && !accept.is_empty()
+    {
+        extra.push_str(&format!(" accept={accept}"));
     }
-    if let Some(count) = element.get("selectedCount").and_then(Value::as_u64) {
-        if count > 0 {
-            extra.push_str(&format!(" {count} selected"));
-        }
+    if let Some(count) = element.get("selectedCount").and_then(Value::as_u64)
+        && count > 0
+    {
+        extra.push_str(&format!(" {count} selected"));
     }
     extra
 }
 
 fn describe_upload(result: &Value, tab: i64) -> String {
     if result.get("status").and_then(Value::as_str) == Some("attachment_unverified") {
-        return format!("attachment_unverified: {}", result.get("message").and_then(Value::as_str).unwrap_or("attachment attempted; inspect before retrying"));
+        return format!(
+            "attachment_unverified: {}",
+            result
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("attachment attempted; inspect before retrying")
+        );
     }
-    let count = result.get("selectedCount").and_then(Value::as_u64).unwrap_or(0);
+    let count = result
+        .get("selectedCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let mut line = format!("selected {count} file(s) on file input in tab {tab}");
     if let Some(target) = result.get("target").and_then(Value::as_str) {
         line.push_str(&format!(" — {target}"));
@@ -1566,9 +1894,17 @@ fn describe_upload(result: &Value, tab: i64) -> String {
             line.push_str(&format!(": {}", names.join(", ")));
         }
     }
-    if result.get("inputCleared").and_then(Value::as_bool) == Some(true) { line.push_str("; page cleared input after receiving it; do not attach again"); }
-    if let Some(error) = result.get("postStateError").and_then(Value::as_str) { line.push_str(&format!("; post-selection observation unavailable: {error}; do not attach again")); }
-    line.push_str("; the browser input received the file(s) — website upload completion is not verified here");
+    if result.get("inputCleared").and_then(Value::as_bool) == Some(true) {
+        line.push_str("; page cleared input after receiving it; do not attach again");
+    }
+    if let Some(error) = result.get("postStateError").and_then(Value::as_str) {
+        line.push_str(&format!(
+            "; post-selection observation unavailable: {error}; do not attach again"
+        ));
+    }
+    line.push_str(
+        "; the browser input received the file(s) — website upload completion is not verified here",
+    );
     line
 }
 
@@ -1582,7 +1918,10 @@ fn describe_click_route(result: &Value) -> String {
     match result.get("route").and_then(Value::as_str) {
         Some("input") => format!(" — {target}, with real mouse input"),
         _ => {
-            let why = result.get("why").and_then(Value::as_str).unwrap_or("real input could not reach it");
+            let why = result
+                .get("why")
+                .and_then(Value::as_str)
+                .unwrap_or("real input could not reach it");
             format!(" — {target}, as page events ({why})")
         }
     }
@@ -1597,11 +1936,24 @@ fn describe_readiness(result: &Value) -> String {
         // rather than let the agent believe it waited or paged.
         let stale = result.get("snapshot").is_some()
             || (result.get("elements").is_some() && result.get("total").is_none());
-        return if stale { "note: the Chrome extension is older than this server, so wait_for_selector, offset and limit were ignored — update it and reload it at chrome://extensions.\n".to_string() } else { String::new() };
+        return if stale {
+            "note: the Chrome extension is older than this server, so wait_for_selector, offset and limit were ignored — update it and reload it at chrome://extensions.\n".to_string()
+        } else {
+            String::new()
+        };
     };
-    let status = readiness.get("status").and_then(Value::as_str).unwrap_or("unknown");
-    let condition = readiness.get("condition").and_then(Value::as_str).unwrap_or("unknown");
-    let elapsed = readiness.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
+    let status = readiness
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let condition = readiness
+        .get("condition")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let elapsed = readiness
+        .get("elapsedMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let mut line = format!("readiness: {status} ({condition}, {elapsed} ms)");
     if let Some(selector) = readiness.get("selector").and_then(Value::as_str) {
         line.push_str(&format!(" selector={selector}"));
@@ -1609,7 +1961,11 @@ fn describe_readiness(result: &Value) -> String {
     if let Some(error) = readiness.get("error").and_then(Value::as_str) {
         line.push_str(&format!(" — {error}"));
     }
-    if let Some(frames) = readiness.get("frames").and_then(Value::as_u64).filter(|&n| n > 0) {
+    if let Some(frames) = readiness
+        .get("frames")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+    {
         line.push_str(&format!(" — not searched: {}", frames_phrase(frames)));
     }
     line.push_str("; only the stated condition was checked, not general app readiness. Re-observe with browser_snapshot before repeating a non-idempotent action.\n");
@@ -1619,11 +1975,19 @@ fn describe_readiness(result: &Value) -> String {
 /// Snapshots and selector waits see the page and its open shadow roots, not
 /// the documents inside frames; say how many visible frames were left out.
 fn frames_phrase(frames: u64) -> String {
-    if frames == 1 { "1 embedded frame".to_string() } else { format!("{frames} embedded frames") }
+    if frames == 1 {
+        "1 embedded frame".to_string()
+    } else {
+        format!("{frames} embedded frames")
+    }
 }
 
 fn frames_note(frames: u64) -> String {
-    format!("note: {} on the page {} not searched — controls inside a frame are not listed here; take a screenshot to see them", frames_phrase(frames), if frames == 1 { "was" } else { "were" })
+    format!(
+        "note: {} on the page {} not searched — controls inside a frame are not listed here; take a screenshot to see them",
+        frames_phrase(frames),
+        if frames == 1 { "was" } else { "were" }
+    )
 }
 
 /// browser_read: the page text, and where to continue if it was cut off.
@@ -1644,11 +2008,19 @@ fn describe_read(result: &Value) -> String {
         ));
     }
     out.push_str("\n\n");
-    out.push_str(if text.is_empty() && total == 0 { "(no readable text on this page)" } else { text });
+    out.push_str(if text.is_empty() && total == 0 {
+        "(no readable text on this page)"
+    } else {
+        text
+    });
     if offset > 0 || end < total {
-        out.push_str(&format!("\n\n… showing characters {offset}–{end} of {total}"));
+        out.push_str(&format!(
+            "\n\n… showing characters {offset}–{end} of {total}"
+        ));
         if end < total {
-            out.push_str(&format!("; call browser_read again with offset={end} for more"));
+            out.push_str(&format!(
+                "; call browser_read again with offset={end} for more"
+            ));
         }
     }
     if let Some(links) = result.get("links").and_then(Value::as_array) {
@@ -1666,9 +2038,14 @@ fn describe_read(result: &Value) -> String {
 
 /// browser_request_credentials: what happened, never what was typed.
 fn describe_credentials(result: &Value, args: &Value) -> String {
-    let origin = result.get("origin").and_then(Value::as_str).unwrap_or("the site");
+    let origin = result
+        .get("origin")
+        .and_then(Value::as_str)
+        .unwrap_or("the site");
     if result.get("timedOut").and_then(Value::as_bool) == Some(true) {
-        return format!("the user did not answer the sign-in prompt for {origin} in time; nothing was filled");
+        return format!(
+            "the user did not answer the sign-in prompt for {origin} in time; nothing was filled"
+        );
     }
     if result.get("cancelled").and_then(Value::as_bool) == Some(true) {
         return format!("the user cancelled the sign-in prompt for {origin}; nothing was filled");
@@ -1680,7 +2057,12 @@ fn describe_credentials(result: &Value, args: &Value) -> String {
         result
             .get(key)
             .and_then(Value::as_array)
-            .map(|list| list.iter().filter_map(Value::as_i64).map(|index| index.to_string()).collect())
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_i64)
+                    .map(|index| index.to_string())
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let (filled, missing) = (ids("filled"), ids("missing"));
@@ -1692,13 +2074,20 @@ fn describe_credentials(result: &Value, args: &Value) -> String {
         filled.join(", ")
     );
     if !missing.is_empty() {
-        line.push_str(&format!(" Index {} had left the page and was not filled.", missing.join(", ")));
+        line.push_str(&format!(
+            " Index {} had left the page and was not filled.",
+            missing.join(", ")
+        ));
     }
     line
 }
 
 fn describe_tabs(result: &Value) -> String {
-    let tabs = result.get("tabs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let tabs = result
+        .get("tabs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let every_tab = result.get("scope").and_then(Value::as_str) == Some("all");
     if tabs.is_empty() {
         return if every_tab {
@@ -1707,7 +2096,11 @@ fn describe_tabs(result: &Value) -> String {
             "the agent has no tabs open yet — call browser_open_tab".to_string()
         };
     }
-    let count = format!("{} tab{}", tabs.len(), if tabs.len() == 1 { "" } else { "s" });
+    let count = format!(
+        "{} tab{}",
+        tabs.len(),
+        if tabs.len() == 1 { "" } else { "s" }
+    );
     let mut lines = vec![if every_tab {
         format!("every Chrome tab ({count}):")
     } else {
@@ -1757,14 +2150,23 @@ fn describe_snapshot(result: &Value) -> String {
     if let Some(total) = result.get("total").and_then(Value::as_u64) {
         let offset = result.get("offset").and_then(Value::as_u64).unwrap_or(0);
         let limit = result.get("limit").and_then(Value::as_u64).unwrap_or(250);
-        let scope = result.get("scope").and_then(Value::as_str).unwrap_or("page");
-        lines.push(format!("scope: {scope}; offset={offset}, limit={limit}, total={total}"));
-        if result.get("truncated").and_then(Value::as_bool) == Some(true) {
-            if let Some(next) = result.get("nextOffset").and_then(Value::as_u64) {
-                lines.push(format!("truncated — continue with browser_snapshot offset={next}, limit={limit} (same tab_id/session_id; unchanged UI keeps indices)"));
-            }
+        let scope = result
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or("page");
+        lines.push(format!(
+            "scope: {scope}; offset={offset}, limit={limit}, total={total}"
+        ));
+        if result.get("truncated").and_then(Value::as_bool) == Some(true)
+            && let Some(next) = result.get("nextOffset").and_then(Value::as_u64)
+        {
+            lines.push(format!("truncated — continue with browser_snapshot offset={next}, limit={limit} (same tab_id/session_id; unchanged UI keeps indices)"));
         }
-        if let Some(frames) = result.get("frames").and_then(Value::as_u64).filter(|&n| n > 0) {
+        if let Some(frames) = result
+            .get("frames")
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+        {
             lines.push(frames_note(frames));
         }
     }
@@ -1863,10 +2265,13 @@ pub fn run_native_host() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserBridge, CallError, Hub, Link, call_timeout, describe, describe_snapshot, describe_tabs, drop_connection, normalise, route, validated_fill};
-    use std::time::Instant;
+    use super::{
+        BrowserBridge, CallError, Hub, Link, call_timeout, describe, describe_snapshot,
+        describe_tabs, drop_connection, normalise, route, validated_fill,
+    };
     use serde_json::json;
     use std::time::Duration;
+    use std::time::Instant;
 
     #[test]
     fn read_shows_the_text_and_where_to_continue() {
@@ -1895,12 +2300,27 @@ mod tests {
     #[test]
     fn credentials_report_what_happened_but_never_values() {
         let args = json!({ "tab_id": 7, "fields": [{ "index": 2 }, { "index": 4 }] });
-        let filled = describe("request_credentials", &json!({ "origin": "https://a.example", "filled": [2, 4], "missing": [] }), &args);
-        assert!(filled.contains("filled 2 fields on https://a.example in tab 7"), "{filled}");
+        let filled = describe(
+            "request_credentials",
+            &json!({ "origin": "https://a.example", "filled": [2, 4], "missing": [] }),
+            &args,
+        );
+        assert!(
+            filled.contains("filled 2 fields on https://a.example in tab 7"),
+            "{filled}"
+        );
         assert!(filled.contains("not shown to you"), "{filled}");
-        let cancelled = describe("request_credentials", &json!({ "origin": "https://a.example", "cancelled": true }), &args);
+        let cancelled = describe(
+            "request_credentials",
+            &json!({ "origin": "https://a.example", "cancelled": true }),
+            &args,
+        );
         assert!(cancelled.contains("cancelled"), "{cancelled}");
-        let timed_out = describe("request_credentials", &json!({ "origin": "https://a.example", "timedOut": true }), &args);
+        let timed_out = describe(
+            "request_credentials",
+            &json!({ "origin": "https://a.example", "timedOut": true }),
+            &args,
+        );
         assert!(timed_out.contains("did not answer"), "{timed_out}");
     }
 
@@ -1930,13 +2350,23 @@ mod tests {
         );
         assert!(text.contains("selected 1 file"), "{text}");
         assert!(text.contains("resume.pdf"), "{text}");
-        assert!(text.contains("website upload completion is not verified"), "{text}");
+        assert!(
+            text.contains("website upload completion is not verified"),
+            "{text}"
+        );
     }
 
     #[test]
     fn cleanup_text_retains_warnings() {
-        let text = describe("close_all_tabs", &json!({"closed":0,"released":1,"warnings":["storage unavailable; retained tab"]}), &json!({}));
-        assert!(text.contains("retained") && text.contains("storage unavailable"), "{text}");
+        let text = describe(
+            "close_all_tabs",
+            &json!({"closed":0,"released":1,"warnings":["storage unavailable; retained tab"]}),
+            &json!({}),
+        );
+        assert!(
+            text.contains("retained") && text.contains("storage unavailable"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1957,14 +2387,20 @@ mod tests {
             &json!({ "tab_id": 3 }),
         );
         assert!(text.contains("snapshot_id: snap-1"), "{text}");
-        assert!(text.contains("1 embedded frame not inspected; use browser_frames"), "{text}");
+        assert!(
+            text.contains("1 embedded frame not inspected; use browser_frames"),
+            "{text}"
+        );
         assert!(text.contains("value=\"Wrong Person\""), "{text}");
         assert!(text.contains("required"), "{text}");
         assert!(text.contains("invalid"), "{text}");
         assert!(text.contains("secret (value omitted)"), "{text}");
         assert!(!text.contains("s3cret-value"), "{text}");
         assert!(!text.contains("\"x\""), "{text}");
-        assert!(text.contains("indices belong to this form snapshot only"), "{text}");
+        assert!(
+            text.contains("indices belong to this form snapshot only"),
+            "{text}"
+        );
         let framed = describe(
             "form_snapshot",
             &json!({
@@ -1977,7 +2413,10 @@ mod tests {
             &json!({ "tab_id": 3, "frame_id": "fabc" }),
         );
         assert!(framed.contains("frame_id: fabc"), "{framed}");
-        assert!(framed.contains("[https://jobs.example/frame-a]"), "{framed}");
+        assert!(
+            framed.contains("[https://jobs.example/frame-a]"),
+            "{framed}"
+        );
         assert!(!framed.contains("token"), "{framed}");
         assert!(!framed.contains("secret"), "{framed}");
         let listed = describe(
@@ -1992,10 +2431,24 @@ mod tests {
             }),
             &json!({ "tab_id": 3 }),
         );
-        assert!(listed.contains("frames: 2 in https://jobs.example/apply"), "{listed}");
-        assert!(listed.contains("fa https://jobs.example/frame-a \"Sibling A\" supported"), "{listed}");
-        assert!(listed.contains("fx https://other.example/embed \"Other\" unsupported: cross-origin frame"), "{listed}");
-        assert!(listed.contains("file upload in frames is unsupported"), "{listed}");
+        assert!(
+            listed.contains("frames: 2 in https://jobs.example/apply"),
+            "{listed}"
+        );
+        assert!(
+            listed.contains("fa https://jobs.example/frame-a \"Sibling A\" supported"),
+            "{listed}"
+        );
+        assert!(
+            listed.contains(
+                "fx https://other.example/embed \"Other\" unsupported: cross-origin frame"
+            ),
+            "{listed}"
+        );
+        assert!(
+            listed.contains("file upload in frames is unsupported"),
+            "{listed}"
+        );
         assert!(!listed.contains("token"), "{listed}");
         assert!(!listed.contains("secret"), "{listed}");
         assert!(!listed.contains("coordinate"), "{listed}");
@@ -2017,10 +2470,22 @@ mod tests {
             &json!({ "tab_id": 3 }),
         );
         assert!(stopped.starts_with("stopped in tab 3"), "{stopped}");
-        assert!(stopped.contains("applied index 0, 1 kept (not rolled back)"), "{stopped}");
-        assert!(stopped.contains("remaining index 4 not applied"), "{stopped}");
-        assert!(stopped.contains("new field \"Visa country\" (text, required)"), "{stopped}");
-        assert!(stopped.contains("take a new browser_form_snapshot"), "{stopped}");
+        assert!(
+            stopped.contains("applied index 0, 1 kept (not rolled back)"),
+            "{stopped}"
+        );
+        assert!(
+            stopped.contains("remaining index 4 not applied"),
+            "{stopped}"
+        );
+        assert!(
+            stopped.contains("new field \"Visa country\" (text, required)"),
+            "{stopped}"
+        );
+        assert!(
+            stopped.contains("take a new browser_form_snapshot"),
+            "{stopped}"
+        );
         assert!(!stopped.contains("LEAKED"), "{stopped}");
         assert!(!stopped.contains("replay"), "{stopped}");
         let unknown = describe(
@@ -2030,9 +2495,19 @@ mod tests {
         );
         assert!(unknown.contains("fill outcome unknown"), "{unknown}");
         assert!(unknown.contains("not rolled back"), "{unknown}");
-        assert!(unknown.contains("inspect the page before any further fill"), "{unknown}");
-        let filled = describe("fill", &json!({"status": "filled", "applied": [0, 1], "count": 2}), &json!({"tab_id": 3}));
-        assert_eq!(filled, "filled 2 field(s) in tab 3; values retained; no validation errors; form was not submitted");
+        assert!(
+            unknown.contains("inspect the page before any further fill"),
+            "{unknown}"
+        );
+        let filled = describe(
+            "fill",
+            &json!({"status": "filled", "applied": [0, 1], "count": 2}),
+            &json!({"tab_id": 3}),
+        );
+        assert_eq!(
+            filled,
+            "filled 2 field(s) in tab 3; values retained; no validation errors; form was not submitted"
+        );
     }
 
     #[test]
@@ -2040,23 +2515,53 @@ mod tests {
         let mut bridge = BrowserBridge::inert();
         let error = bridge.call("fill", &json!({"tab_id": 1, "snapshot_id": "snap", "entries": [{"index": 1, "value": "A"}, {"index": 1, "value": "B"}]})).unwrap_err();
         assert!(error.contains("duplicate index 1"), "{error}");
-        assert!(validated_fill(&json!({"snapshot_id": "snap", "entries": [{"index": 0, "value": true}]})).is_ok());
-        assert!(validated_fill(&json!({"snapshot_id": "", "entries": [{"index": 0, "value": "A"}]})).is_err());
-        let frame_error = bridge.call("form_snapshot", &json!({"tab_id": 1, "frame_id": "  "})).unwrap_err();
-        assert!(frame_error.contains("frame_id must be the id from browser_frames"), "{frame_error}");
-        assert_eq!(normalise("fill", &json!({"tab_id": 4, "snapshot_id": "snap", "frame_id": "fabc"}))["frameId"], json!("fabc"));
+        assert!(
+            validated_fill(
+                &json!({"snapshot_id": "snap", "entries": [{"index": 0, "value": true}]})
+            )
+            .is_ok()
+        );
+        assert!(
+            validated_fill(&json!({"snapshot_id": "", "entries": [{"index": 0, "value": "A"}]}))
+                .is_err()
+        );
+        let frame_error = bridge
+            .call("form_snapshot", &json!({"tab_id": 1, "frame_id": "  "}))
+            .unwrap_err();
+        assert!(
+            frame_error.contains("frame_id must be the id from browser_frames"),
+            "{frame_error}"
+        );
+        assert_eq!(
+            normalise(
+                "fill",
+                &json!({"tab_id": 4, "snapshot_id": "snap", "frame_id": "fabc"})
+            )["frameId"],
+            json!("fabc")
+        );
     }
 
+    #[test]
     fn an_indexed_click_says_what_it_pressed_and_how() {
         let args = json!({ "tab_id": 5, "index": 12 });
-        let real = describe("click", &json!({ "route": "input", "target": "[12] div \"More\"" }), &args);
-        assert_eq!(real, "clicked in tab 5 — [12] div \"More\", with real mouse input");
+        let real = describe(
+            "click",
+            &json!({ "route": "input", "target": "[12] div \"More\"" }),
+            &args,
+        );
+        assert_eq!(
+            real,
+            "clicked in tab 5 — [12] div \"More\", with real mouse input"
+        );
         let events = describe(
             "click",
             &json!({ "route": "page-events", "why": "the tab is in the background", "target": "[12] div \"More\"" }),
             &args,
         );
-        assert_eq!(events, "clicked in tab 5 — [12] div \"More\", as page events (the tab is in the background)");
+        assert_eq!(
+            events,
+            "clicked in tab 5 — [12] div \"More\", as page events (the tab is in the background)"
+        );
         // An older extension sends neither.
         assert_eq!(describe("click", &json!({}), &args), "clicked in tab 5");
     }
@@ -2077,27 +2582,54 @@ mod tests {
     #[test]
     fn readiness_arguments_and_headroom_reach_every_stateful_browser_command() {
         let args = json!({ "tab_id": 1, "return_state": true, "wait_for_selector": "[role=dialog] button", "wait_timeout_ms": 10000 });
-        for command in ["click", "type", "press", "navigate", "snapshot", "upload_file", "fill", "form_snapshot"] {
+        for command in [
+            "click",
+            "type",
+            "press",
+            "navigate",
+            "snapshot",
+            "upload_file",
+            "fill",
+            "form_snapshot",
+        ] {
             let params = normalise(command, &args);
             assert_eq!(params["waitForSelector"], args["wait_for_selector"]);
             assert_eq!(params["waitTimeoutMs"], json!(10000));
             assert_eq!(call_timeout(command, &args, false), Duration::from_secs(35));
         }
-        assert_eq!(call_timeout("snapshot", &json!({ "wait_for_selector": "#ready" }), false), Duration::from_secs(35));
+        assert_eq!(
+            call_timeout("snapshot", &json!({ "wait_for_selector": "#ready" }), false),
+            Duration::from_secs(35)
+        );
         // Invalid values are preserved for extension validation before acting.
-        assert_eq!(normalise("click", &json!({ "wait_timeout_ms": -1 }))["waitTimeoutMs"], json!(-1));
+        assert_eq!(
+            normalise("click", &json!({ "wait_timeout_ms": -1 }))["waitTimeoutMs"],
+            json!(-1)
+        );
     }
 
     #[test]
     fn readiness_status_survives_action_and_snapshot_text_rendering() {
         for status in ["met", "timeout", "error", "not_requested"] {
             let readiness = json!({ "status": status, "condition": "visible_selector", "selector": "#ready", "elapsedMs": 100, "error": "invalid CSS selector" });
-            let snapshot = json!({ "title": "Current", "url": "https://s.example", "elements": [] });
-            let action = describe("click", &json!({ "ok": true, "snapshot": snapshot, "readiness": readiness }), &json!({ "tab_id": 1 }));
+            let snapshot =
+                json!({ "title": "Current", "url": "https://s.example", "elements": [] });
+            let action = describe(
+                "click",
+                &json!({ "ok": true, "snapshot": snapshot, "readiness": readiness }),
+                &json!({ "tab_id": 1 }),
+            );
             assert!(action.starts_with("clicked in tab 1"), "{action}");
-            let observation = describe("snapshot", &json!({ "title": "Current", "elements": [], "readiness": readiness }), &json!({}));
+            let observation = describe(
+                "snapshot",
+                &json!({ "title": "Current", "elements": [], "readiness": readiness }),
+                &json!({}),
+            );
             for text in [action, observation] {
-                assert!(text.contains(&format!("readiness: {status} (visible_selector, 100 ms)")), "{text}");
+                assert!(
+                    text.contains(&format!("readiness: {status} (visible_selector, 100 ms)")),
+                    "{text}"
+                );
                 assert!(text.contains("selector=#ready"), "{text}");
                 assert!(text.contains("invalid CSS selector"), "{text}");
                 assert!(text.contains("Re-observe with browser_snapshot"), "{text}");
@@ -2107,10 +2639,22 @@ mod tests {
 
     #[test]
     fn prompts_get_more_time_than_plain_commands() {
-        assert_eq!(call_timeout("click", &json!({}), false), Duration::from_secs(20));
-        assert!(call_timeout("request_credentials", &json!({ "timeout_seconds": 300 }), false) > Duration::from_secs(300));
+        assert_eq!(
+            call_timeout("click", &json!({}), false),
+            Duration::from_secs(20)
+        );
+        assert!(
+            call_timeout(
+                "request_credentials",
+                &json!({ "timeout_seconds": 300 }),
+                false
+            ) > Duration::from_secs(300)
+        );
         assert!(call_timeout("click", &json!({}), true) > Duration::from_secs(120));
-        assert!(call_timeout("navigate", &json!({ "return_state": true }), false) > Duration::from_secs(20));
+        assert!(
+            call_timeout("navigate", &json!({ "return_state": true }), false)
+                > Duration::from_secs(20)
+        );
     }
 
     #[test]
@@ -2118,7 +2662,10 @@ mod tests {
         let mut bridge = BrowserBridge::inert();
         let error = bridge.call("open_tab", &json!({})).unwrap_err();
 
-        assert!(error.contains("browser_open_tab"), "names the tool: {error}");
+        assert!(
+            error.contains("browser_open_tab"),
+            "names the tool: {error}"
+        );
         assert!(error.contains("get_app_state"), "offers a path: {error}");
     }
 
@@ -2127,11 +2674,30 @@ mod tests {
     fn an_owner_without_a_native_host_says_which_link_is_missing() {
         let hub = Hub::new();
         *super::lock(&hub.owned_since) = Some(Instant::now() - Duration::from_secs(300));
-        let error = hub.explain("open_tab", &json!({ "session_id": "acceptance" }), CallError::Link(Link::NoHost));
-        assert!(error.contains(&format!("(pid {}) owns the browser bridge", std::process::id())), "{error}");
-        assert!(error.contains("none has connected since it took the bridge 5m ago"), "{error}");
-        assert!(error.contains("session_id \"acceptance\" is not the cause"), "{error}");
-        assert!(error.contains("check-native-host") && error.contains("chrome://extensions"), "{error}");
+        let error = hub.explain(
+            "open_tab",
+            &json!({ "session_id": "acceptance" }),
+            CallError::Link(Link::NoHost),
+        );
+        assert!(
+            error.contains(&format!(
+                "(pid {}) owns the browser bridge",
+                std::process::id()
+            )),
+            "{error}"
+        );
+        assert!(
+            error.contains("none has connected since it took the bridge 5m ago"),
+            "{error}"
+        );
+        assert!(
+            error.contains("session_id \"acceptance\" is not the cause"),
+            "{error}"
+        );
+        assert!(
+            error.contains("check-native-host") && error.contains("chrome://extensions"),
+            "{error}"
+        );
 
         {
             let mut host = super::lock(&hub.host);
@@ -2139,8 +2705,14 @@ mod tests {
             host.changed_at = Some(Instant::now() - Duration::from_secs(12));
         }
         let error = hub.explain("open_tab", &json!({}), CallError::Link(Link::NoHost));
-        assert!(error.contains("the last one disconnected 12s ago, after 2 connections"), "{error}");
-        assert!(!error.contains("session_id"), "no session, no session note: {error}");
+        assert!(
+            error.contains("the last one disconnected 12s ago, after 2 connections"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("session_id"),
+            "no session, no session note: {error}"
+        );
     }
 
     // #28: the reported case — a peer whose owner has no extension connection.
@@ -2156,11 +2728,27 @@ mod tests {
             "link": { "kind": "no_host", "pid": 4242, "version": "0.6.1" },
         });
         route(&hub.rpc_pending, &line.to_string(), true);
-        let error = hub.explain("open_tab", &json!({ "session_id": "s1" }), reply.recv().unwrap().unwrap_err());
-        assert!(error.contains("through the browser bridge owner (pid 4242, deskhand 0.6.1"), "{error}");
-        assert!(error.contains("none has connected since it took the bridge 2h ago"), "{error}");
-        assert!(error.contains("If pid 4242 is a stale MCP server"), "{error}");
-        assert!(error.contains("session_id \"s1\" is not the cause"), "{error}");
+        let error = hub.explain(
+            "open_tab",
+            &json!({ "session_id": "s1" }),
+            reply.recv().unwrap().unwrap_err(),
+        );
+        assert!(
+            error.contains("through the browser bridge owner (pid 4242, deskhand 0.6.1"),
+            "{error}"
+        );
+        assert!(
+            error.contains("none has connected since it took the bridge 2h ago"),
+            "{error}"
+        );
+        assert!(
+            error.contains("If pid 4242 is a stale MCP server"),
+            "{error}"
+        );
+        assert!(
+            error.contains("session_id \"s1\" is not the cause"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2168,10 +2756,20 @@ mod tests {
         let hub = Hub::new();
         let (waiter, reply) = std::sync::mpsc::sync_channel(1);
         super::lock(&hub.rpc_pending).insert(3, waiter);
-        route(&hub.rpc_pending, r#"{"id":3,"ok":false,"error":"the extension disconnected"}"#, true);
+        route(
+            &hub.rpc_pending,
+            r#"{"id":3,"ok":false,"error":"the extension disconnected"}"#,
+            true,
+        );
         let error = hub.explain("open_tab", &json!({}), reply.recv().unwrap().unwrap_err());
-        assert!(error.contains("through the browser bridge owner (another MCP server)"), "{error}");
-        assert!(error.contains("next: retry once. If it fails the same way"), "{error}");
+        assert!(
+            error.contains("through the browser bridge owner (another MCP server)"),
+            "{error}"
+        );
+        assert!(
+            error.contains("next: retry once. If it fails the same way"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2180,7 +2778,11 @@ mod tests {
         let (waiter, reply) = std::sync::mpsc::sync_channel(1);
         super::lock(&hub.pending).insert(1, waiter);
         // A link-shaped field from the extension itself is not an owner's report.
-        route(&hub.pending, r#"{"id":1,"ok":false,"error":"no agent tab 5","link":{"kind":"no_host"}}"#, false);
+        route(
+            &hub.pending,
+            r#"{"id":1,"ok":false,"error":"no agent tab 5","link":{"kind":"no_host"}}"#,
+            false,
+        );
         let error = hub.explain("close_tab", &json!({}), reply.recv().unwrap().unwrap_err());
         assert_eq!(error, "no agent tab 5");
     }
@@ -2193,8 +2795,14 @@ mod tests {
         super::lock(&hub.pending).insert(1, waiter);
         drop_connection(&hub.extension, &hub.pending, &Link::HostDropped);
         let error = hub.explain("click", &json!({}), reply.recv().unwrap().unwrap_err());
-        assert!(error.contains("disconnected from this MCP server"), "{error}");
-        assert!(error.contains("retry once") && error.contains("browser_snapshot"), "{error}");
+        assert!(
+            error.contains("disconnected from this MCP server"),
+            "{error}"
+        );
+        assert!(
+            error.contains("retry once") && error.contains("browser_snapshot"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2256,7 +2864,10 @@ mod tests {
             ]
         }));
         assert!(rendered.contains("every Chrome tab (4 tabs)"), "{rendered}");
-        assert!(rendered.contains("browser_use_tab to drive it"), "{rendered}");
+        assert!(
+            rendered.contains("browser_use_tab to drive it"),
+            "{rendered}"
+        );
         assert!(rendered.contains("(agent's own tab)"), "{rendered}");
         assert!(rendered.contains("agent is driving this"), "{rendered}");
         assert!(rendered.contains("cannot be automated"), "{rendered}");
@@ -2285,49 +2896,95 @@ mod tests {
             &json!({ "tabId": 9, "title": "Checkout", "url": "https://shop", "adopted": true }),
             &json!({ "tab_id": 9 }),
         );
-        assert!(rendered.contains("now driving the user's tab 9"), "{rendered}");
+        assert!(
+            rendered.contains("now driving the user's tab 9"),
+            "{rendered}"
+        );
         assert!(rendered.contains("browser_release_tab"), "{rendered}");
         assert!(rendered.contains("never browser_close_tab"), "{rendered}");
     }
 
     #[test]
     fn re_taking_an_agent_tab_is_reported_as_a_no_op() {
-        let rendered = describe("use_tab", &json!({ "tabId": 9, "adopted": false }), &json!({ "tab_id": 9 }));
+        let rendered = describe(
+            "use_tab",
+            &json!({ "tabId": 9, "adopted": false }),
+            &json!({ "tab_id": 9 }),
+        );
         assert!(rendered.contains("already the agent's"), "{rendered}");
     }
 
     #[test]
     fn closing_a_taken_over_tab_reports_the_release_instead() {
-        let rendered = describe("close_tab", &json!({ "released": 4 }), &json!({ "tab_id": 4 }));
-        assert!(rendered.contains("released it instead of closing"), "{rendered}");
+        let rendered = describe(
+            "close_tab",
+            &json!({ "released": 4 }),
+            &json!({ "tab_id": 4 }),
+        );
+        assert!(
+            rendered.contains("released it instead of closing"),
+            "{rendered}"
+        );
         // An agent-created tab still reads as a close.
-        let rendered = describe("close_tab", &json!({ "closed": 4 }), &json!({ "tab_id": 4 }));
+        let rendered = describe(
+            "close_tab",
+            &json!({ "closed": 4 }),
+            &json!({ "tab_id": 4 }),
+        );
         assert_eq!(rendered, "closed tab 4");
     }
 
     #[test]
     fn cleanup_separates_closed_agent_tabs_from_returned_user_tabs() {
-        let rendered = describe("close_all_tabs", &json!({ "closed": 2, "released": 1 }), &json!({}));
+        let rendered = describe(
+            "close_all_tabs",
+            &json!({ "closed": 2, "released": 1 }),
+            &json!({}),
+        );
         assert!(rendered.contains("closed 2 agent tabs"), "{rendered}");
-        assert!(rendered.contains("released or retained 1 tab without closing"), "{rendered}");
+        assert!(
+            rendered.contains("released or retained 1 tab without closing"),
+            "{rendered}"
+        );
         // Releasing only must not claim a group was removed.
-        let rendered = describe("close_all_tabs", &json!({ "closed": 0, "released": 1 }), &json!({}));
+        let rendered = describe(
+            "close_all_tabs",
+            &json!({ "closed": 0, "released": 1 }),
+            &json!({}),
+        );
         assert!(!rendered.contains("removed the tab group"), "{rendered}");
     }
 
     #[test]
     fn frames_the_extension_could_not_search_are_named() {
-        let snapshot = describe("snapshot", &json!({ "title": "Profile", "elements": [], "total": 0, "frames": 2, "readiness": {
-            "status": "timeout", "condition": "visible_selector", "selector": "[role=dialog]", "elapsedMs": 3000, "frames": 1 } }), &json!({}));
-        assert!(snapshot.contains("note: 2 embedded frames on the page were not searched"), "{snapshot}");
-        assert!(snapshot.contains("selector=[role=dialog] — not searched: 1 embedded frame;"), "{snapshot}");
-        let plain = describe("snapshot", &json!({ "title": "Profile", "elements": [], "total": 0, "frames": 0 }), &json!({}));
+        let snapshot = describe(
+            "snapshot",
+            &json!({ "title": "Profile", "elements": [], "total": 0, "frames": 2, "readiness": {
+            "status": "timeout", "condition": "visible_selector", "selector": "[role=dialog]", "elapsedMs": 3000, "frames": 1 } }),
+            &json!({}),
+        );
+        assert!(
+            snapshot.contains("note: 2 embedded frames on the page were not searched"),
+            "{snapshot}"
+        );
+        assert!(
+            snapshot.contains("selector=[role=dialog] — not searched: 1 embedded frame;"),
+            "{snapshot}"
+        );
+        let plain = describe(
+            "snapshot",
+            &json!({ "title": "Profile", "elements": [], "total": 0, "frames": 0 }),
+            &json!({}),
+        );
         assert!(!plain.contains("embedded frame"), "{plain}");
     }
 
     #[test]
     fn snapshot_pagination_is_forwarded_and_described() {
-        let params = normalise("snapshot", &json!({"tab_id": 7, "offset": 250, "limit": 20}));
+        let params = normalise(
+            "snapshot",
+            &json!({"tab_id": 7, "offset": 250, "limit": 20}),
+        );
         assert_eq!(params["offset"], 250);
         assert_eq!(params["limit"], 20);
         let result = json!({
@@ -2341,9 +2998,18 @@ mod tests {
         assert!(text.contains("[250] button \"Next\""));
         let last = describe_snapshot(&json!({"total": 300, "offset": 300, "truncated": false}));
         // An extension older than the server answers without readiness/total.
-        assert!(super::describe_readiness(&json!({ "elements": [] })).contains("older than this server"));
-        assert!(super::describe_readiness(&json!({ "snapshot": {} })).contains("older than this server"));
-        assert_eq!(super::describe_readiness(&json!({ "elements": [], "total": 0 })), "");
+        assert!(
+            super::describe_readiness(&json!({ "elements": [] }))
+                .contains("older than this server")
+        );
+        assert!(
+            super::describe_readiness(&json!({ "snapshot": {} }))
+                .contains("older than this server")
+        );
+        assert_eq!(
+            super::describe_readiness(&json!({ "elements": [], "total": 0 })),
+            ""
+        );
         assert!(!last.contains("continue with"));
     }
 
@@ -2364,9 +3030,18 @@ mod tests {
     #[test]
     fn closing_nothing_is_reported_as_nothing() {
         let no_args = json!({});
-        assert!(describe("close_all_tabs", &json!({ "closed": 0 }), &no_args).contains("nothing to clean up"));
-        assert!(describe("close_all_tabs", &json!({ "closed": 1 }), &no_args).contains("closed 1 agent tab "));
-        assert!(describe("close_all_tabs", &json!({ "closed": 3 }), &no_args).contains("closed 3 agent tabs"));
+        assert!(
+            describe("close_all_tabs", &json!({ "closed": 0 }), &no_args)
+                .contains("nothing to clean up")
+        );
+        assert!(
+            describe("close_all_tabs", &json!({ "closed": 1 }), &no_args)
+                .contains("closed 1 agent tab ")
+        );
+        assert!(
+            describe("close_all_tabs", &json!({ "closed": 3 }), &no_args)
+                .contains("closed 3 agent tabs")
+        );
     }
 
     #[test]
@@ -2380,7 +3055,10 @@ mod tests {
         );
         assert!(rendered.contains("https://example.com"), "{rendered}");
         assert!(rendered.contains("tab_id=42"), "{rendered}");
-        assert!(!rendered.contains("[]"), "empty url pair leaked: {rendered}");
+        assert!(
+            !rendered.contains("[]"),
+            "empty url pair leaked: {rendered}"
+        );
     }
 
     #[test]
@@ -2388,16 +3066,33 @@ mod tests {
         // "click ok" tells a model nothing; these mirror the macOS wording.
         let tab = json!({ "tab_id": 9 });
         assert_eq!(describe("click", &json!({}), &tab), "clicked in tab 9");
-        assert!(describe("select_tab", &json!({}), &tab).starts_with("asked Chrome to select tab 9"));
+        assert!(
+            describe("select_tab", &json!({}), &tab).starts_with("asked Chrome to select tab 9")
+        );
         assert_eq!(
-            describe("select_tab", &json!({ "tabId": 9, "activated": true }), &tab),
+            describe(
+                "select_tab",
+                &json!({ "tabId": 9, "activated": true }),
+                &tab
+            ),
             "tab 9 is now the visible tab in its window"
         );
-        let background = describe("select_tab", &json!({ "tabId": 9, "activated": false }), &tab);
-        assert!(background.starts_with("tab 9 was NOT brought to front"), "{background}");
+        let background = describe(
+            "select_tab",
+            &json!({ "tabId": 9, "activated": false }),
+            &tab,
+        );
+        assert!(
+            background.starts_with("tab 9 was NOT brought to front"),
+            "{background}"
+        );
         assert!(background.contains("bring_to_front=true"), "{background}");
         assert_eq!(
-            describe("select_tab", &json!({ "tabId": 9, "activated": true, "windowFocused": true }), &tab),
+            describe(
+                "select_tab",
+                &json!({ "tabId": 9, "activated": true, "windowFocused": true }),
+                &tab
+            ),
             "tab 9 is now the visible tab and its Chrome window is in front"
         );
         assert_eq!(describe("close_tab", &json!({}), &tab), "closed tab 9");
@@ -2418,7 +3113,11 @@ mod tests {
             "typed 5 characters into tab 9"
         );
         assert_eq!(
-            describe("navigate", &json!({}), &json!({ "tab_id": 9, "url": "https://a.test" })),
+            describe(
+                "navigate",
+                &json!({}),
+                &json!({ "tab_id": 9, "url": "https://a.test" })
+            ),
             "navigated tab 9 to https://a.test"
         );
     }

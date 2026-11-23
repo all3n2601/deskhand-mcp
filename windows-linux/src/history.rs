@@ -375,7 +375,9 @@ fn is_private_browsing_context(
     if !is_browser_app(app_name) {
         return false;
     }
-    let combined_title = window_title.map(|title| title.to_lowercase()).unwrap_or_default();
+    let combined_title = window_title
+        .map(|title| title.to_lowercase())
+        .unwrap_or_default();
     let combined_haystack = haystack.map(|raw| raw.to_lowercase()).unwrap_or_default();
     // Bare "incognito"/"inprivate" tokens appear in ordinary page content and
     // accessibility outlines — only treat them as private-mode markers in the
@@ -544,7 +546,9 @@ fn app_allowed(app_id: &str, app_name: &str, control: &Control) -> bool {
         .into_iter()
         .filter(|h| !h.is_empty())
         .collect();
-    let hit = needles.iter().any(|needle| hay.iter().any(|h| h.contains(needle)));
+    let hit = needles
+        .iter()
+        .any(|needle| hay.iter().any(|h| h.contains(needle)));
     if needles.is_empty() {
         return control.app_filter_mode == "exclude";
     }
@@ -656,23 +660,23 @@ fn path_needle_matches(page: &str, raw_needle: &str) -> bool {
         return path_prefix_match(&normalize_path(&page_path(page)), &want);
     }
     // Host-qualified: localhost/admin, trusted.example/path, example.com/
-    if let Some((host_part, path_part)) = needle.split_once('/') {
-        if !host_part.is_empty() {
-            let Some(host) = extract_hosts(page).into_iter().next() else {
-                return false;
-            };
-            let host_ok = host == host_part || host.ends_with(&format!(".{host_part}"));
-            if !host_ok {
-                return false;
-            }
-            let path_part = path_part.trim_matches('/');
-            // `example.com/` → whole host.
-            if path_part.is_empty() {
-                return true;
-            }
-            let want = format!("/{path_part}");
-            return path_prefix_match(&normalize_path(&page_path(page)), &want);
+    if let Some((host_part, path_part)) = needle.split_once('/')
+        && !host_part.is_empty()
+    {
+        let Some(host) = extract_hosts(page).into_iter().next() else {
+            return false;
+        };
+        let host_ok = host == host_part || host.ends_with(&format!(".{host_part}"));
+        if !host_ok {
+            return false;
         }
+        let path_part = path_part.trim_matches('/');
+        // `example.com/` → whole host.
+        if path_part.is_empty() {
+            return true;
+        }
+        let want = format!("/{path_part}");
+        return path_prefix_match(&normalize_path(&page_path(page)), &want);
     }
     false
 }
@@ -772,10 +776,14 @@ fn extract_hosts(raw: &str) -> Vec<String> {
                         .unwrap_or(after_br.len());
                     br + 1 + more
                 }
-                None => after.find(['/', '?', '#', ' ', '\n', '\t']).unwrap_or(after.len()),
+                None => after
+                    .find(['/', '?', '#', ' ', '\n', '\t'])
+                    .unwrap_or(after.len()),
             }
         } else {
-            after.find(['/', '?', '#', ' ', '\n', '\t']).unwrap_or(after.len())
+            after
+                .find(['/', '?', '#', ' ', '\n', '\t'])
+                .unwrap_or(after.len())
         };
         let authority = &after[..end];
         if let Some(host) = authority_host(authority) {
@@ -874,6 +882,7 @@ fn append_event(file: &mut File, event_count: &mut u64, record: Value) -> Result
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_metadata(
     root: &Path,
     segment_id: &str,
@@ -899,12 +908,12 @@ fn write_metadata(
     if let Some(end_reason) = end_reason {
         payload["endReason"] = json!(end_reason);
     }
-    let path = root
-        .join("segments")
-        .join(segment_id)
-        .join("metadata.json");
-    fs::write(path, serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    let path = root.join("segments").join(segment_id).join("metadata.json");
+    fs::write(
+        path,
+        serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn write_status(
@@ -946,8 +955,8 @@ fn now_secs() -> u64 {
 
 fn secs_to_iso(secs: u64) -> String {
     // Keep it simple and stable for filenames/metadata.
-    let datetime = chrono_lite(secs);
-    datetime
+
+    chrono_lite(secs)
 }
 
 fn iso_now() -> String {
@@ -1003,10 +1012,9 @@ mod tests {
 
     #[test]
     fn parses_frontmost_app_line() {
-        let (name, id, pid) = parse_app_line(
-            "Windows Explorer  [explorer.exe]  pid=1234  windows=2  FRONTMOST",
-        )
-        .expect("parse");
+        let (name, id, pid) =
+            parse_app_line("Windows Explorer  [explorer.exe]  pid=1234  windows=2  FRONTMOST")
+                .expect("parse");
         assert_eq!(name, "Windows Explorer");
         assert_eq!(id, "explorer.exe");
         assert_eq!(pid, 1234);
@@ -1014,8 +1022,8 @@ mod tests {
 
     #[test]
     fn parses_app_name_that_contains_brackets() {
-        let (name, id, pid) = parse_app_line("Foo [bar] App  [com.foo]  pid=1  windows=1")
-            .expect("parse");
+        let (name, id, pid) =
+            parse_app_line("Foo [bar] App  [com.foo]  pid=1  windows=1").expect("parse");
         assert_eq!(name, "Foo [bar] App");
         assert_eq!(id, "com.foo");
         assert_eq!(pid, 1);
@@ -1103,13 +1111,22 @@ mod tests {
             "https://example.com/private"
         ));
         assert!(host_matches("http://localhost/admin", "localhost/admin"));
-        assert!(host_matches("https://example.com/private/x", "https://example.com"));
-        assert!(host_matches("https://example.com/private", "https://example.com/private/"));
+        assert!(host_matches(
+            "https://example.com/private/x",
+            "https://example.com"
+        ));
+        assert!(host_matches(
+            "https://example.com/private",
+            "https://example.com/private/"
+        ));
         assert!(host_matches("https://example.com/other", "example.com/"));
     }
 
     #[test]
     fn origin_filter_matches_whole_host() {
-        assert!(host_matches("https://example.com/deep/page", "https://example.com/"));
+        assert!(host_matches(
+            "https://example.com/deep/page",
+            "https://example.com/"
+        ));
     }
 }

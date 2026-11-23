@@ -72,12 +72,17 @@ fn site_pattern(pattern: &str) -> String {
     if pattern == "*" {
         return pattern;
     }
-    pattern.strip_prefix("*.").unwrap_or(&pattern).trim_end_matches('.').to_string()
+    pattern
+        .strip_prefix("*.")
+        .unwrap_or(&pattern)
+        .trim_end_matches('.')
+        .to_string()
 }
 
 impl Policy {
     pub fn parse(text: &str) -> std::result::Result<Self, String> {
-        let root: Value = serde_json::from_str(text).map_err(|error| format!("not valid JSON: {error}"))?;
+        let root: Value =
+            serde_json::from_str(text).map_err(|error| format!("not valid JSON: {error}"))?;
         let Some(root) = root.as_object() else {
             return Err("the top level must be an object with \"apps\" and/or \"sites\"".into());
         };
@@ -96,8 +101,15 @@ impl Policy {
                 Some(_) => Err(format!("\"{key}\" must be an object of pattern → rule")),
             }
         };
-        let sites = section("sites")?.into_iter().map(|(pattern, rule)| (site_pattern(&pattern), rule)).collect();
-        Ok(Self { apps: section("apps")?, sites, error: None })
+        let sites = section("sites")?
+            .into_iter()
+            .map(|(pattern, rule)| (site_pattern(&pattern), rule))
+            .collect();
+        Ok(Self {
+            apps: section("apps")?,
+            sites,
+            error: None,
+        })
     }
 
     /// The rule for an app, matched on its name or id.
@@ -124,7 +136,10 @@ impl Policy {
             .iter()
             .filter(|(pattern, _)| {
                 pattern != "*"
-                    && (host == *pattern || host.strip_suffix(pattern.as_str()).is_some_and(|rest| rest.ends_with('.')))
+                    && (host == *pattern
+                        || host
+                            .strip_suffix(pattern.as_str())
+                            .is_some_and(|rest| rest.ends_with('.')))
             })
             .max_by_key(|(pattern, _)| pattern.len())
             .or_else(|| self.sites.iter().find(|(pattern, _)| pattern == "*"))
@@ -163,7 +178,9 @@ fn policy_path() -> Option<PathBuf> {
     if let Some(path) = crate::identity::env_var("POLICY").filter(|path| !path.trim().is_empty()) {
         return Some(PathBuf::from(path));
     }
-    crate::identity::get().support_dir().map(|dir| dir.join("policy.json"))
+    crate::identity::get()
+        .support_dir()
+        .map(|dir| dir.join("policy.json"))
 }
 
 struct Cached {
@@ -179,8 +196,16 @@ pub fn current() -> Arc<Policy> {
     let stamp = path
         .as_ref()
         .and_then(|path| std::fs::metadata(path).ok())
-        .map(|meta| (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()));
-    let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|poison| poison.into_inner());
+        .map(|meta| {
+            (
+                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                meta.len(),
+            )
+        });
+    let mut cache = CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     if let Some(cached) = cache.as_ref()
         && cached.path == path
         && cached.stamp == stamp
@@ -190,18 +215,28 @@ pub fn current() -> Arc<Policy> {
     let policy = match (&path, stamp) {
         (Some(path), Some(_)) => match std::fs::read_to_string(path) {
             Ok(text) => Policy::parse(&text).unwrap_or_else(|reason| Policy {
-                error: Some(format!("the Computer Use policy file {} is invalid: {reason}", path.display())),
+                error: Some(format!(
+                    "the Computer Use policy file {} is invalid: {reason}",
+                    path.display()
+                )),
                 ..Policy::default()
             }),
             Err(error) => Policy {
-                error: Some(format!("the Computer Use policy file {} cannot be read: {error}", path.display())),
+                error: Some(format!(
+                    "the Computer Use policy file {} cannot be read: {error}",
+                    path.display()
+                )),
                 ..Policy::default()
             },
         },
         _ => Policy::default(),
     };
     let policy = Arc::new(policy);
-    *cache = Some(Cached { path, stamp, policy: Arc::clone(&policy) });
+    *cache = Some(Cached {
+        path,
+        stamp,
+        policy: Arc::clone(&policy),
+    });
     policy
 }
 
@@ -214,7 +249,9 @@ fn approved() -> &'static Mutex<HashSet<String>> {
 pub fn check_app(name: &str, id: &str) -> Result<()> {
     let policy = current();
     if let Some(error) = policy.error() {
-        return Err(DesktopError::new(format!("{error} — fix it before using apps")));
+        return Err(DesktopError::new(format!(
+            "{error} — fix it before using apps"
+        )));
     }
     match policy.app_rule(name, id) {
         Rule::Allow => Ok(()),
@@ -223,18 +260,29 @@ pub fn check_app(name: &str, id: &str) -> Result<()> {
         ))),
         Rule::Ask => {
             let key = id.trim().to_lowercase();
-            if approved().lock().unwrap_or_else(|poison| poison.into_inner()).contains(&key) {
+            if approved()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .contains(&key)
+            {
                 return Ok(());
             }
             match confirm(
                 "Computer Use",
-                &format!("Let the agent use {name}?\n\nYour Computer Use policy asks before the agent reads or controls this app. Allowing it lasts until this agent session ends."),
+                &format!(
+                    "Let the agent use {name}?\n\nYour Computer Use policy asks before the agent reads or controls this app. Allowing it lasts until this agent session ends."
+                ),
             ) {
                 Some(true) => {
-                    approved().lock().unwrap_or_else(|poison| poison.into_inner()).insert(key);
+                    approved()
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .insert(key);
                     Ok(())
                 }
-                Some(false) => Err(DesktopError::new(format!("the user declined to let the agent use {name}"))),
+                Some(false) => Err(DesktopError::new(format!(
+                    "the user declined to let the agent use {name}"
+                ))),
                 None => Err(DesktopError::new(format!(
                     "{name} needs the user's approval under their Computer Use policy, and no approval prompt could be shown here — ask the user to change the rule to allow"
                 ))),
@@ -249,7 +297,9 @@ pub fn check_app(name: &str, id: &str) -> Result<()> {
 pub fn check_site(host: &str) -> Result<()> {
     let policy = current();
     if let Some(error) = policy.error() {
-        return Err(DesktopError::new(format!("{error} — fix it before opening sites")));
+        return Err(DesktopError::new(format!(
+            "{error} — fix it before opening sites"
+        )));
     }
     match policy.site_rule(host) {
         Rule::Allow => Ok(()),
@@ -258,18 +308,29 @@ pub fn check_site(host: &str) -> Result<()> {
         ))),
         Rule::Ask => {
             let key = format!("site:{}", host.trim().to_lowercase());
-            if approved().lock().unwrap_or_else(|poison| poison.into_inner()).contains(&key) {
+            if approved()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .contains(&key)
+            {
                 return Ok(());
             }
             match confirm(
                 "Computer Use",
-                &format!("Let the agent open {host}?\n\nYour Computer Use policy asks before the agent opens this site. Allowing it lasts until this agent session ends."),
+                &format!(
+                    "Let the agent open {host}?\n\nYour Computer Use policy asks before the agent opens this site. Allowing it lasts until this agent session ends."
+                ),
             ) {
                 Some(true) => {
-                    approved().lock().unwrap_or_else(|poison| poison.into_inner()).insert(key);
+                    approved()
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .insert(key);
                     Ok(())
                 }
-                Some(false) => Err(DesktopError::new(format!("the user declined to let the agent open {host}"))),
+                Some(false) => Err(DesktopError::new(format!(
+                    "the user declined to let the agent open {host}"
+                ))),
                 None => Err(DesktopError::new(format!(
                     "{host} needs the user's approval under their Computer Use policy, and no approval prompt could be shown here — ask the user to change the rule to allow"
                 ))),
@@ -304,7 +365,11 @@ fn confirm(title: &str, message: &str) -> Option<bool> {
         };
         let _ = sender.send(answer == IDYES);
     });
-    Some(receiver.recv_timeout(std::time::Duration::from_secs(PROMPT_TIMEOUT_SECS)).unwrap_or(false))
+    Some(
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(PROMPT_TIMEOUT_SECS))
+            .unwrap_or(false),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -312,12 +377,23 @@ fn confirm(title: &str, message: &str) -> Option<bool> {
     use std::process::Command;
     let timeout = PROMPT_TIMEOUT_SECS.to_string();
     let zenity = Command::new("zenity")
-        .args(["--question", "--title", title, "--text", message, "--timeout", &timeout, "--no-wrap"])
+        .args([
+            "--question",
+            "--title",
+            title,
+            "--text",
+            message,
+            "--timeout",
+            &timeout,
+            "--no-wrap",
+        ])
         .status();
     if let Ok(status) = zenity {
         return Some(status.success());
     }
-    let kdialog = Command::new("kdialog").args(["--title", title, "--yesno", message]).status();
+    let kdialog = Command::new("kdialog")
+        .args(["--title", title, "--yesno", message])
+        .status();
     kdialog.ok().map(|status| status.success())
 }
 
@@ -332,9 +408,18 @@ mod tests {
 
     #[test]
     fn apps_match_name_or_id_ignoring_case_and_fall_back_to_star() {
-        let policy = Policy::parse(r#"{"apps": {"Keychain Access": "block", "com.apple.MobileSMS": "ask", "*": "allow"}}"#).unwrap();
-        assert_eq!(policy.app_rule("keychain access", "com.apple.keychainaccess"), Rule::Block);
-        assert_eq!(policy.app_rule("Messages", "com.apple.mobilesms"), Rule::Ask);
+        let policy = Policy::parse(
+            r#"{"apps": {"Keychain Access": "block", "com.apple.MobileSMS": "ask", "*": "allow"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            policy.app_rule("keychain access", "com.apple.keychainaccess"),
+            Rule::Block
+        );
+        assert_eq!(
+            policy.app_rule("Messages", "com.apple.mobilesms"),
+            Rule::Ask
+        );
         assert_eq!(policy.app_rule("Notes", "com.apple.notes"), Rule::Allow);
     }
 
@@ -362,7 +447,10 @@ mod tests {
 
     #[test]
     fn an_invalid_file_blocks_instead_of_allowing() {
-        let policy = Policy { error: Some("bad".into()), ..Policy::default() };
+        let policy = Policy {
+            error: Some("bad".into()),
+            ..Policy::default()
+        };
         assert_eq!(policy.app_rule("Notes", "notes"), Rule::Block);
     }
 
@@ -370,7 +458,10 @@ mod tests {
     fn site_patterns_are_normalized_like_the_extension() {
         // The extension strips a leading "*." and trailing dots; a matcher
         // that did not would let these blocked hosts be opened outside it.
-        let policy = Policy::parse(r#"{"sites": {"*.Bank.example": "block", "mail.example.": "block", "*": "allow"}}"#).unwrap();
+        let policy = Policy::parse(
+            r#"{"sites": {"*.Bank.example": "block", "mail.example.": "block", "*": "allow"}}"#,
+        )
+        .unwrap();
         assert_eq!(policy.site_rule("bank.example"), Rule::Block);
         assert_eq!(policy.site_rule("login.bank.example"), Rule::Block);
         assert_eq!(policy.site_rule("mail.example"), Rule::Block);
@@ -396,28 +487,44 @@ mod tests {
 
     #[test]
     fn star_sets_the_site_default() {
-        let strict = Policy::parse(r#"{"sites": {"*": "block", "wikipedia.org": "allow"}}"#).unwrap();
+        let strict =
+            Policy::parse(r#"{"sites": {"*": "block", "wikipedia.org": "allow"}}"#).unwrap();
         assert_eq!(strict.site_rule("en.wikipedia.org"), Rule::Allow);
         assert_eq!(strict.site_rule("example.net"), Rule::Block);
-        assert_eq!(Policy::parse("{}").unwrap().site_rule("example.net"), Rule::Allow);
+        assert_eq!(
+            Policy::parse("{}").unwrap().site_rule("example.net"),
+            Rule::Allow
+        );
         // Order in the file does not matter; the longest pattern wins.
-        let reversed = Policy::parse(r#"{"sites": {"a.b.example": "allow", "b.example": "block"}}"#).unwrap();
+        let reversed =
+            Policy::parse(r#"{"sites": {"a.b.example": "allow", "b.example": "block"}}"#).unwrap();
         assert_eq!(reversed.site_rule("x.a.b.example"), Rule::Allow);
         assert_eq!(reversed.site_rule("c.b.example"), Rule::Block);
     }
 
     #[test]
     fn an_invalid_file_blocks_every_site() {
-        let policy = Policy { error: Some("bad".into()), ..Policy::default() };
+        let policy = Policy {
+            error: Some("bad".into()),
+            ..Policy::default()
+        };
         assert_eq!(policy.site_rule("example.com"), Rule::Block);
     }
 
     #[test]
     fn site_rules_are_forwarded_lowercased() {
-        let policy = Policy::parse(r#"{"sites": {"Bank.Example": "block", "mail.google.com": "ask"}}"#).unwrap();
+        let policy =
+            Policy::parse(r#"{"sites": {"Bank.Example": "block", "mail.google.com": "ask"}}"#)
+                .unwrap();
         assert!(policy.has_site_rules());
         assert!(policy.sites_ask());
         let rules = policy.sites_json();
-        assert!(rules.as_array().unwrap().iter().any(|rule| rule["pattern"] == "bank.example" && rule["rule"] == "block"));
+        assert!(
+            rules
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|rule| rule["pattern"] == "bank.example" && rule["rule"] == "block")
+        );
     }
 }

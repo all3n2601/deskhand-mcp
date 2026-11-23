@@ -102,15 +102,24 @@ pub fn open_resource(resource: &str, app: Option<&str>, activate: bool) -> Resul
     // in it survive the command line. Paths cannot hold `"`; a URL that does
     // is escaped so it cannot end the argument early.
     let (file, parameters) = match app {
-        Some(app) => (wide(app), Some(wide(&format!("\"{}\"", resource.replace('"', "%22"))))),
+        Some(app) => (
+            wide(app),
+            Some(wide(&format!("\"{}\"", resource.replace('"', "%22")))),
+        ),
         None => (wide(resource), None),
     };
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC,
         lpFile: PCWSTR(file.as_ptr()),
-        lpParameters: parameters.as_ref().map_or(PCWSTR::null(), |parameters| PCWSTR(parameters.as_ptr())),
-        nShow: if activate { SW_SHOWNORMAL.0 } else { SW_SHOWNOACTIVATE.0 },
+        lpParameters: parameters
+            .as_ref()
+            .map_or(PCWSTR::null(), |parameters| PCWSTR(parameters.as_ptr())),
+        nShow: if activate {
+            SW_SHOWNORMAL.0
+        } else {
+            SW_SHOWNOACTIVATE.0
+        },
         ..Default::default()
     };
     unsafe { ShellExecuteExW(&mut info) }
@@ -126,7 +135,9 @@ pub fn open_resource(resource: &str, app: Option<&str>, activate: bool) -> Resul
     // Same reason as `open`: xdg-open and desktop launchers may focus the
     // window they open, so strict mode fails closed.
     if crate::identity::background_only() {
-        return Err(crate::platform::foreground_required("open a URL or file on Linux"));
+        return Err(crate::platform::foreground_required(
+            "open a URL or file on Linux",
+        ));
     }
     let mut command = match app {
         Some(app) if Path::new(app).exists() || app.contains('/') => Command::new(app),
@@ -137,7 +148,11 @@ pub fn open_resource(resource: &str, app: Option<&str>, activate: bool) -> Resul
         }
         None => Command::new("xdg-open"),
     };
-    command.arg(resource).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+        .arg(resource)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     command
         .spawn()
         .map_err(|error| DesktopError::new(format!("could not open {resource}: {error}")))?;
@@ -154,7 +169,10 @@ pub fn open_resource(resource: &str, _app: Option<&str>, _activate: bool) -> Res
 /// A URL's scheme, lowercased.
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn scheme_of(url: &str) -> String {
-    url.split(':').next().unwrap_or_default().to_ascii_lowercase()
+    url.split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
 }
 
 /// The name of the app that opens `target` by default, for the app policy,
@@ -189,7 +207,10 @@ pub fn default_handler(target: &ResourceTarget) -> Option<String> {
     if !status.is_ok() {
         return None;
     }
-    let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    let end = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
     let name = String::from_utf16_lossy(&buffer[..end]).trim().to_string();
     (!name.is_empty()).then_some(name)
 }
@@ -208,7 +229,12 @@ pub fn default_handler(target: &ResourceTarget) -> Option<String> {
         ResourceTarget::File { path } => query(&["query", "filetype", path])?,
     };
     let desktop = query(&["query", "default", &mime])?;
-    Some(desktop.strip_suffix(".desktop").unwrap_or(&desktop).to_string())
+    Some(
+        desktop
+            .strip_suffix(".desktop")
+            .unwrap_or(&desktop)
+            .to_string(),
+    )
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -228,11 +254,17 @@ mod tests {
 
     #[test]
     fn opened_text_names_the_app_or_the_default() {
-        assert_eq!(describe_opened("https://a.example", Some("Firefox"), false), "opened https://a.example in Firefox");
+        assert_eq!(
+            describe_opened("https://a.example", Some("Firefox"), false),
+            "opened https://a.example in Firefox"
+        );
         assert_eq!(
             describe_opened("/tmp/x.pdf", None, false),
             "opened /tmp/x.pdf with the default app in the background"
         );
-        assert_eq!(describe_opened("/tmp", Some("Files"), true), "opened /tmp in Files and activated it");
+        assert_eq!(
+            describe_opened("/tmp", Some("Files"), true),
+            "opened /tmp in Files and activated it"
+        );
     }
 }

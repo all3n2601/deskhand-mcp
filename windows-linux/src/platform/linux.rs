@@ -12,20 +12,20 @@
 use std::collections::HashMap;
 
 use atspi::proxy::accessible::AccessibleProxy;
-use atspi::{connection::AccessibilityConnection, CoordType, Role, State};
+use atspi::{CoordType, Role, State, connection::AccessibilityConnection};
 use futures_lite::future::{block_on, zip};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, GetKeyboardMappingReply,
-    InputFocus, Keycode, StackMode,
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask,
+    GetKeyboardMappingReply, InputFocus, Keycode, StackMode,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use xcap::Window;
 
-use super::{Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, format_app_list};
 use super::agent_cursor::AgentCursor;
 use super::outline::{self, Bounds, Fingerprint, OcrMode, truncate};
+use super::{Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, format_app_list};
 use crate::apps;
 use crate::keys::{Key, Named};
 
@@ -87,7 +87,17 @@ struct Walk {
 
 impl Walk {
     fn new(options: StateOptions, find_dialogs: bool) -> Self {
-        Self { options, next_id: 0, visited: 0, rows: Vec::new(), skipped: 0, find_dialogs, dialogs: Vec::new(), frames: 0, cell_row: None }
+        Self {
+            options,
+            next_id: 0,
+            visited: 0,
+            rows: Vec::new(),
+            skipped: 0,
+            find_dialogs,
+            dialogs: Vec::new(),
+            frames: 0,
+            cell_row: None,
+        }
     }
 
     /// A modal dialog blocks something only when there is something behind
@@ -97,7 +107,11 @@ impl Walk {
         let top_level = self.dialogs.iter().filter(|(_, depth)| *depth == 1).count();
         let blocks = self.dialogs.iter().any(|(_, depth)| *depth > 1) || self.frames > top_level;
         let dialogs = std::mem::take(&mut self.dialogs);
-        if blocks { dialogs.into_iter().map(|(dialog, _)| dialog).collect() } else { Vec::new() }
+        if blocks {
+            dialogs.into_iter().map(|(dialog, _)| dialog).collect()
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -107,7 +121,7 @@ impl LinuxDesktop {
         // click by coordinate, and a session with no X11 can still read a tree.
         // AT-SPI starts unset and is retried lazily — a bus that appears after
         // process start must not leave accessibility permanently disabled.
-        let x11 = x11rb::connect(None).ok().map(|(conn, screen)| (conn, screen));
+        let x11 = x11rb::connect(None).ok();
         Ok(Self {
             accessibility: None,
             x11,
@@ -140,10 +154,7 @@ impl LinuxDesktop {
         })
     }
 
-    fn proxy<'a>(
-        &'a self,
-        element: &ElementRef,
-    ) -> Result<AccessibleProxy<'a>> {
+    fn proxy<'a>(&'a self, element: &ElementRef) -> Result<AccessibleProxy<'a>> {
         let connection = self.bus()?;
         // No property cache: a cached proxy subscribes to PropertiesChanged
         // and fetches every property when it is built, two extra bus round
@@ -168,16 +179,24 @@ impl LinuxDesktop {
             ))
         })?;
         let current = self.proxy(&reference).ok().and_then(|proxy| {
-            let role = block_on(proxy.get_role()).ok().filter(|role| *role != Role::Invalid)?;
+            let role = block_on(proxy.get_role())
+                .ok()
+                .filter(|role| *role != Role::Invalid)?;
             let name = block_on(proxy.name()).ok()?;
-            Some(Fingerprint { role: format!("{role:?}"), name })
+            Some(Fingerprint {
+                role: format!("{role:?}"),
+                name,
+            })
         });
         outline::check_fresh(id, &recorded, current.as_ref())?;
         Ok(reference)
     }
 
     /// A Component proxy for an element, built without a bus round trip.
-    fn component(&self, element: &ElementRef) -> Option<atspi::proxy::component::ComponentProxy<'_>> {
+    fn component(
+        &self,
+        element: &ElementRef,
+    ) -> Option<atspi::proxy::component::ComponentProxy<'_>> {
         block_on(
             atspi::proxy::component::ComponentProxy::builder(self.bus().ok()?.connection())
                 .destination(element.bus.clone())
@@ -255,10 +274,7 @@ impl LinuxDesktop {
         }
     }
 
-    fn text_proxy<'a>(
-        &'a self,
-        element: &ElementRef,
-    ) -> Result<atspi::proxy::text::TextProxy<'a>> {
+    fn text_proxy<'a>(&'a self, element: &ElementRef) -> Result<atspi::proxy::text::TextProxy<'a>> {
         block_on(
             atspi::proxy::text::TextProxy::builder(self.bus()?.connection())
                 .destination(element.bus.clone())
@@ -287,7 +303,9 @@ impl LinuxDesktop {
     fn refuses_secure_input(&self, element: &ElementRef) -> bool {
         !super::secure_field_input_allowed()
             && matches!(
-                self.proxy(element).ok().and_then(|proxy| block_on(proxy.get_role()).ok()),
+                self.proxy(element)
+                    .ok()
+                    .and_then(|proxy| block_on(proxy.get_role()).ok()),
                 Some(Role::PasswordText)
             )
     }
@@ -336,7 +354,9 @@ impl LinuxDesktop {
 
         let atom = connection
             .intern_atom(false, b"_NET_ACTIVE_WINDOW")
-            .map_err(|error| DesktopError::new(format!("could not intern _NET_ACTIVE_WINDOW: {error}")))?
+            .map_err(|error| {
+                DesktopError::new(format!("could not intern _NET_ACTIVE_WINDOW: {error}"))
+            })?
             .reply()
             .map_err(|error| {
                 DesktopError::new(format!("could not intern _NET_ACTIVE_WINDOW: {error}"))
@@ -572,27 +592,27 @@ impl LinuxDesktop {
         let shift_code = if shift {
             // Prefer Shift_L, then Shift_R — never send an unshifted key when
             // the caller asked for Shift (that types the wrong character).
-            Some(
-                match self.keycode_for(0xffe1 /* Shift_L */)? {
-                    Some((code, _)) => code,
-                    None => self
-                        .keycode_for(0xffe2 /* Shift_R */)?
-                        .map(|(code, _)| code)
-                        .ok_or_else(|| {
-                            DesktopError::new(
-                                "Shift is required for this character but no Shift key is available \
+            Some(match self.keycode_for(0xffe1 /* Shift_L */)? {
+                Some((code, _)) => code,
+                None => self
+                    .keycode_for(0xffe2 /* Shift_R */)?
+                    .map(|(code, _)| code)
+                    .ok_or_else(|| {
+                        DesktopError::new(
+                            "Shift is required for this character but no Shift key is available \
                                  on the current keyboard layout",
-                            )
-                        })?,
-                },
-            )
+                        )
+                    })?,
+            })
         } else {
             None
         };
         if let Some(code) = shift_code {
             self.key(code, true)?;
         }
-        let tapped = self.key(keycode, true).and_then(|()| self.key(keycode, false));
+        let tapped = self
+            .key(keycode, true)
+            .and_then(|()| self.key(keycode, false));
         // Always release Shift if we pressed it, even when the key tap fails.
         let released = shift_code.map(|code| self.key(code, false));
         match (tapped, released) {
@@ -665,9 +685,9 @@ impl LinuxDesktop {
             .change_keyboard_mapping(1, scratch, per as u8, &cleared)
             .map_err(|error| DesktopError::new(format!("could not restore keycode: {error}")))
             .and_then(|cookie| {
-                cookie
-                    .check()
-                    .map_err(|error| DesktopError::new(format!("could not restore keycode: {error}")))
+                cookie.check().map_err(|error| {
+                    DesktopError::new(format!("could not restore keycode: {error}"))
+                })
             })
             .and_then(|()| {
                 connection
@@ -685,7 +705,14 @@ impl LinuxDesktop {
     /// around `element`, in window coordinates (which native Wayland clients
     /// report too). Off-screen nodes are skipped with their subtrees unless
     /// `offscreen` asked for everything; nothing in a minimized window is.
-    fn walk(&mut self, walk: &mut Walk, element: &ElementRef, depth: usize, clip: Option<Bounds>, iconified: bool) -> Visit {
+    fn walk(
+        &mut self,
+        walk: &mut Walk,
+        element: &ElementRef,
+        depth: usize,
+        clip: Option<Bounds>,
+        iconified: bool,
+    ) -> Visit {
         let limits = walk.options;
         // Count every node we inspect — unnamed non-interactive parents still
         // cost D-Bus round-trips and must not bypass `max_elements`.
@@ -698,9 +725,7 @@ impl LinuxDesktop {
         // together: one round trip per element instead of five. The rectangle
         // is asked for whether or not it is used below; asking costs the app
         // little, waiting for it separately cost a round trip.
-        let component = (depth > 0)
-            .then(|| self.component(element))
-            .flatten();
+        let component = (depth > 0).then(|| self.component(element)).flatten();
         let Some((name, role, children, state, extents, screen)) = ({
             match self.proxy(element) {
                 Ok(proxy) => {
@@ -739,21 +764,48 @@ impl LinuxDesktop {
         let iconified = iconified || has(State::Iconified);
         let floats = matches!(
             role,
-            Role::Menu | Role::PopupMenu | Role::Dialog | Role::Alert | Role::FileChooser | Role::Window | Role::ToolTip
+            Role::Menu
+                | Role::PopupMenu
+                | Role::Dialog
+                | Role::Alert
+                | Role::FileChooser
+                | Role::Window
+                | Role::ToolTip
         );
         // SHOWING is VISIBLE with every ancestor visible too, which toolkits
         // clear for content scrolled out of view. An unreadable state says
         // nothing either way.
         let not_showing = state.is_some() && !has(State::Showing);
-        let row = matches!(role, Role::ListItem | Role::TreeItem | Role::TableRow | Role::TableCell);
+        let row = matches!(
+            role,
+            Role::ListItem | Role::TreeItem | Role::TableRow | Role::TableCell
+        );
         // A showing leaf that is not a row is not checked against the view:
         // its container already was, and leaves are most of a tree.
-        let bounds = if depth > 0 && (children.as_ref().is_none_or(|children| !children.is_empty()) || row || floats || not_showing) {
-            extents.map(|(x, y, width, height)| Bounds::new(f64::from(x), f64::from(y), f64::from(width), f64::from(height)))
+        let bounds = if depth > 0
+            && (children
+                .as_ref()
+                .is_none_or(|children| !children.is_empty())
+                || row
+                || floats
+                || not_showing)
+        {
+            extents.map(|(x, y, width, height)| {
+                Bounds::new(
+                    f64::from(x),
+                    f64::from(y),
+                    f64::from(width),
+                    f64::from(height),
+                )
+            })
         } else {
             None
         };
-        if depth > 0 && !limits.offscreen && !iconified && outline::is_off_screen(bounds, clip, not_showing, floats, row) {
+        if depth > 0
+            && !limits.offscreen
+            && !iconified
+            && outline::is_off_screen(bounds, clip, not_showing, floats, row)
+        {
             walk.skipped += 1;
             return Visit::Skipped;
         }
@@ -795,8 +847,12 @@ impl LinuxDesktop {
             if interactive {
                 walk.next_id += 1;
                 row.push_str(&format!("[e{}] ", walk.next_id));
-                let fingerprint = Fingerprint { role: format!("{role:?}"), name: name.clone() };
-                self.registry.insert(walk.next_id, (element.clone(), fingerprint));
+                let fingerprint = Fingerprint {
+                    role: format!("{role:?}"),
+                    name: name.clone(),
+                };
+                self.registry
+                    .insert(walk.next_id, (element.clone(), fingerprint));
             }
             row.push_str(&format!("{role:?}"));
             if !name.is_empty() {
@@ -804,8 +860,13 @@ impl LinuxDesktop {
             }
             // Screen bounds let a model fall back to coordinates when an element
             // has no usable action, and make a wrong-looking click diagnosable.
-            if interactive && let Some((x, y, width, height)) = screen.filter(|(_, _, w, h)| *w > 0 && *h > 0) {
-                let (x, y) = (f64::from(x) + f64::from(width) / 2.0, f64::from(y) + f64::from(height) / 2.0);
+            if interactive
+                && let Some((x, y, width, height)) = screen.filter(|(_, _, w, h)| *w > 0 && *h > 0)
+            {
+                let (x, y) = (
+                    f64::from(x) + f64::from(width) / 2.0,
+                    f64::from(y) + f64::from(height) / 2.0,
+                );
                 row.push_str(&format!(" @({x:.0},{y:.0})"));
             }
             // GTK tree views have no row objects: a row is a run of cells at
@@ -816,7 +877,9 @@ impl LinuxDesktop {
                 .flatten()
                 .filter(|(_, _, _, height)| *height > 0);
             let same_row = match (&walk.cell_row, cell_rect) {
-                (Some((line, top, height, _)), Some((_, y, _, h))) => *line + 1 == walk.rows.len() && *top == y && *height == h,
+                (Some((line, top, height, _)), Some((_, y, _, h))) => {
+                    *line + 1 == walk.rows.len() && *top == y && *height == h
+                }
                 _ => false,
             };
             if same_row {
@@ -833,7 +896,8 @@ impl LinuxDesktop {
                 }
             } else {
                 walk.rows.push(row);
-                walk.cell_row = cell_rect.map(|(_, y, _, h)| (walk.rows.len() - 1, y, h, vec![name.clone()]));
+                walk.cell_row =
+                    cell_rect.map(|(_, y, _, h)| (walk.rows.len() - 1, y, h, vec![name.clone()]));
             }
         }
 
@@ -848,7 +912,10 @@ impl LinuxDesktop {
         // Rows of a list come in order, so once they run past the bottom of
         // the view the rest are off screen too: count them without a D-Bus
         // round trip per row.
-        let ordered = matches!(role, Role::List | Role::ListBox | Role::Table | Role::Tree | Role::TreeTable);
+        let ordered = matches!(
+            role,
+            Role::List | Role::ListBox | Role::Table | Role::Tree | Role::TreeTable
+        );
         let mut seen_visible = false;
         // AT-SPI refuses GetChildren past 65,536 children (a 20,000-file
         // folder in a four-column tree view). Those are walked one index at a
@@ -882,7 +949,10 @@ impl LinuxDesktop {
                 break;
             }
             let reference = ElementRef {
-                bus: child.name().map(|name| name.to_string()).unwrap_or_default(),
+                bus: child
+                    .name()
+                    .map(|name| name.to_string())
+                    .unwrap_or_default(),
                 path: child.path().to_string(),
             };
             match self.walk(walk, &reference, depth + 1, clip, iconified) {
@@ -905,8 +975,11 @@ impl LinuxDesktop {
             .destination("org.a11y.atspi.Registry")
             .and_then(|builder| builder.path("/org/a11y/atspi/accessible/root"))
             .map_err(|error| DesktopError::new(format!("bad registry address: {error}")))?;
-        let root = block_on(root.cache_properties(zbus::proxy::CacheProperties::No).build())
-            .map_err(|error| DesktopError::new(format!("no a11y registry: {error}")))?;
+        let root = block_on(
+            root.cache_properties(zbus::proxy::CacheProperties::No)
+                .build(),
+        )
+        .map_err(|error| DesktopError::new(format!("no a11y registry: {error}")))?;
 
         let children = block_on(root.get_children())
             .map_err(|error| DesktopError::new(format!("could not list applications: {error}")))?;
@@ -914,7 +987,10 @@ impl LinuxDesktop {
         let mut applications = Vec::new();
         for child in children {
             let reference = ElementRef {
-                bus: child.name().map(|name| name.to_string()).unwrap_or_default(),
+                bus: child
+                    .name()
+                    .map(|name| name.to_string())
+                    .unwrap_or_default(),
                 path: child.path().to_string(),
             };
             let Ok(proxy) = self.proxy(&reference) else {
@@ -948,15 +1024,15 @@ fn match_application(
     query: &str,
 ) -> Result<(ElementRef, String, u32)> {
     let trimmed = query.trim();
-    if let Ok(pid) = trimmed.parse::<u32>() {
-        if pid != 0 {
-            if let Some(hit) = applications.iter().find(|(_, _, app_pid)| *app_pid == pid) {
-                return Ok(hit.clone());
-            }
-            return Err(DesktopError::new(format!(
-                "no app on the accessibility bus has pid {pid}"
-            )));
+    if let Ok(pid) = trimmed.parse::<u32>()
+        && pid != 0
+    {
+        if let Some(hit) = applications.iter().find(|(_, _, app_pid)| *app_pid == pid) {
+            return Ok(hit.clone());
         }
+        return Err(DesktopError::new(format!(
+            "no app on the accessibility bus has pid {pid}"
+        )));
     }
 
     let lowered = trimmed.to_lowercase();
@@ -1045,7 +1121,9 @@ fn largest_window_id_for_pid(pid: u32) -> Result<u32> {
     // `Window::all` uses X11/`xcb` when `DISPLAY` is set — do not mutate
     // `WAYLAND_DISPLAY` (UB with concurrent threads).
     let windows = std::panic::catch_unwind(Window::all)
-        .map_err(|_| DesktopError::new("window enumeration is not supported by this display server"))?
+        .map_err(|_| {
+            DesktopError::new("window enumeration is not supported by this display server")
+        })?
         .map_err(|error| DesktopError::new(format!("failed to enumerate windows: {error}")))?;
 
     let mut best: Option<(u32, u32, bool)> = None; // (area, id, minimized)
@@ -1076,7 +1154,9 @@ fn largest_window_id_for_pid(pid: u32) -> Result<u32> {
         }
     }
     best.map(|(_, id, _)| id).ok_or_else(|| {
-        DesktopError::new(format!("pid {pid} has no raisable window — it may have no UI"))
+        DesktopError::new(format!(
+            "pid {pid} has no raisable window — it may have no UI"
+        ))
     })
 }
 
@@ -1165,8 +1245,10 @@ fn to_xtest_coord(value: f64, axis: &str) -> Result<i16> {
 // AT-SPI can contain only some running apps. Keep X11-only windows available
 // for screenshots and coordinate input, even while the accessibility bus works.
 fn format_linux_app_list(accessible: Vec<(String, u32)>, windows: Vec<super::AppInfo>) -> String {
-    let accessible: Vec<(String, u32)> =
-        accessible.into_iter().filter(|(name, _)| !name.is_empty()).collect();
+    let accessible: Vec<(String, u32)> = accessible
+        .into_iter()
+        .filter(|(name, _)| !name.is_empty())
+        .collect();
     // A window whose pid the bus also reports is listed once, as the bus entry.
     let (merged, remaining): (Vec<_>, Vec<_>) = windows
         .into_iter()
@@ -1201,7 +1283,12 @@ fn format_linux_app_list(accessible: Vec<(String, u32)>, windows: Vec<super::App
         }
     }
     entries.sort_by_key(|(frontmost, line)| (!frontmost, line.to_lowercase()));
-    entries.into_iter().map(|(_, line)| line).chain(notes).collect::<Vec<_>>().join("\n")
+    entries
+        .into_iter()
+        .map(|(_, line)| line)
+        .chain(notes)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Desktop for LinuxDesktop {
@@ -1217,7 +1304,10 @@ impl Desktop for LinuxDesktop {
         if accessible.iter().all(|(name, _)| name.is_empty()) {
             return Ok(format_app_list(windows?));
         }
-        Ok(format_linux_app_list(accessible, windows.unwrap_or_default()))
+        Ok(format_linux_app_list(
+            accessible,
+            windows.unwrap_or_default(),
+        ))
     }
 
     fn resolve_pid(&mut self, app: &str) -> Result<u32> {
@@ -1256,7 +1346,9 @@ impl Desktop for LinuxDesktop {
             for dialog in dialogs {
                 if let Ok(proxy) = self.proxy(&dialog) {
                     let title = block_on(proxy.name()).unwrap_or_default();
-                    let role = block_on(proxy.get_role()).map(|role| format!("{role:?}")).unwrap_or_else(|_| "Dialog".into());
+                    let role = block_on(proxy.get_role())
+                        .map(|role| format!("{role:?}"))
+                        .unwrap_or_else(|_| "Dialog".into());
                     blockers.push(outline::dialog_label(&role, &title, None));
                 }
                 self.walk(&mut walk, &dialog, 0, None, false);
@@ -1351,7 +1443,10 @@ impl Desktop for LinuxDesktop {
         };
         for frame in frames {
             let child = ElementRef {
-                bus: frame.name().map(|name| name.to_string()).unwrap_or_default(),
+                bus: frame
+                    .name()
+                    .map(|name| name.to_string())
+                    .unwrap_or_default(),
                 path: frame.path().to_string(),
             };
             if self.grab_focus(&child).unwrap_or(false) {
@@ -1393,14 +1488,17 @@ impl Desktop for LinuxDesktop {
             // A table cell's action is "activate", which in a GTK tree view
             // is a double-click (Thunar opens the file). A single click
             // selects, so it goes through the pointer like a person's would.
-            let cell = self.registry.get(&id).is_some_and(|(_, recorded)| recorded.role == "TableCell");
+            let cell = self
+                .registry
+                .get(&id)
+                .is_some_and(|(_, recorded)| recorded.role == "TableCell");
             if click_count <= 1 && !cell {
                 // Wait for the agent pointer to land before invoking, matching Win/Mac.
                 // Skip native Wayland — AT-SPI bounds are window-relative and would mis-fly.
-                if !crate::capture::on_wayland() || self.element_is_x11_backed(&reference) {
-                    if let Ok((x, y)) = self.center(&reference) {
-                        AgentCursor::shared().press(x, y);
-                    }
+                if (!crate::capture::on_wayland() || self.element_is_x11_backed(&reference))
+                    && let Ok((x, y)) = self.center(&reference)
+                {
+                    AgentCursor::shared().press(x, y);
                 }
                 if self.invoke(&reference).is_ok() {
                     return Ok(format!("pressed e{id}"));
@@ -1501,7 +1599,10 @@ impl Desktop for LinuxDesktop {
                 return Ok(super::secure_field_handback(id));
             }
             if self.insert_text(&reference, text, false).is_ok() {
-                return Ok(format!("typed {} characters into e{id}", text.chars().count()));
+                return Ok(format!(
+                    "typed {} characters into e{id}",
+                    text.chars().count()
+                ));
             }
             // Fall back to focusing and using the keyboard. Only click when
             // focus failed — clicking a focused field can move the caret.
@@ -1546,7 +1647,7 @@ impl Desktop for LinuxDesktop {
         // under XWayland; if the first keystroke goes missing, type it twice or
         // click the field first.
         if let Ok((connection, _)) = self.x11() {
-            let _ = connection.get_input_focus().and_then(|cookie| Ok(cookie.reply()));
+            let _ = connection.get_input_focus().map(|cookie| cookie.reply());
         }
         std::thread::sleep(std::time::Duration::from_millis(60));
         for character in text.chars() {
@@ -1627,7 +1728,9 @@ impl Desktop for LinuxDesktop {
             }
             return Err(error);
         }
-        let tapped = self.key(keycode, true).and_then(|()| self.key(keycode, false));
+        let tapped = self
+            .key(keycode, true)
+            .and_then(|()| self.key(keycode, false));
         // Release modifiers even if the tap failed, or the session is left with
         // ctrl stuck down.
         for code in held.iter().rev() {
@@ -1669,7 +1772,11 @@ impl Desktop for LinuxDesktop {
             self.tap_button(button)?;
         }
         let label = format!("scrolled {direction:?} by {amount}").to_lowercase();
-        Ok(if moved { format!("{label} via cursor") } else { format!("{label} at the pointer") })
+        Ok(if moved {
+            format!("{label} via cursor")
+        } else {
+            format!("{label} at the pointer")
+        })
     }
 
     fn set_value(&mut self, element: u32, value: &str) -> Result<String> {
@@ -1705,8 +1812,7 @@ impl Desktop for LinuxDesktop {
             .map_or(total, |count| start.saturating_add(count).min(total));
 
         // Replace selection 0 when one exists; otherwise create it.
-        let applied = block_on(text.set_selection(0, start, end))
-            .unwrap_or(false)
+        let applied = block_on(text.set_selection(0, start, end)).unwrap_or(false)
             || block_on(text.add_selection(start, end))
                 .map_err(|error| DesktopError::new(format!("selection failed: {error}")))?;
         if !applied {
@@ -1721,32 +1827,41 @@ impl Desktop for LinuxDesktop {
 #[cfg(test)]
 mod tests {
     use super::{
-        char_to_keysym, match_application, modifier_keysym, named_keysym, to_xtest_coord, truncate,
-        ElementRef,
+        ElementRef, char_to_keysym, match_application, modifier_keysym, named_keysym,
+        to_xtest_coord, truncate,
     };
 
     #[test]
     fn mixed_accessibility_listing_keeps_x11_windows_and_correct_focus() {
         let window = |pid, focused| super::super::AppInfo {
-            name: "Editor".into(), id: "editor".into(), pid, windows: 1,
-            frontmost: focused, title: format!("Document {pid}"),
+            name: "Editor".into(),
+            id: "editor".into(),
+            pid,
+            windows: 1,
+            frontmost: focused,
+            title: format!("Document {pid}"),
         };
         let listing = super::format_linux_app_list(
             vec![("Editor".into(), 11), ("Panel".into(), 33)],
             vec![window(11, false), window(22, true)],
         );
         assert_eq!(listing.matches("pid=11").count(), 1, "{listing}");
-        assert!(listing.contains("pid=22  windows=1  FRONTMOST"), "{listing}");
+        assert!(
+            listing.contains("pid=22  windows=1  FRONTMOST"),
+            "{listing}"
+        );
         assert!(listing.contains("Panel  [a11y]  pid=33"), "{listing}");
         assert_eq!(listing.matches("FRONTMOST").count(), 1, "{listing}");
         let headless = super::format_linux_app_list(vec![("Panel".into(), 33)], vec![]);
         assert_eq!(headless, "Panel  [a11y]  pid=33");
-        let unknown = super::format_linux_app_list(vec![("Unknown".into(), 0)], vec![window(22, false)]);
+        let unknown =
+            super::format_linux_app_list(vec![("Unknown".into(), 0)], vec![window(22, false)]);
         assert!(unknown.contains("pid=22"));
 
         // A pid-less bus entry with the focused app's name must not take a
         // second marker from the window line that stays listed.
-        let pidless = super::format_linux_app_list(vec![("Editor".into(), 0)], vec![window(22, true)]);
+        let pidless =
+            super::format_linux_app_list(vec![("Editor".into(), 0)], vec![window(22, true)]);
         assert_eq!(pidless.matches("FRONTMOST").count(), 1, "{pidless}");
         assert!(pidless.starts_with("Editor  [editor]  pid=22"), "{pidless}");
 
@@ -1757,7 +1872,14 @@ mod tests {
         );
         let last = twins.lines().last().unwrap_or_default();
         assert!(last.starts_with("note: 2 instances of Editor"), "{twins}");
-        assert_eq!(twins.lines().filter(|line| line.starts_with("note: ")).count(), 1, "{twins}");
+        assert_eq!(
+            twins
+                .lines()
+                .filter(|line| line.starts_with("note: "))
+                .count(),
+            1,
+            "{twins}"
+        );
     }
 
     #[test]

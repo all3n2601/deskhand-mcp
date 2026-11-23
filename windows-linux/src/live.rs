@@ -32,10 +32,15 @@ pub struct LiveRequest {
 }
 
 pub enum LiveFrame {
-    Changed { capture: Capture, seq: u64 },
+    Changed {
+        capture: Capture,
+        seq: u64,
+    },
     /// Nothing new within the wait: the viewer keeps its frame. Also returned
     /// early when only the pointer moved, so the viewer can redraw it.
-    Unchanged { seq: u64 },
+    Unchanged {
+        seq: u64,
+    },
 }
 
 pub enum LiveError {
@@ -150,15 +155,21 @@ mod duplication {
 
     impl State {
         fn serve(&mut self, request: &LiveRequest) -> Result<LiveFrame, LiveError> {
-            if self
-                .unsupported
-                .is_some_and(|(display, at)| display == request.display && at.elapsed() < UNSUPPORTED_RETRY)
-            {
+            if self.unsupported.is_some_and(|(display, at)| {
+                display == request.display && at.elapsed() < UNSUPPORTED_RETRY
+            }) {
                 return Err(LiveError::Unsupported);
             }
-            let idle = self.last_request.is_some_and(|at| at.elapsed() > IDLE_RELEASE);
+            let idle = self
+                .last_request
+                .is_some_and(|at| at.elapsed() > IDLE_RELEASE);
             self.last_request = Some(Instant::now());
-            if idle || self.session.as_ref().is_some_and(|session| session.display != request.display) {
+            if idle
+                || self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.display != request.display)
+            {
                 self.close();
             }
             if self.session.is_none() {
@@ -176,8 +187,9 @@ mod duplication {
             }
 
             let deadline = Instant::now() + Duration::from_millis(u64::from(request.wait_ms));
-            let wants_newer =
-                |state: &Self| state.latest.is_none() || request.after.is_some_and(|after| state.seq <= after);
+            let wants_newer = |state: &Self| {
+                state.latest.is_none() || request.after.is_some_and(|after| state.seq <= after)
+            };
             // First pass takes whatever is already pending without waiting, so
             // even a call that does not wait returns the newest image.
             let mut timeout = Duration::ZERO;
@@ -208,10 +220,15 @@ mod duplication {
                 && *max_width == request.max_width
                 && *format == request.format
             {
-                return Ok(LiveFrame::Changed { capture: capture.clone(), seq });
+                return Ok(LiveFrame::Changed {
+                    capture: capture.clone(),
+                    seq,
+                });
             }
             let (Some(image), Some(session)) = (self.latest.clone(), self.session.as_ref()) else {
-                return Err(LiveError::Failed("the live capture has no image yet".into()));
+                return Err(LiveError::Failed(
+                    "the live capture has no image yet".into(),
+                ));
             };
             let capture = capture::finish(image, session.frame, request.max_width, request.format)?;
             self.encoded = Some((seq, request.max_width, request.format, capture.clone()));
@@ -227,25 +244,33 @@ mod duplication {
         /// A still desktop may give a fresh duplication nothing to hand over, so
         /// the first image comes from an ordinary capture instead.
         fn seed(&mut self) -> Result<(), LiveError> {
-            let Some(session) = self.session.as_ref() else { return Ok(()) };
+            let Some(session) = self.session.as_ref() else {
+                return Ok(());
+            };
             let monitors = Monitor::all().map_err(|error| LiveError::Failed(error.to_string()))?;
             let monitor = monitors
                 .get(session.display)
                 .ok_or_else(|| LiveError::Failed("the display went away".into()))?;
-            let image = monitor
-                .capture_image()
-                .map_err(|error| LiveError::Failed(format!("failed to capture display: {error}")))?;
+            let image = monitor.capture_image().map_err(|error| {
+                LiveError::Failed(format!("failed to capture display: {error}"))
+            })?;
             self.latest = Some(image);
             self.seq += 1;
             Ok(())
         }
 
         fn acquire(&mut self, timeout: Duration) -> Result<Acquired, LiveError> {
-            let Some(session) = self.session.as_mut() else { return Ok(Acquired::Nothing) };
+            let Some(session) = self.session.as_mut() else {
+                return Ok(Acquired::Nothing);
+            };
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource: Option<IDXGIResource> = None;
             let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
-            let acquired = unsafe { session.duplication.AcquireNextFrame(millis, &mut info, &mut resource) };
+            let acquired = unsafe {
+                session
+                    .duplication
+                    .AcquireNextFrame(millis, &mut info, &mut resource)
+            };
             if let Err(error) = acquired {
                 if error.code() == DXGI_ERROR_WAIT_TIMEOUT {
                     return Ok(Acquired::Nothing);
@@ -259,10 +284,15 @@ mod duplication {
                     self.session = Some(Session::open(display)?);
                     return Ok(Acquired::Nothing);
                 }
-                return Err(LiveError::Failed(format!("the live capture failed: {error}")));
+                return Err(LiveError::Failed(format!(
+                    "the live capture failed: {error}"
+                )));
             }
             let image = if info.LastPresentTime != 0 {
-                resource.map(|resource| session.copy(&resource)).transpose().map(Option::flatten)
+                resource
+                    .map(|resource| session.copy(&resource))
+                    .transpose()
+                    .map(Option::flatten)
             } else {
                 Ok(None)
             };
@@ -277,7 +307,9 @@ mod duplication {
                 }
                 Ok(None) if info.LastMouseUpdateTime != 0 => Ok(Acquired::Pointer),
                 Ok(None) => Ok(Acquired::Nothing),
-                Err(error) => Err(LiveError::Failed(format!("could not read the live frame: {error}"))),
+                Err(error) => Err(LiveError::Failed(format!(
+                    "could not read the live frame: {error}"
+                ))),
             }
         }
     }
@@ -299,10 +331,13 @@ mod duplication {
                 width: f64::from(monitor.width().unwrap_or(0)),
                 height: f64::from(monitor.height().unwrap_or(0)),
             };
-            let handle = monitor.id().map_err(|error| LiveError::Failed(error.to_string()))?;
+            let handle = monitor
+                .id()
+                .map_err(|error| LiveError::Failed(error.to_string()))?;
 
             unsafe {
-                let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|_| LiveError::Unsupported)?;
+                let factory: IDXGIFactory1 =
+                    CreateDXGIFactory1().map_err(|_| LiveError::Unsupported)?;
                 // Duplication must run on the adapter that drives the display,
                 // which on a laptop with two GPUs is not always the default.
                 let mut adapter_index = 0;
@@ -332,10 +367,13 @@ mod duplication {
                         let (Some(device), Some(context)) = (device, context) else {
                             return Err(LiveError::Unsupported);
                         };
-                        let output1: IDXGIOutput1 = output.cast().map_err(|_| LiveError::Unsupported)?;
+                        let output1: IDXGIOutput1 =
+                            output.cast().map_err(|_| LiveError::Unsupported)?;
                         // Duplication refuses processes that are not DPI aware
                         // on some builds; scope the awareness to this call.
-                        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                        let previous = SetThreadDpiAwarenessContext(
+                            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                        );
                         let duplicated = output1.DuplicateOutput(&device);
                         if !previous.is_invalid() {
                             SetThreadDpiAwarenessContext(previous);
@@ -355,14 +393,22 @@ mod duplication {
                         };
                         let duplication_desc = duplication.GetDesc();
                         let rotation = duplication_desc.Rotation;
-                        if (rotation != DXGI_MODE_ROTATION_IDENTITY && rotation != DXGI_MODE_ROTATION_UNSPECIFIED)
+                        if (rotation != DXGI_MODE_ROTATION_IDENTITY
+                            && rotation != DXGI_MODE_ROTATION_UNSPECIFIED)
                             || duplication_desc.ModeDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
                         {
                             // A rotated or HDR desktop arrives in a layout the
                             // copy below does not convert.
                             return Err(LiveError::Unsupported);
                         }
-                        return Ok(Session { display, frame, device, context, duplication, staging: None });
+                        return Ok(Session {
+                            display,
+                            frame,
+                            device,
+                            context,
+                            duplication,
+                            staging: None,
+                        });
                     }
                 }
             }
@@ -375,7 +421,11 @@ mod duplication {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             unsafe { texture.GetDesc(&mut desc) };
             let (width, height) = (desc.Width, desc.Height);
-            if self.staging.as_ref().is_none_or(|(_, w, h)| *w != width || *h != height) {
+            if self
+                .staging
+                .as_ref()
+                .is_none_or(|(_, w, h)| *w != width || *h != height)
+            {
                 let staging_desc = D3D11_TEXTURE2D_DESC {
                     MipLevels: 1,
                     ArraySize: 1,
@@ -386,15 +436,23 @@ mod duplication {
                     ..desc
                 };
                 let mut staging = None;
-                unsafe { self.device.CreateTexture2D(&staging_desc, None, Some(&mut staging))? };
-                let Some(staging) = staging else { return Ok(None) };
+                unsafe {
+                    self.device
+                        .CreateTexture2D(&staging_desc, None, Some(&mut staging))?
+                };
+                let Some(staging) = staging else {
+                    return Ok(None);
+                };
                 self.staging = Some((staging, width, height));
             }
-            let Some((staging, _, _)) = self.staging.as_ref() else { return Ok(None) };
+            let Some((staging, _, _)) = self.staging.as_ref() else {
+                return Ok(None);
+            };
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             unsafe {
                 self.context.CopyResource(staging, &texture);
-                self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+                self.context
+                    .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             }
             let row_bytes = width as usize * 4;
             let mut rgba = vec![0u8; row_bytes * height as usize];
@@ -406,23 +464,30 @@ mod duplication {
                     )
                 };
                 // BGRA to RGBA. The duplicated alpha is not meaningful.
-                for (to, from) in target.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
-                    to.copy_from_slice(&[from[2], from[1], from[0], 255]);
+                let (to_pixels, _) = target.as_chunks_mut::<4>();
+                let (from_pixels, _) = source.as_chunks::<4>();
+                for (to, from) in to_pixels.iter_mut().zip(from_pixels) {
+                    *to = [from[2], from[1], from[0], 255];
                 }
             }
             unsafe { self.context.Unmap(staging, 0) };
             Ok(RgbaImage::from_raw(width, height, rgba))
         }
     }
-
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn live_line_is_the_json_the_viewer_parses() {
-        assert_eq!(super::live_line(12, true), r#"live: {"seq":12,"changed":true}"#);
-        assert_eq!(super::live_line(0, false), r#"live: {"seq":0,"changed":false}"#);
+        assert_eq!(
+            super::live_line(12, true),
+            r#"live: {"seq":12,"changed":true}"#
+        );
+        assert_eq!(
+            super::live_line(0, false),
+            r#"live: {"seq":0,"changed":false}"#
+        );
     }
 
     #[cfg(not(windows))]
@@ -436,6 +501,9 @@ mod tests {
             wait_ms: 0,
             pointer: false,
         };
-        assert!(matches!(super::frame(&request), Err(super::LiveError::Unsupported)));
+        assert!(matches!(
+            super::frame(&request),
+            Err(super::LiveError::Unsupported)
+        ));
     }
 }

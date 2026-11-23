@@ -115,10 +115,7 @@ impl AgentCursor {
         if !ENABLED.load(Ordering::Relaxed) {
             return;
         }
-        let used = LAST_POINT
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false);
+        let used = LAST_POINT.lock().map(|g| g.is_some()).unwrap_or(false);
         if !used {
             return;
         }
@@ -209,11 +206,7 @@ fn move_no_wait(x: f64, y: f64) {
     if let Ok(mut last) = LAST_POINT.lock() {
         *last = Some((x, y));
     }
-    post(Cmd::Move {
-        x,
-        y,
-        press: false,
-    });
+    post(Cmd::Move { x, y, press: false });
 }
 
 /// Approximate flight time for the curved path so clicks wait until landing.
@@ -330,7 +323,6 @@ fn ui_thread(rx: Receiver<Cmd>) {
                 .iter()
                 .flat_map(|d| d.visuals.iter().map(move |v| (d.depth, *v)))
                 .find(|(_, v)| v.visual_id == screen.root_visual)
-                .map(|(d, v)| (d, v))
                 .unwrap_or((
                     screen.root_depth,
                     Visualtype {
@@ -408,15 +400,7 @@ fn ui_thread(rx: Receiver<Cmd>) {
     // override-redirect window would eat clicks under the hotspot — fail closed.
     if conn.shape_query_version().is_err()
         || conn
-            .shape_rectangles(
-                SO::SET,
-                SK::INPUT,
-                ClipOrdering::UNSORTED,
-                win,
-                0,
-                0,
-                &[],
-            )
+            .shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, win, 0, 0, &[])
             .is_err()
     {
         let _ = conn.destroy_window(win);
@@ -494,9 +478,7 @@ fn ui_thread(rx: Receiver<Cmd>) {
         // Swallow X events so the queue does not fill. A connection error means
         // the overlay can never recover — clear UI_LIVE so callers stop waiting.
         match overlay.conn.poll_for_event() {
-            Ok(Some(_)) => {
-                while overlay.conn.poll_for_event().ok().flatten().is_some() {}
-            }
+            Ok(Some(_)) => while overlay.conn.poll_for_event().ok().flatten().is_some() {},
             Ok(None) => {}
             Err(_) => {
                 UI_LIVE.store(false, Ordering::Relaxed);
@@ -533,9 +515,7 @@ fn drain_forever(rx: Receiver<Cmd>) {
     while rx.recv().is_ok() {}
 }
 
-fn find_argb_visual(
-    screen: &x11rb::protocol::xproto::Screen,
-) -> Option<(u8, Visualtype)> {
+fn find_argb_visual(screen: &x11rb::protocol::xproto::Screen) -> Option<(u8, Visualtype)> {
     for depth in &screen.allowed_depths {
         if depth.depth != 32 {
             continue;
@@ -773,7 +753,15 @@ fn present(overlay: &mut Overlay, alpha: f64) {
         let b8 = (b * a_scale).round().clamp(0.0, 255.0) as u8;
         let a8 = a.round().clamp(0.0, 255.0) as u8;
 
-        let pixel = pack_pixel(r8, g8, b8, a8, &overlay.visual, overlay.argb, overlay.byte_order);
+        let pixel = pack_pixel(
+            r8,
+            g8,
+            b8,
+            a8,
+            &overlay.visual,
+            overlay.argb,
+            overlay.byte_order,
+        );
         let dest = &mut overlay.put_buf[i * bpp..i * bpp + bpp.min(4)];
         let take = dest.len().min(4);
         dest.copy_from_slice(&pixel[..take]);
@@ -863,11 +851,7 @@ fn apply_alpha_bounding_shape(overlay: &mut Overlay, a_scale: f64) {
             if a < 8.0 {
                 continue;
             }
-            let bit = if msb_first {
-                7 - (x % 8)
-            } else {
-                x % 8
-            };
+            let bit = if msb_first { 7 - (x % 8) } else { x % 8 };
             bits[y * stride + x / 8] |= 1 << bit;
         }
     }
@@ -884,14 +868,9 @@ fn apply_alpha_bounding_shape(overlay: &mut Overlay, a_scale: f64) {
         1,
         &bits,
     );
-    let _ = overlay.conn.shape_mask(
-        SO::SET,
-        SK::BOUNDING,
-        overlay.win,
-        0,
-        0,
-        pixmap,
-    );
+    let _ = overlay
+        .conn
+        .shape_mask(SO::SET, SK::BOUNDING, overlay.win, 0, 0, pixmap);
     let _ = overlay.conn.free_gc(mask_gc);
     let _ = overlay.conn.free_pixmap(pixmap);
 }
@@ -916,8 +895,9 @@ fn pack_pixel(
     argb: bool,
     byte_order: ImageOrder,
 ) -> [u8; 4] {
-    let mut pixel =
-        place_component(r, visual.red_mask) | place_component(g, visual.green_mask) | place_component(b, visual.blue_mask);
+    let mut pixel = place_component(r, visual.red_mask)
+        | place_component(g, visual.green_mask)
+        | place_component(b, visual.blue_mask);
     if argb {
         let alpha_mask = !(visual.red_mask | visual.green_mask | visual.blue_mask);
         pixel |= place_component(a, alpha_mask);

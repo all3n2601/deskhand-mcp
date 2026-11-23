@@ -43,10 +43,18 @@ pub fn run(args: &[String]) -> i32 {
         Ok(report) => {
             let registered = report["registered"].as_array().map_or(0, Vec::len);
             println!("{report}");
-            for problem in report["problems"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            for problem in report["problems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
                 eprintln!("deskhand: warning: {problem}");
             }
-            if report["problems"].as_array().is_some_and(|problems| !problems.is_empty()) {
+            if report["problems"]
+                .as_array()
+                .is_some_and(|problems| !problems.is_empty())
+            {
                 eprintln!("deskhand: run `deskhand check-native-host` for the full lookup");
             }
             if registered == 0 {
@@ -103,7 +111,9 @@ fn install(identity: &Identity, binary: &Path) -> Result<Value, String> {
     // the way Chrome does, without starting anything, so an app that installs
     // on every launch stays quick.
     let problems = match identity.extension_ids.first() {
-        Some(extension_id) if !registered.is_empty() => crate::host_check::check(identity, extension_id, false).problems,
+        Some(extension_id) if !registered.is_empty() => {
+            crate::host_check::check(identity, extension_id, false).problems
+        }
         _ => Vec::new(),
     };
     Ok(json!({
@@ -123,7 +133,12 @@ fn install(identity: &Identity, binary: &Path) -> Result<Value, String> {
 fn claimed_by_another_host(existing: Option<&str>, wrapper: &Path) -> bool {
     let Some(path) = existing
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .and_then(|manifest| manifest.get("path").and_then(Value::as_str).map(PathBuf::from))
+        .and_then(|manifest| {
+            manifest
+                .get("path")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+        })
         .filter(|path| !path.as_os_str().is_empty())
     else {
         return false;
@@ -143,7 +158,8 @@ fn write_if_changed(path: &Path, contents: &str) -> Result<(), String> {
     if std::fs::read_to_string(path).is_ok_and(|current| current == contents) {
         return Ok(());
     }
-    std::fs::write(path, contents).map_err(|error| format!("cannot write {}: {error}", path.display()))
+    std::fs::write(path, contents)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 #[cfg(unix)]
@@ -189,7 +205,12 @@ fn register(
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .ok_or("HOME is not set")?;
     let mut registered = Vec::new();
-    for browser in ["google-chrome", "google-chrome-beta", "google-chrome-unstable", "chromium"] {
+    for browser in [
+        "google-chrome",
+        "google-chrome-beta",
+        "google-chrome-unstable",
+        "chromium",
+    ] {
         let root = config.join(browser);
         if !root.is_dir() {
             continue;
@@ -273,7 +294,10 @@ pub(crate) fn registry_default(key: &str, view: Option<&str>) -> Option<String> 
     args.extend(view.as_deref());
     reg_query(&args)?
         .lines()
-        .find_map(|line| line.split_once("REG_SZ").map(|(_, value)| value.trim().to_string()))
+        .find_map(|line| {
+            line.split_once("REG_SZ")
+                .map(|(_, value)| value.trim().to_string())
+        })
         .filter(|value| !value.is_empty())
 }
 
@@ -281,7 +305,9 @@ pub(crate) fn registry_default(key: &str, view: Option<&str>) -> Option<String> 
 /// it (DWORDs as `0x1`). Empty when the key does not exist.
 #[cfg(windows)]
 pub(crate) fn registry_values(key: &str) -> Vec<(String, String)> {
-    let Some(text) = reg_query(&["query", key]) else { return Vec::new() };
+    let Some(text) = reg_query(&["query", key]) else {
+        return Vec::new();
+    };
     text.lines()
         .filter_map(|line| {
             // "    name    REG_TYPE    data"; names and data may hold spaces.
@@ -317,14 +343,18 @@ mod tests {
         let ours = dir.join("ours");
         let theirs = dir.join("theirs");
         std::fs::write(&theirs, "#!/bin/sh\n").unwrap();
-        let manifest = |path: &Path| json!({ "name": "x", "path": path.to_string_lossy() }).to_string();
+        let manifest =
+            |path: &Path| json!({ "name": "x", "path": path.to_string_lossy() }).to_string();
         // Another app's live wrapper: hands off.
         assert!(claimed_by_another_host(Some(&manifest(&theirs)), &ours));
         // Already ours, never registered, unreadable, or left by an uninstalled app: take it.
         assert!(!claimed_by_another_host(Some(&manifest(&ours)), &ours));
         assert!(!claimed_by_another_host(None, &ours));
         assert!(!claimed_by_another_host(Some("not json"), &ours));
-        assert!(!claimed_by_another_host(Some(&manifest(&dir.join("gone"))), &ours));
+        assert!(!claimed_by_another_host(
+            Some(&manifest(&dir.join("gone"))),
+            &ours
+        ));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -340,7 +370,9 @@ mod tests {
         .unwrap();
         let text = std::fs::read_to_string(&wrapper).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        assert!(text.starts_with("#!/bin/sh\nexec '/Applications/It'\\''s An App.app/bin/deskhand' --profile '"));
+        assert!(text.starts_with(
+            "#!/bin/sh\nexec '/Applications/It'\\''s An App.app/bin/deskhand' --profile '"
+        ));
         assert!(text.trim_end().ends_with("profile.json' native-host"));
     }
 

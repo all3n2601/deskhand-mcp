@@ -85,7 +85,7 @@ pub fn recognize(image: &RgbaImage, frame: &CaptureFrame) -> Result<Vec<OcrText>
 /// Copy RGBA pixels into a BGRA `SoftwareBitmap`, the format the engine reads.
 fn software_bitmap(image: &RgbaImage) -> windows::core::Result<SoftwareBitmap> {
     let mut bgra = image.as_raw().clone();
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0.iter_mut() {
         pixel.swap(0, 2);
     }
     let writer = DataWriter::new()?;

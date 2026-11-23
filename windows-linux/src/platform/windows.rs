@@ -13,36 +13,37 @@ use uiautomation::UIElement;
 use uiautomation::core::{UICacheRequest, UICondition};
 use uiautomation::inputs::{Mouse, MouseButton};
 use uiautomation::patterns::{
-    UIInvokePattern, UIScrollPattern, UISelectionItemPattern, UITextPattern, UITogglePattern, UIValuePattern,
+    UIInvokePattern, UIScrollPattern, UISelectionItemPattern, UITextPattern, UITogglePattern,
+    UIValuePattern,
 };
 use uiautomation::types::{Handle, Point as UIPoint, ScrollAmount, TreeScope, UIProperty};
 use uiautomation::variants::Variant;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::core::BOOL;
 use windows::Win32::Graphics::Gdi::{
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
-};
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
-    SetProcessDpiAwarenessContext,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow,
+    ScreenToClient,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
+    MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    IsWindowEnabled, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
-    MOUSE_EVENT_FLAGS, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL,
-    MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanW,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, IsWindowEnabled, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChildWindowFromPointEx, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, EnumWindows, GW_OWNER, GetClassNameW,
-    GA_ROOT, GA_ROOTOWNER, GetAncestor, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible,
-    GetForegroundWindow, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SW_RESTORE,
-    SendMessageTimeoutW, WM_NULL,
-    SetForegroundWindow, ShowWindow, WindowFromPoint, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, GWL_STYLE,
+    CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, ChildWindowFromPointEx, EnumWindows, GA_ROOT,
+    GA_ROOTOWNER, GW_OWNER, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow,
+    GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SW_RESTORE,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WindowFromPoint,
 };
+use windows::core::BOOL;
 
 use super::agent_cursor::AgentCursor;
 use super::outline::{self, Bounds, Fingerprint, Listed, OcrMode, OcrText, truncate};
@@ -59,15 +60,27 @@ const WHEEL_DELTA: i32 = 120;
 enum Entry {
     /// An accessibility element, with what it was when listed and the
     /// top-level window it lives in.
-    Element { element: UIElement, fingerprint: Fingerprint, window: HWND },
+    Element {
+        element: UIElement,
+        fingerprint: Fingerprint,
+        window: HWND,
+    },
     /// A line of on-screen text OCR found in `window`, acted on at its centre.
     Ocr { center: (f64, f64), window: HWND },
 }
 
 /// A registry entry that passed the freshness check.
 enum Target {
-    Element { element: UIElement, window: HWND, minimized: bool },
-    Ocr { x: f64, y: f64, window: HWND },
+    Element {
+        element: UIElement,
+        window: HWND,
+        minimized: bool,
+    },
+    Ocr {
+        x: f64,
+        y: f64,
+        window: HWND,
+    },
 }
 
 pub struct WindowsDesktop {
@@ -156,13 +169,23 @@ impl WindowsDesktop {
     fn batch_request(automation: &UIAutomation) -> Option<Batch> {
         let request = Self::property_request(automation)?;
         // Rows as `Node::is_row` defines them: ListItem, TreeItem, DataItem.
-        let row_type = |id: i32| automation.create_property_condition(UIProperty::ControlType, Variant::from(id), None);
-        let rows = automation.create_or_condition(
-            automation.create_or_condition(row_type(50007).ok()?, row_type(50024).ok()?).ok()?,
-            row_type(50029).ok()?,
-        ).ok()?;
-        let offscreen = || automation.create_property_condition(UIProperty::IsOffscreen, Variant::from(true), None);
-        let hidden_rows = automation.create_and_condition(offscreen().ok()?, rows).ok()?;
+        let row_type = |id: i32| {
+            automation.create_property_condition(UIProperty::ControlType, Variant::from(id), None)
+        };
+        let rows = automation
+            .create_or_condition(
+                automation
+                    .create_or_condition(row_type(50007).ok()?, row_type(50024).ok()?)
+                    .ok()?,
+                row_type(50029).ok()?,
+            )
+            .ok()?;
+        let offscreen = || {
+            automation.create_property_condition(UIProperty::IsOffscreen, Variant::from(true), None)
+        };
+        let hidden_rows = automation
+            .create_and_condition(offscreen().ok()?, rows)
+            .ok()?;
         let without_hidden_rows = automation.create_not_condition(hidden_rows.clone()).ok()?;
         Some(Batch {
             request,
@@ -182,11 +205,23 @@ impl WindowsDesktop {
             ))
         })?;
         match entry {
-            Entry::Ocr { center, window } => Ok(Target::Ocr { x: center.0, y: center.1, window: *window }),
-            Entry::Element { element, fingerprint, window } => {
+            Entry::Ocr { center, window } => Ok(Target::Ocr {
+                x: center.0,
+                y: center.1,
+                window: *window,
+            }),
+            Entry::Element {
+                element,
+                fingerprint,
+                window,
+            } => {
                 // A destroyed window's controls can still answer from a
                 // proxy's cache, so check the window itself first.
-                let current = if unsafe { IsWindow(Some(*window)) }.as_bool() { Self::fingerprint(element) } else { None };
+                let current = if unsafe { IsWindow(Some(*window)) }.as_bool() {
+                    Self::fingerprint(element)
+                } else {
+                    None
+                };
                 outline::check_fresh(id, fingerprint, current.as_ref())?;
                 Ok(Target::Element {
                     element: element.clone(),
@@ -201,7 +236,10 @@ impl WindowsDesktop {
     fn fingerprint(element: &UIElement) -> Option<Fingerprint> {
         let role = element.get_control_type().ok()?;
         let name = element.get_name().ok()?;
-        Some(Fingerprint { role: format!("{role:?}"), name })
+        Some(Fingerprint {
+            role: format!("{role:?}"),
+            name,
+        })
     }
 
     /// Where a coordinate action aims at a resolved target.
@@ -210,8 +248,12 @@ impl WindowsDesktop {
             Target::Ocr { x, y, window } => (*x, *y, *window),
             // A minimized window's controls sit far off screen: a click there
             // would land on whatever is actually at those coordinates.
-            Target::Element { minimized: true, .. } => return Err(outline::minimized_error(id)),
-            Target::Element { element, window, .. } => {
+            Target::Element {
+                minimized: true, ..
+            } => return Err(outline::minimized_error(id)),
+            Target::Element {
+                element, window, ..
+            } => {
                 let (x, y) = Self::center(element)?;
                 Self::check_on_screen(id, *window, x, y)?;
                 (x, y, *window)
@@ -228,8 +270,8 @@ impl WindowsDesktop {
     /// refuse instead of reporting a click that never reached the control (#32).
     fn check_on_screen(id: u32, window: HWND, x: f64, y: f64) -> Result<()> {
         let mut rect = RECT::default();
-        let in_window = unsafe { GetWindowRect(window, &mut rect) }.is_ok()
-            && point_in_rect(x, y, &rect);
+        let in_window =
+            unsafe { GetWindowRect(window, &mut rect) }.is_ok() && point_in_rect(x, y, &rect);
         if in_window && on_display(x, y) {
             return Ok(());
         }
@@ -239,7 +281,11 @@ impl WindowsDesktop {
              on purpose (such as a hidden text input behind a canvas). Scroll it into view and call get_app_state \
              again, click the visible content it belongs to, or reach it through accessibility: type_text or \
              set_value with element_id focus the control itself",
-            if on_display(x, y) { "" } else { " and off every display" }
+            if on_display(x, y) {
+                ""
+            } else {
+                " and off every display"
+            }
         )))
     }
 
@@ -252,7 +298,12 @@ impl WindowsDesktop {
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
             pid
         };
-        let at = unsafe { WindowFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) };
+        let at = unsafe {
+            WindowFromPoint(POINT {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            })
+        };
         if at.0.is_null() {
             return Ok(());
         }
@@ -367,12 +418,7 @@ impl WindowsDesktop {
             pid,
             found: Vec::new(),
         };
-        let _ = unsafe {
-            EnumWindows(
-                Some(visit),
-                LPARAM(&mut search as *mut Search as isize),
-            )
-        };
+        let _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize)) };
         search.found
     }
 
@@ -449,7 +495,12 @@ impl WindowsDesktop {
     /// Top-level window under a screen point, unless it is one of ours (the
     /// agent pointer overlay).
     fn root_at(x: f64, y: f64) -> Option<HWND> {
-        let at = unsafe { WindowFromPoint(POINT { x: x.round() as i32, y: y.round() as i32 }) };
+        let at = unsafe {
+            WindowFromPoint(POINT {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            })
+        };
         if at.0.is_null() {
             return None;
         }
@@ -464,7 +515,9 @@ impl WindowsDesktop {
     /// the user's keys are held until then. With no known target the keys go
     /// wherever focus already is, as before.
     fn borrow_foreground(&mut self, window: Option<HWND>, previous: HWND) -> Result<Option<Lent>> {
-        let Some(window) = window else { return Ok(None) };
+        let Some(window) = window else {
+            return Ok(None);
+        };
         if !unsafe { IsWindow(Some(window)) }.as_bool() {
             self.input_window = None;
             return Ok(None);
@@ -490,7 +543,10 @@ impl WindowsDesktop {
         }
         // Let the window finish activating so the first keys reach its focused control.
         settle_activation(window, 20);
-        Ok(Some(Lent { previous, _held: held }))
+        Ok(Some(Lent {
+            previous,
+            _held: held,
+        }))
     }
 
     /// `bring_forward`, then UI Automation's focus as a fallback: UIA can
@@ -499,7 +555,10 @@ impl WindowsDesktop {
         if bring_forward(window) {
             return true;
         }
-        if let Ok(element) = self.automation.element_from_handle(Handle::from(window.0 as isize)) {
+        if let Ok(element) = self
+            .automation
+            .element_from_handle(Handle::from(window.0 as isize))
+        {
             let _ = element.set_focus();
         }
         unsafe { GetForegroundWindow() == window }
@@ -516,13 +575,14 @@ impl WindowsDesktop {
             let settle = (40 + keys as u64 / 4).min(1500);
             std::thread::sleep(std::time::Duration::from_millis(settle));
         }
-        if !lent.previous.0.is_null() && unsafe { IsWindow(Some(lent.previous)) }.as_bool() {
-            if self.activate(lent.previous) {
-                // Keys that reach a window before it has handled its
-                // activation can be lost or land before its caret is restored;
-                // keep holding the user's until it has.
-                settle_activation(lent.previous, 80);
-            }
+        if !lent.previous.0.is_null()
+            && unsafe { IsWindow(Some(lent.previous)) }.as_bool()
+            && self.activate(lent.previous)
+        {
+            // Keys that reach a window before it has handled its
+            // activation can be lost or land before its caret is restored;
+            // keep holding the user's until it has.
+            settle_activation(lent.previous, 80);
         }
     }
 
@@ -577,7 +637,14 @@ impl WindowsDesktop {
         let input = INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
-                mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
             },
         };
         if unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) } == 0 {
@@ -643,20 +710,22 @@ impl WindowsDesktop {
         }
         let client = |x: i32, y: i32| {
             let mut point = POINT { x, y };
-            unsafe { ScreenToClient(hwnd, &mut point) }.as_bool().then(|| {
-                let point = message_point(hwnd, point);
-                Self::pack_client_lparam(point.x, point.y)
-            })
+            unsafe { ScreenToClient(hwnd, &mut point) }
+                .as_bool()
+                .then(|| {
+                    let point = message_point(hwnd, point);
+                    Self::pack_client_lparam(point.x, point.y)
+                })
         };
         let (Some(down_at), Some(up_at)) = (client(start.0, start.1), client(end.0, end.1)) else {
             return false;
         };
         const MK_LBUTTON: usize = 0x0001;
-        let post = |message, wparam: usize, lparam| unsafe {
-            PostMessageW(Some(hwnd), message, WPARAM(wparam), lparam)
-        }
-        .is_ok();
-        let mut delivered = post(WM_MOUSEMOVE, 0, down_at) && post(WM_LBUTTONDOWN, MK_LBUTTON, down_at);
+        let post = |message, wparam: usize, lparam| {
+            unsafe { PostMessageW(Some(hwnd), message, WPARAM(wparam), lparam) }.is_ok()
+        };
+        let mut delivered =
+            post(WM_MOUSEMOVE, 0, down_at) && post(WM_LBUTTONDOWN, MK_LBUTTON, down_at);
         let steps = 12;
         for step in 1..=steps {
             let t = f64::from(step) / f64::from(steps);
@@ -762,17 +831,25 @@ impl WindowsDesktop {
         if node.in_tree {
             // Fetched with the window. Hidden rows are among them, and the
             // walk skips and counts them one by one.
-            let found = element.get_cached_children().map(|found| found.into_iter().map(Node::in_tree).collect());
+            let found = element
+                .get_cached_children()
+                .map(|found| found.into_iter().map(Node::in_tree).collect());
             return (found.unwrap_or_default(), 0);
         }
         if let Some(batch) = &self.batch {
             if skip_hidden_rows
-                && let Ok(found) = element.find_all_build_cache(TreeScope::Children, &batch.without_hidden_rows, &batch.request)
+                && let Ok(found) = element.find_all_build_cache(
+                    TreeScope::Children,
+                    &batch.without_hidden_rows,
+                    &batch.request,
+                )
             {
                 // Counting needs no properties, which is what makes it cheap:
                 // 3,000 ListBox rows count in about a fifth of the time it
                 // takes to fetch them.
-                let hidden = element.find_all(TreeScope::Children, &batch.hidden_rows).map_or(0, |rows| rows.len());
+                let hidden = element
+                    .find_all(TreeScope::Children, &batch.hidden_rows)
+                    .map_or(0, |rows| rows.len());
                 return (found.into_iter().map(Node::cached).collect(), hidden);
             }
             // A provider that cannot answer FindAll has no children to offer
@@ -800,19 +877,35 @@ impl WindowsDesktop {
     fn window_node(&self, window: HWND) -> Option<Node> {
         let handle = Handle::from(window.0 as isize);
         if let Some(batch) = &self.batch {
-            if let Ok(element) = self.automation.element_from_handle_build_cache(handle, &batch.tree) {
+            if let Ok(element) = self
+                .automation
+                .element_from_handle_build_cache(handle, &batch.tree)
+            {
                 return Some(Node::in_tree(element));
             }
-            if let Ok(element) = self.automation.element_from_handle_build_cache(handle, &batch.request) {
+            if let Ok(element) = self
+                .automation
+                .element_from_handle_build_cache(handle, &batch.request)
+            {
                 return Some(Node::cached(element));
             }
         }
-        self.automation.element_from_handle(Handle::from(window.0 as isize)).ok().map(Node::live)
+        self.automation
+            .element_from_handle(Handle::from(window.0 as isize))
+            .ok()
+            .map(Node::live)
     }
 
     /// Render one element as an outline row, registering it when it is
     /// interactive enough to be worth an id.
-    fn describe(&mut self, walk: &mut Walk, node: &Node, depth: usize, window: HWND, chrome: bool) -> Option<String> {
+    fn describe(
+        &mut self,
+        walk: &mut Walk,
+        node: &Node,
+        depth: usize,
+        window: HWND,
+        chrome: bool,
+    ) -> Option<String> {
         let control_type = node.control_type.as_str();
         // Rows with nothing to say are noise in an already large tree.
         if node.name.is_empty() && node.value.is_none() && control_type == "Pane" {
@@ -860,7 +953,10 @@ impl WindowsDesktop {
                 walk.next_id,
                 Entry::Element {
                     element: node.element.clone(),
-                    fingerprint: Fingerprint { role: node.control_type.clone(), name: node.name.clone() },
+                    fingerprint: Fingerprint {
+                        role: node.control_type.clone(),
+                        name: node.name.clone(),
+                    },
                     window,
                 },
             );
@@ -882,14 +978,26 @@ impl WindowsDesktop {
     fn walk_root(&mut self, walk: &mut Walk, root: &Node, window: &WindowInfo) {
         // A minimized window reports every control as off screen, so nothing
         // is left out of one.
-        let clip = if window.minimized { None } else { root.bounds.filter(Bounds::has_area) };
+        let clip = if window.minimized {
+            None
+        } else {
+            root.bounds.filter(Bounds::has_area)
+        };
         self.walk(walk, root, 0, clip, window, false);
     }
 
     /// `clip` is the visible part of the window and the scroll containers
     /// around `node`. Children outside it are skipped with their subtrees,
     /// unless `offscreen` asked for everything.
-    fn walk(&mut self, walk: &mut Walk, node: &Node, depth: usize, clip: Option<Bounds>, window: &WindowInfo, chrome: bool) {
+    fn walk(
+        &mut self,
+        walk: &mut Walk,
+        node: &Node,
+        depth: usize,
+        clip: Option<Bounds>,
+        window: &WindowInfo,
+        chrome: bool,
+    ) {
         let limits = walk.options;
         if depth > limits.max_depth || walk.rows.len() >= limits.max_elements {
             return;
@@ -927,7 +1035,15 @@ impl WindowsDesktop {
                 ));
                 return;
             }
-            if prune && outline::is_off_screen(child.bounds, clip, child.offscreen, child.floats(), child.is_row()) {
+            if prune
+                && outline::is_off_screen(
+                    child.bounds,
+                    clip,
+                    child.offscreen,
+                    child.floats(),
+                    child.is_row(),
+                )
+            {
                 walk.skipped += 1;
                 continue;
             }
@@ -985,7 +1101,8 @@ impl WindowsDesktop {
     /// Run OCR on one of `pid`'s windows (the largest when `window` is None).
     fn read_text(pid: u32, window: Option<HWND>) -> std::result::Result<Vec<OcrText>, String> {
         let wanted = window.map(|window| window.0 as usize as u32);
-        let (image, frame) = crate::capture::capture_window_image(pid, wanted).map_err(|error| error.0)?;
+        let (image, frame) =
+            crate::capture::capture_window_image(pid, wanted).map_err(|error| error.0)?;
         super::ocr::recognize(&image, &frame)
     }
 }
@@ -1013,7 +1130,12 @@ struct Node {
 /// WindowPattern says it is not modal: Chrome exposes every web
 /// `role="dialog"` that way, and a cookie banner or a toast that is a
 /// non-modal dialog blocks nothing, so it must not hide the page (#44).
-fn is_blocking_dialog(control_type: &str, window_pattern: bool, modal: bool, is_dialog: bool) -> bool {
+fn is_blocking_dialog(
+    control_type: &str,
+    window_pattern: bool,
+    modal: bool,
+    is_dialog: bool,
+) -> bool {
     if window_pattern {
         modal && (control_type == "Window" || is_dialog)
     } else {
@@ -1022,7 +1144,10 @@ fn is_blocking_dialog(control_type: &str, window_pattern: bool, modal: bool, is_
 }
 
 fn variant_bool(value: uiautomation::Result<Variant>) -> bool {
-    value.ok().and_then(|value| TryInto::<bool>::try_into(value).ok()).unwrap_or(false)
+    value
+        .ok()
+        .and_then(|value| TryInto::<bool>::try_into(value).ok())
+        .unwrap_or(false)
 }
 
 fn bounds_of(rect: uiautomation::Result<uiautomation::types::Rect>) -> Option<Bounds> {
@@ -1058,7 +1183,9 @@ impl Node {
             enabled: element.is_cached_enabled().ok(),
             offscreen: element.is_cached_offscreen().unwrap_or(false),
             bounds: bounds_of(element.get_cached_bounding_rectangle()),
-            scrolls: variant_bool(element.get_cached_property_value(UIProperty::IsScrollPatternAvailable)),
+            scrolls: variant_bool(
+                element.get_cached_property_value(UIProperty::IsScrollPatternAvailable),
+            ),
             dialog,
             in_tree: false,
             control_type,
@@ -1067,7 +1194,10 @@ impl Node {
     }
 
     fn in_tree(element: UIElement) -> Self {
-        Self { in_tree: true, ..Self::cached(element) }
+        Self {
+            in_tree: true,
+            ..Self::cached(element)
+        }
     }
 
     fn live(element: UIElement) -> Self {
@@ -1100,7 +1230,10 @@ impl Node {
     }
 
     fn is_row(&self) -> bool {
-        matches!(self.control_type.as_str(), "ListItem" | "TreeItem" | "DataItem")
+        matches!(
+            self.control_type.as_str(),
+            "ListItem" | "TreeItem" | "DataItem"
+        )
     }
 
     /// Menus, tooltips, popups and dialogs float outside their parents, so
@@ -1180,10 +1313,9 @@ fn is_app_control(control_type: &str, name: &str, enabled: bool) -> bool {
     enabled
         && match control_type {
             "Edit" | "Document" => true,
-            "Button" | "CheckBox" | "ComboBox" | "DataItem" | "Hyperlink" | "ListItem" | "MenuItem"
-            | "RadioButton" | "Slider" | "Spinner" | "SplitButton" | "TabItem" | "TreeItem" => {
-                !name.trim().is_empty()
-            }
+            "Button" | "CheckBox" | "ComboBox" | "DataItem" | "Hyperlink" | "ListItem"
+            | "MenuItem" | "RadioButton" | "Slider" | "Spinner" | "SplitButton" | "TabItem"
+            | "TreeItem" => !name.trim().is_empty(),
             _ => false,
         }
 }
@@ -1343,7 +1475,10 @@ fn key_plan(
                             held.push(modifier);
                         }
                     }
-                    Stroke::Vk { vk, extended: false }
+                    Stroke::Vk {
+                        vk,
+                        extended: false,
+                    }
                 }
                 None if held.is_empty() => Stroke::Unicode(character),
                 None => {
@@ -1354,7 +1489,10 @@ fn key_plan(
             }
         }
     };
-    Ok(KeyPlan { modifiers: held, stroke })
+    Ok(KeyPlan {
+        modifiers: held,
+        stroke,
+    })
 }
 
 fn keyboard_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
@@ -1400,7 +1538,11 @@ fn send_key_plan(plan: &KeyPlan) -> Result<()> {
             let mut units = [0u16; 2];
             for unit in character.encode_utf16(&mut units).iter() {
                 inputs.push(keyboard_input(0, *unit, KEYEVENTF_UNICODE));
-                inputs.push(keyboard_input(0, *unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+                inputs.push(keyboard_input(
+                    0,
+                    *unit,
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                ));
             }
         }
     }
@@ -1434,7 +1576,11 @@ fn text_inputs(text: &str) -> Vec<INPUT> {
                 let mut units = [0u16; 2];
                 for unit in character.encode_utf16(&mut units).iter() {
                     inputs.push(keyboard_input(0, *unit, KEYEVENTF_UNICODE));
-                    inputs.push(keyboard_input(0, *unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+                    inputs.push(keyboard_input(
+                        0,
+                        *unit,
+                        KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                    ));
                 }
                 continue;
             }
@@ -1451,7 +1597,10 @@ fn read_field(field: &UIElement) -> Option<String> {
     if field.is_password().unwrap_or(true) {
         return None;
     }
-    if let Ok(value) = field.get_pattern::<UIValuePattern>().and_then(|pattern| pattern.get_value()) {
+    if let Ok(value) = field
+        .get_pattern::<UIValuePattern>()
+        .and_then(|pattern| pattern.get_value())
+    {
         return Some(value);
     }
     field
@@ -1473,7 +1622,12 @@ fn typing_settle(text: &str) -> std::time::Duration {
 /// slow page works through the burst the value can sit still for a second or
 /// more and then jump to the whole text. Anything short of verified waits at
 /// least `settle`, the fixed pause typing always had.
-fn await_typed(field: Option<&UIElement>, text: &str, before: Option<&str>, settle: std::time::Duration) -> typed::TypedCheck {
+fn await_typed(
+    field: Option<&UIElement>,
+    text: &str,
+    before: Option<&str>,
+    settle: std::time::Duration,
+) -> typed::TypedCheck {
     use std::time::{Duration, Instant};
     let start = Instant::now();
     let unverified = |check| {
@@ -1525,7 +1679,15 @@ fn send_inputs(inputs: &[INPUT]) -> Result<()> {
 /// the focus and caret changes those post.
 fn settle_activation(window: HWND, ms: u64) {
     unsafe {
-        let _ = SendMessageTimeoutW(window, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 250, None);
+        let _ = SendMessageTimeoutW(
+            window,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            250,
+            None,
+        );
     }
     std::thread::sleep(std::time::Duration::from_millis(ms));
 }
@@ -1547,7 +1709,10 @@ fn bring_forward(window: HWND) -> bool {
         if SetForegroundWindow(window).as_bool() && GetForegroundWindow() == window {
             return true;
         }
-        let unlock = [vk_input(UNLOCK_VK, false, false), vk_input(UNLOCK_VK, false, true)];
+        let unlock = [
+            vk_input(UNLOCK_VK, false, false),
+            vk_input(UNLOCK_VK, false, true),
+        ];
         if SendInput(&unlock, std::mem::size_of::<INPUT>() as i32) == 2 {
             for _ in 0..5 {
                 if SetForegroundWindow(window).as_bool() && GetForegroundWindow() == window {
@@ -1574,7 +1739,13 @@ fn bring_forward(window: HWND) -> bool {
 impl WindowsDesktop {
     /// Bring `window` forward with keyboard focus, and say which window is in
     /// front afterwards. `requested` is the window_id the caller asked for.
-    fn bring_window_forward(&mut self, app: &str, pid: u32, window: HWND, requested: Option<u64>) -> Result<String> {
+    fn bring_window_forward(
+        &mut self,
+        app: &str,
+        pid: u32,
+        window: HWND,
+        requested: Option<u64>,
+    ) -> Result<String> {
         // Only a minimized window needs restoring; SW_RESTORE on a maximized
         // one would shrink it back to its normal size.
         if unsafe { IsIconic(window) }.as_bool() {
@@ -1616,7 +1787,9 @@ impl WindowsDesktop {
         // reading the foreground window) can be checked before it runs (#33).
         let front = describe_window(unsafe { GetForegroundWindow() });
         Ok(match warning {
-            Some(warning) => format!("activated {app} (pid {pid}); in front: {front}, but {warning}"),
+            Some(warning) => {
+                format!("activated {app} (pid {pid}); in front: {front}, but {warning}")
+            }
             None => format!("activated {app} (pid {pid}); in front: {front}"),
         })
     }
@@ -1662,13 +1835,20 @@ fn describe_window(window: HWND) -> String {
     let mut buffer = [0u16; 256];
     let len = unsafe { GetWindowTextW(window, &mut buffer) }.max(0) as usize;
     let title = String::from_utf16_lossy(&buffer[..len]);
-    format!("\"{}\" (window_id {})", truncate(&title, 80), window_id(window))
+    format!(
+        "\"{}\" (window_id {})",
+        truncate(&title, 80),
+        window_id(window)
+    )
 }
 
 /// Whether a screen point is on an attached display. The real cursor is
 /// clamped to the screens, so a point off them would click somewhere else.
 fn on_display(x: f64, y: f64) -> bool {
-    let point = POINT { x: x.round() as i32, y: y.round() as i32 };
+    let point = POINT {
+        x: x.round() as i32,
+        y: y.round() as i32,
+    };
     !unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) }.is_invalid()
 }
 
@@ -1684,7 +1864,10 @@ fn check_display_point(x: f64, y: f64) -> Result<()> {
 
 /// Whether `(x, y)` lies inside `rect` (right and bottom edges excluded).
 fn point_in_rect(x: f64, y: f64, rect: &RECT) -> bool {
-    x >= f64::from(rect.left) && x < f64::from(rect.right) && y >= f64::from(rect.top) && y < f64::from(rect.bottom)
+    x >= f64::from(rect.left)
+        && x < f64::from(rect.right)
+        && y >= f64::from(rect.top)
+        && y < f64::from(rect.bottom)
 }
 
 /// `point` scaled from `from_dpi` to `to_dpi`; unchanged when either is unknown.
@@ -1692,8 +1875,12 @@ fn scale_point(point: POINT, to_dpi: u32, from_dpi: u32) -> POINT {
     if to_dpi == 0 || from_dpi == 0 || to_dpi == from_dpi {
         return point;
     }
-    let scale = |value: i32| (f64::from(value) * f64::from(to_dpi) / f64::from(from_dpi)).round() as i32;
-    POINT { x: scale(point.x), y: scale(point.y) }
+    let scale =
+        |value: i32| (f64::from(value) * f64::from(to_dpi) / f64::from(from_dpi)).round() as i32;
+    POINT {
+        x: scale(point.x),
+        y: scale(point.y),
+    }
 }
 
 impl Desktop for WindowsDesktop {
@@ -1741,8 +1928,13 @@ impl Desktop for WindowsDesktop {
         // Which dialogs scoped the read, named in the note (#44).
         let mut blockers: Vec<String> = Vec::new();
         for window in &windows {
-            let Some(root) = self.window_node(window.hwnd) else { continue };
-            let window = WindowInfo { title: root.name.clone(), ..window.clone() };
+            let Some(root) = self.window_node(window.hwnd) else {
+                continue;
+            };
+            let window = WindowInfo {
+                title: root.name.clone(),
+                ..window.clone()
+            };
             if scoped {
                 blockers.push(outline::dialog_label(
                     "Window",
@@ -1751,7 +1943,12 @@ impl Desktop for WindowsDesktop {
                 ));
             }
             sections.push((
-                format!("── window {}: \"{}\"  window_id={}", window.index, window.title, window_id(window.hwnd)),
+                format!(
+                    "── window {}: \"{}\"  window_id={}",
+                    window.index,
+                    window.title,
+                    window_id(window.hwnd)
+                ),
                 walk.rows.len(),
             ));
             self.walk_root(&mut walk, &root, &window);
@@ -1774,13 +1971,25 @@ impl Desktop for WindowsDesktop {
             blockers.clear();
             scoped = true;
             for window in &windows {
-                let in_window: Vec<&(WindowInfo, UIElement)> =
-                    dialogs.iter().filter(|(owner, _)| owner.hwnd == window.hwnd).collect();
+                let in_window: Vec<&(WindowInfo, UIElement)> = dialogs
+                    .iter()
+                    .filter(|(owner, _)| owner.hwnd == window.hwnd)
+                    .collect();
                 if in_window.is_empty() {
-                    let Some(root) = self.window_node(window.hwnd) else { continue };
-                    let window = WindowInfo { title: root.name.clone(), ..window.clone() };
+                    let Some(root) = self.window_node(window.hwnd) else {
+                        continue;
+                    };
+                    let window = WindowInfo {
+                        title: root.name.clone(),
+                        ..window.clone()
+                    };
                     sections.push((
-                        format!("── window {}: \"{}\"  window_id={}", window.index, window.title, window_id(window.hwnd)),
+                        format!(
+                            "── window {}: \"{}\"  window_id={}",
+                            window.index,
+                            window.title,
+                            window_id(window.hwnd)
+                        ),
                         walk.rows.len(),
                     ));
                     self.walk_root(&mut walk, &root, &window);
@@ -1789,13 +1998,13 @@ impl Desktop for WindowsDesktop {
                 for (window, dialog) in in_window {
                     let dialog = dialog.clone();
                     let root = match &self.batch {
-                        Some(batch) => {
-                            dialog
-                                .build_updated_cache(&batch.tree)
-                                .map(Node::in_tree)
-                                .or_else(|_| dialog.build_updated_cache(&batch.request).map(Node::cached))
-                                .unwrap_or_else(|_| Node::live(dialog))
-                        }
+                        Some(batch) => dialog
+                            .build_updated_cache(&batch.tree)
+                            .map(Node::in_tree)
+                            .or_else(|_| {
+                                dialog.build_updated_cache(&batch.request).map(Node::cached)
+                            })
+                            .unwrap_or_else(|_| Node::live(dialog)),
                         None => Node::live(dialog),
                     };
                     if ocr_window.is_none() {
@@ -1805,7 +2014,11 @@ impl Desktop for WindowsDesktop {
                     blockers.push(outline::dialog_label(
                         &root.control_type,
                         &root.name,
-                        Some(&format!("window {} (window_id={})", window.index, window_id(window.hwnd))),
+                        Some(&format!(
+                            "window {} (window_id={})",
+                            window.index,
+                            window_id(window.hwnd)
+                        )),
                     ));
                     sections.push((
                         format!(
@@ -1846,11 +2059,19 @@ impl Desktop for WindowsDesktop {
                         .collect();
                     for line in outline::dedupe_ocr(found, &walk.listed) {
                         walk.next_id += 1;
-                        self.registry.insert(walk.next_id, Entry::Ocr { center: line.bounds.center(), window: ocr_target });
+                        self.registry.insert(
+                            walk.next_id,
+                            Entry::Ocr {
+                                center: line.bounds.center(),
+                                window: ocr_target,
+                            },
+                        );
                         ocr_rows.push(outline::ocr_row(walk.next_id, &line.text));
                     }
                 }
-                Err(reason) if options.ocr == OcrMode::Always => notes.push(outline::ocr_unavailable_note(&reason)),
+                Err(reason) if options.ocr == OcrMode::Always => {
+                    notes.push(outline::ocr_unavailable_note(&reason))
+                }
                 // Under auto, OCR is a bonus: say nothing when it cannot run.
                 Err(_) => {}
             }
@@ -1859,7 +2080,9 @@ impl Desktop for WindowsDesktop {
         let mut lines = vec![format!("{app} (pid {pid}), {} window(s)", all.len())];
         lines.extend(notes);
         for (index, (header, start)) in sections.iter().enumerate() {
-            let end = sections.get(index + 1).map_or(walk.rows.len(), |next| next.1);
+            let end = sections
+                .get(index + 1)
+                .map_or(walk.rows.len(), |next| next.1);
             lines.push(String::new());
             lines.push(header.clone());
             lines.extend(walk.rows[*start..end].iter().cloned());
@@ -1928,14 +2151,18 @@ impl Desktop for WindowsDesktop {
             Point::Element(id) => {
                 let resolved = self.resolve(id)?;
                 self.input_window = Some(match &resolved {
-                    Target::Element { window, .. } | Target::Ocr { window, .. } => window.0 as isize,
+                    Target::Element { window, .. } | Target::Ocr { window, .. } => {
+                        window.0 as isize
+                    }
                 });
                 // An element press goes through the control's own Invoke
                 // handler, which is far more reliable than a synthetic click
                 // landing on the right pixel. Remote control skips it: the
                 // viewer is aiming at a pixel they can see, and an Invoke would
                 // fire a different control than the one under them.
-                if let Target::Element { element, minimized, .. } = &resolved
+                if let Target::Element {
+                    element, minimized, ..
+                } = &resolved
                     && !identity::remote_control()
                     && click_count == 1
                     && let Some(done) = Self::press_through_patterns(id, element, *minimized)
@@ -2030,7 +2257,9 @@ impl Desktop for WindowsDesktop {
         if identity::remote_control() {
             let mut named = None;
             if let Some(id) = element
-                && let Target::Element { element: target, .. } = self.resolve(id)?
+                && let Target::Element {
+                    element: target, ..
+                } = self.resolve(id)?
             {
                 if Self::refuses_secure_input(&target) {
                     let _ = target.set_focus();
@@ -2071,7 +2300,11 @@ impl Desktop for WindowsDesktop {
                     std::thread::sleep(std::time::Duration::from_millis(60));
                     window = self.input_window.map(|raw| HWND(raw as *mut _));
                 }
-                Target::Element { element: target, window: owner, minimized } => {
+                Target::Element {
+                    element: target,
+                    window: owner,
+                    minimized,
+                } => {
                     if Self::refuses_secure_input(&target) {
                         let _ = target.set_focus();
                         return Ok(super::secure_field_handback(id));
@@ -2081,9 +2314,9 @@ impl Desktop for WindowsDesktop {
                     if minimized {
                         return Err(outline::minimized_error(id));
                     }
-                    target
-                        .set_focus()
-                        .map_err(|error| DesktopError::new(format!("could not focus e{id}: {error}")))?;
+                    target.set_focus().map_err(|error| {
+                        DesktopError::new(format!("could not focus e{id}: {error}"))
+                    })?;
                     self.input_window = Some(owner.0 as isize);
                     window = Some(owner);
                     named = Some(target);
@@ -2106,7 +2339,8 @@ impl Desktop for WindowsDesktop {
         let check = match &sent {
             Ok(()) => {
                 if let Some(mark) = mark {
-                    let limit = std::time::Duration::from_millis((500 + inputs.len() as u64 * 2).min(5000));
+                    let limit =
+                        std::time::Duration::from_millis((500 + inputs.len() as u64 * 2).min(5000));
                     super::user_keys::wait_routed(mark, inputs.len() as u64, limit);
                 }
                 await_typed(field.as_ref(), text, before.as_deref(), typing_settle(text))
@@ -2118,7 +2352,11 @@ impl Desktop for WindowsDesktop {
             self.give_foreground_back(lent, 0);
         }
         sent?;
-        Ok(typed::describe_typed(text.chars().count(), &describe_window(receiving), &check))
+        Ok(typed::describe_typed(
+            text.chars().count(),
+            &describe_window(receiving),
+            &check,
+        ))
     }
 
     fn press_key(&mut self, key: &str, modifiers: &[String]) -> Result<String> {
@@ -2130,7 +2368,8 @@ impl Desktop for WindowsDesktop {
             super::require_foreground_allowed("borrow keyboard focus for a key press")?;
             super::user_keys::wait_for_pause();
             let previous = unsafe { GetForegroundWindow() };
-            let lent = self.borrow_foreground(self.input_window.map(|raw| HWND(raw as *mut _)), previous)?;
+            let lent =
+                self.borrow_foreground(self.input_window.map(|raw| HWND(raw as *mut _)), previous)?;
             let receiving = unsafe { GetForegroundWindow() };
             let sent = send_key_plan(&plan);
             if let Some(lent) = lent {
@@ -2139,7 +2378,11 @@ impl Desktop for WindowsDesktop {
             sent?;
             receiving
         };
-        let combo = if modifiers.is_empty() { key.to_string() } else { format!("{}+{key}", modifiers.join("+")) };
+        let combo = if modifiers.is_empty() {
+            key.to_string()
+        } else {
+            format!("{}+{key}", modifiers.join("+"))
+        };
         Ok(format!("pressed {combo} in {}", describe_window(receiving)))
     }
 
@@ -2161,7 +2404,9 @@ impl Desktop for WindowsDesktop {
             // ScrollPattern first (which works in a minimized window too), then
             // wheel messages posted to its window.
             if !identity::remote_control() {
-                if let Target::Element { element: target, .. } = &resolved
+                if let Target::Element {
+                    element: target, ..
+                } = &resolved
                     && self.uia_scroll(target, horizontal, vertical)
                 {
                     return Ok(format!("{label} in background (UI Automation)"));
@@ -2200,7 +2445,10 @@ impl Desktop for WindowsDesktop {
     }
 
     fn set_value(&mut self, element: u32, value: &str) -> Result<String> {
-        let Target::Element { element: target, .. } = self.resolve(element)? else {
+        let Target::Element {
+            element: target, ..
+        } = self.resolve(element)?
+        else {
             return Err(outline::ocr_id_error(element));
         };
         if Self::refuses_secure_input(&target) {
@@ -2219,7 +2467,12 @@ impl Desktop for WindowsDesktop {
     }
 
     fn select_text(&mut self, element: u32, start: usize, length: Option<usize>) -> Result<String> {
-        let Target::Element { element: target, window, .. } = self.resolve(element)? else {
+        let Target::Element {
+            element: target,
+            window,
+            ..
+        } = self.resolve(element)?
+        else {
             return Err(outline::ocr_id_error(element));
         };
         let pattern = target.get_pattern::<UITextPattern>().map_err(|_| {
@@ -2230,9 +2483,9 @@ impl Desktop for WindowsDesktop {
         let document = pattern
             .get_document_range()
             .map_err(|error| DesktopError::new(format!("could not read e{element}: {error}")))?;
-        let text = document.get_text(-1).map_err(|error| {
-            DesktopError::new(format!("could not read e{element}: {error}"))
-        })?;
+        let text = document
+            .get_text(-1)
+            .map_err(|error| DesktopError::new(format!("could not read e{element}: {error}")))?;
         let total = text.chars().count();
         let start = start.min(total);
         let end = length.map_or(total, |count| (start + count).min(total));
@@ -2252,7 +2505,9 @@ impl Desktop for WindowsDesktop {
                 )
             })
             .and_then(|_| range.select())
-            .map_err(|error| DesktopError::new(format!("could not select in e{element}: {error}")))?;
+            .map_err(|error| {
+                DesktopError::new(format!("could not select in e{element}: {error}"))
+            })?;
         Ok(format!("selected {} characters in e{element}", end - start))
     }
 }
@@ -2282,17 +2537,27 @@ pub(crate) mod raw {
             WindowsDesktop::mouse_button(down)?;
             WindowsDesktop::mouse_button(up)?;
         }
-        Ok(format!("{} at ({x:.0}, {y:.0})", if right { "right-clicked" } else { "clicked" }))
+        Ok(format!(
+            "{} at ({x:.0}, {y:.0})",
+            if right { "right-clicked" } else { "clicked" }
+        ))
     }
 
     pub(crate) fn drag(from: (f64, f64), to: (f64, f64)) -> Result<String> {
         check_display_point(from.0, from.1)?;
         check_display_point(to.0, to.1)?;
         WindowsDesktop::cursor_drag(from, to)?;
-        Ok(format!("dragged ({:.0}, {:.0}) → ({:.0}, {:.0})", from.0, from.1, to.0, to.1))
+        Ok(format!(
+            "dragged ({:.0}, {:.0}) → ({:.0}, {:.0})",
+            from.0, from.1, to.0, to.1
+        ))
     }
 
-    pub(crate) fn scroll(at: Option<(f64, f64)>, direction: ScrollDirection, amount: i32) -> Result<String> {
+    pub(crate) fn scroll(
+        at: Option<(f64, f64)>,
+        direction: ScrollDirection,
+        amount: i32,
+    ) -> Result<String> {
         crate::platform::require_foreground_allowed("send a wheel event through the real pointer")?;
         if let Some((x, y)) = at {
             check_display_point(x, y)?;
@@ -2311,7 +2576,11 @@ pub(crate) mod raw {
     pub(crate) fn press_key(key: &str, modifiers: &[String]) -> Result<String> {
         crate::platform::require_foreground_allowed("send a key to the focused app")?;
         send_key_plan(&key_plan(key, modifiers, layout_vk)?)?;
-        Ok(if modifiers.is_empty() { format!("pressed {key}") } else { format!("pressed {}+{key}", modifiers.join("+")) })
+        Ok(if modifiers.is_empty() {
+            format!("pressed {key}")
+        } else {
+            format!("pressed {}+{key}", modifiers.join("+"))
+        })
     }
 
     pub(crate) fn type_text(text: &str) -> Result<String> {
@@ -2323,16 +2592,27 @@ pub(crate) mod raw {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyPlan, Stroke, is_app_control, key_plan, on_display, point_in_rect, scale_point, text_inputs, truncate};
+    use super::{
+        KeyPlan, Stroke, is_app_control, key_plan, on_display, point_in_rect, scale_point,
+        text_inputs, truncate,
+    };
     use windows::Win32::Foundation::{POINT, RECT};
 
     // #32: the Docs input parked far above its window is not a click target.
     #[test]
     fn a_centre_outside_the_window_or_every_display_is_not_clickable() {
-        let window = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let window = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
         assert!(point_in_rect(592.0, 400.0, &window));
         assert!(!point_in_rect(592.0, -9850.0, &window));
-        assert!(!point_in_rect(1920.0, 10.0, &window), "the right edge is outside");
+        assert!(
+            !point_in_rect(1920.0, 10.0, &window),
+            "the right edge is outside"
+        );
         assert!(!on_display(592.0, -9850.0));
     }
 
@@ -2342,7 +2622,11 @@ mod tests {
         let scaled = scale_point(POINT { x: 600, y: 550 }, 96, 120);
         assert_eq!((scaled.x, scaled.y), (480, 440));
         let same = scale_point(POINT { x: 600, y: 550 }, 120, 120);
-        assert_eq!((same.x, same.y), (600, 550), "a per-monitor aware window takes physical pixels");
+        assert_eq!(
+            (same.x, same.y),
+            (600, 550),
+            "a per-monitor aware window takes physical pixels"
+        );
         let unknown = scale_point(POINT { x: 7, y: 9 }, 0, 120);
         assert_eq!((unknown.x, unknown.y), (7, 9));
     }
@@ -2365,7 +2649,11 @@ mod tests {
             .collect();
         assert_eq!(typed, "f(x){}okz");
         // "\r\n" is a single Return, and the tab is the Tab key.
-        let named: Vec<u16> = keys.iter().filter(|(vk, ..)| *vk != 0).map(|(vk, ..)| *vk).collect();
+        let named: Vec<u16> = keys
+            .iter()
+            .filter(|(vk, ..)| *vk != 0)
+            .map(|(vk, ..)| *vk)
+            .collect();
         assert_eq!(named, vec![0x0D, 0x0D, 0x09, 0x09]);
         assert_eq!(keys.len(), 2 * 9 + 4);
     }
@@ -2394,27 +2682,105 @@ mod tests {
         // every save and copy fail on Windows.
         assert_eq!(plan("s", &["cmd"]).modifiers, vec![0x5B]);
         assert_eq!(plan("s", &["ctrl"]).modifiers, vec![0x11]);
-        assert_eq!(plan("s", &["ctrl"]).stroke, Stroke::Vk { vk: 'S' as u16, extended: false });
+        assert_eq!(
+            plan("s", &["ctrl"]).stroke,
+            Stroke::Vk {
+                vk: 'S' as u16,
+                extended: false
+            }
+        );
     }
 
     #[test]
     fn navigation_keys_are_virtual_keys_not_text() {
-        assert_eq!(plan("pageup", &[]).stroke, Stroke::Vk { vk: 0x21, extended: true });
-        assert_eq!(plan("pagedown", &[]).stroke, Stroke::Vk { vk: 0x22, extended: true });
-        assert_eq!(plan("home", &[]).stroke, Stroke::Vk { vk: 0x24, extended: true });
-        assert_eq!(plan("end", &[]).stroke, Stroke::Vk { vk: 0x23, extended: true });
-        assert_eq!(plan("forwarddelete", &[]).stroke, Stroke::Vk { vk: 0x2E, extended: true });
-        assert_eq!(plan("return", &[]).stroke, Stroke::Vk { vk: 0x0D, extended: false });
-        assert_eq!(plan("Escape", &[]).stroke, Stroke::Vk { vk: 0x1B, extended: false });
+        assert_eq!(
+            plan("pageup", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x21,
+                extended: true
+            }
+        );
+        assert_eq!(
+            plan("pagedown", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x22,
+                extended: true
+            }
+        );
+        assert_eq!(
+            plan("home", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x24,
+                extended: true
+            }
+        );
+        assert_eq!(
+            plan("end", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x23,
+                extended: true
+            }
+        );
+        assert_eq!(
+            plan("forwarddelete", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x2E,
+                extended: true
+            }
+        );
+        assert_eq!(
+            plan("return", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x0D,
+                extended: false
+            }
+        );
+        assert_eq!(
+            plan("Escape", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x1B,
+                extended: false
+            }
+        );
     }
 
     #[test]
     fn function_and_numpad_keys_map_to_their_virtual_keys() {
-        assert_eq!(plan("f1", &[]).stroke, Stroke::Vk { vk: 0x70, extended: false });
-        assert_eq!(plan("F12", &[]).stroke, Stroke::Vk { vk: 0x7B, extended: false });
-        assert_eq!(plan("f20", &[]).stroke, Stroke::Vk { vk: 0x83, extended: false });
-        assert_eq!(plan("numpad0", &[]).stroke, Stroke::Vk { vk: 0x60, extended: false });
-        assert_eq!(plan("numpadenter", &[]).stroke, Stroke::Vk { vk: 0x0D, extended: true });
+        assert_eq!(
+            plan("f1", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x70,
+                extended: false
+            }
+        );
+        assert_eq!(
+            plan("F12", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x7B,
+                extended: false
+            }
+        );
+        assert_eq!(
+            plan("f20", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x83,
+                extended: false
+            }
+        );
+        assert_eq!(
+            plan("numpad0", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x60,
+                extended: false
+            }
+        );
+        assert_eq!(
+            plan("numpadenter", &[]).stroke,
+            Stroke::Vk {
+                vk: 0x0D,
+                extended: true
+            }
+        );
         assert!(key_plan("numpadequals", &[], us).is_err());
     }
 
@@ -2422,10 +2788,22 @@ mod tests {
     fn key_syntax_characters_are_sent_as_keys() {
         // `{` and `(` were markup in the old key-sequence syntax.
         let brace = plan("{", &[]);
-        assert_eq!(brace.stroke, Stroke::Vk { vk: 0xDB, extended: false });
+        assert_eq!(
+            brace.stroke,
+            Stroke::Vk {
+                vk: 0xDB,
+                extended: false
+            }
+        );
         assert_eq!(brace.modifiers, vec![0x10]);
         assert_eq!(plan("(", &["ctrl"]).modifiers, vec![0x11, 0x10]);
-        assert_eq!(plan("comma", &[]).stroke, Stroke::Vk { vk: 0xBC, extended: false });
+        assert_eq!(
+            plan("comma", &[]).stroke,
+            Stroke::Vk {
+                vk: 0xBC,
+                extended: false
+            }
+        );
     }
 
     #[test]
