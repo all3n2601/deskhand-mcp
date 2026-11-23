@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Rewrites the two tool-definition literals — the Swift `toolDefs` array in
-// macos/Sources/main.swift and the Rust `json!` block in
+// macos/Sources/ToolSchemas.swift and the Rust `json!` block in
 // windows-linux/src/tools.rs — from one edit, so they cannot drift apart.
 //
 //   import { rewriteToolDefs } from "./tool-defs.mjs";

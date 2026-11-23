@@ -1,0 +1,43 @@
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+import CoreGraphics
+import Foundation
+import ScreenCaptureKit
+
+// MARK: - JSON-RPC over stdio
+
+private let jsonRPCWriteLock = NSLock()
+
+func send(_ payload: [String: Any]) {
+    guard var data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+    data.append(0x0A)
+    jsonRPCWriteLock.lock()
+    FileHandle.standardOutput.write(data)
+    jsonRPCWriteLock.unlock()
+}
+
+func respond(id: Any, result: [String: Any]) {
+    send(["jsonrpc": "2.0", "id": id, "result": result])
+}
+
+func respondError(id: Any, code: Int, message: String) {
+    send(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
+}
+
+func textResult(
+    _ s: String,
+    isError: Bool = false,
+    operation: String? = nil,
+    sessionID: String? = nil
+) -> [String: Any] {
+    var structured = structuredResult(s, isError: isError)
+    if isError {
+        if let operation { structured["operation"] = operation }
+        if let sessionID { structured["session_id"] = sessionID }
+    }
+    return ["content": [["type": "text", "text": s]], "isError": isError, "structuredContent": structured]
+}
+
+// `--profile` may appear anywhere; it is consumed first so every mode below
+// (server, native host, history recorder, overlay) runs under one identity.

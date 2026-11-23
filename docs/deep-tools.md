@@ -1,7 +1,7 @@
 # Deep tools: shared behaviour
 
 Eight tools added after the Zen + Safari background test, plus machine-readable
-results on every call. The schemas live in `macos/Sources/main.swift`
+results on every call. The schemas live in `macos/Sources/ToolSchemas.swift`
 (`toolDefs`) and `windows-linux/src/tools.rs`; `scripts/check-tool-parity.mjs`
 keeps them identical. This file is the contract for what each server does
 behind them, so the two implementations agree.
