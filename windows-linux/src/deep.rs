@@ -24,11 +24,35 @@ pub fn error_code(text: &str) -> &'static str {
         ("verification_failed", &["verification_failed"]),
         ("timeout", &["error: timeout"]),
         ("permission_denied", &["permission is not granted"]),
-        ("policy_blocked", &["Computer Use policy", "declined to let the agent"]),
-        ("stale_element", &["unknown element_id", "no longer exists", "changed since get_app_state"]),
-        ("not_found", &["no running app matching", "not_found", "no installed app matching"]),
+        (
+            "policy_blocked",
+            &["Computer Use policy", "declined to let the agent"],
+        ),
+        (
+            "stale_element",
+            &[
+                "unknown element_id",
+                "no longer exists",
+                "changed since get_app_state",
+            ],
+        ),
+        (
+            "not_found",
+            &[
+                "no running app matching",
+                "not_found",
+                "no installed app matching",
+            ],
+        ),
         ("unsupported", &["unsupported"]),
-        ("invalid_arguments", &["missing required argument", "invalid_arguments", " must be "]),
+        (
+            "invalid_arguments",
+            &[
+                "missing required argument",
+                "invalid_arguments",
+                " must be ",
+            ],
+        ),
     ];
     RULES
         .iter()
@@ -54,7 +78,10 @@ const ERROR_CODES: [&str; 14] = [
 ];
 
 pub fn error_is_retryable(code: &str) -> bool {
-    matches!(code, "timeout" | "stale_element" | "browser_disconnected" | "conflict" | "failed")
+    matches!(
+        code,
+        "timeout" | "stale_element" | "browser_disconnected" | "conflict" | "failed"
+    )
 }
 
 /// The `structuredContent` of a text result.
@@ -120,7 +147,12 @@ pub fn parse_outline_line(raw: &str) -> Option<OutlineElement> {
         (true, Some(end)) if end > 0 => Some(rest[1..end].to_string()),
         _ => None,
     };
-    Some(OutlineElement { id, role: role.to_string(), label, value })
+    Some(OutlineElement {
+        id,
+        role: role.to_string(),
+        label,
+        value,
+    })
 }
 
 // ------------------------------------------------------------ media state
@@ -197,7 +229,9 @@ fn time_at(text: &[u8], at: usize) -> Option<usize> {
         return None;
     }
     let mut end = if digit(at + 1) { at + 2 } else { at + 1 };
-    let group = |from: usize| (text.get(from) == Some(&b':') && digit(from + 1) && digit(from + 2)).then_some(from + 3);
+    let group = |from: usize| {
+        (text.get(from) == Some(&b':') && digit(from + 1) && digit(from + 2)).then_some(from + 3)
+    };
     end = group(end)?;
     if let Some(next) = group(end) {
         end = next;
@@ -215,7 +249,9 @@ fn time_pair(text: &str) -> Option<(String, String)> {
         index
     };
     for start in 0..bytes.len() {
-        let Some(first_end) = time_at(bytes, start) else { continue };
+        let Some(first_end) = time_at(bytes, start) else {
+            continue;
+        };
         let separator = skip_spaces(first_end);
         let after = if bytes.get(separator) == Some(&b'/') {
             separator + 1
@@ -226,7 +262,10 @@ fn time_pair(text: &str) -> Option<(String, String)> {
         };
         let second = skip_spaces(after);
         if let Some(second_end) = time_at(bytes, second) {
-            return Some((text[start..first_end].to_string(), text[second..second_end].to_string()));
+            return Some((
+                text[start..first_end].to_string(),
+                text[second..second_end].to_string(),
+            ));
         }
     }
     None
@@ -244,19 +283,28 @@ pub fn parse_media_state(outline: &str) -> MediaState {
             if state.play_control.is_none()
                 && let Some(word) = starts_with_word(label, &["pause", "play"])
             {
-                state.play_control = Some(MediaControlRef { id: id.clone(), label: label.clone() });
+                state.play_control = Some(MediaControlRef {
+                    id: id.clone(),
+                    label: label.clone(),
+                });
                 state.playing = Some(word == "pause");
             }
             if state.mute_control.is_none()
                 && let Some(word) = starts_with_word(label, &["unmute", "mute"])
             {
-                state.mute_control = Some(MediaControlRef { id: id.clone(), label: label.clone() });
+                state.mute_control = Some(MediaControlRef {
+                    id: id.clone(),
+                    label: label.clone(),
+                });
                 state.muted = Some(word == "unmute");
             }
         }
         if state.volume.is_none()
             && element.role.contains("Slider")
-            && element.label.as_deref().is_some_and(|label| label.to_lowercase().contains("volume"))
+            && element
+                .label
+                .as_deref()
+                .is_some_and(|label| label.to_lowercase().contains("volume"))
             && let Some(value) = &element.value
         {
             state.volume = Some(value.clone());
@@ -366,8 +414,9 @@ fn url_scheme(value: &str) -> Option<String> {
     let scheme = &value[..colon];
     let mut chars = scheme.chars();
     let first = chars.next()?;
-    (first.is_ascii_alphabetic() && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '-')))
-        .then(|| scheme.to_ascii_lowercase())
+    (first.is_ascii_alphabetic()
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '-')))
+    .then(|| scheme.to_ascii_lowercase())
 }
 
 /// The host of `//authority/...` after a scheme, without userinfo or port.
@@ -375,8 +424,12 @@ fn url_scheme(value: &str) -> Option<String> {
 /// browsers read `\` as `/` and decode `%` in hosts, so the host checked
 /// against the site policy could differ from the one actually opened.
 fn url_host(after_scheme: &str) -> Result<Option<String>, ()> {
-    let Some(authority) = after_scheme.strip_prefix("//") else { return Ok(None) };
-    let authority = &authority[..authority.find(['/', '?', '#', '\\']).unwrap_or(authority.len())];
+    let Some(authority) = after_scheme.strip_prefix("//") else {
+        return Ok(None);
+    };
+    let authority = &authority[..authority
+        .find(['/', '?', '#', '\\'])
+        .unwrap_or(authority.len())];
     let allowed = |ch: char| ch.is_ascii_alphanumeric() || "-._~!$&'()*+,;=:@[]%".contains(ch);
     if after_scheme.contains('\\') || !authority.chars().all(allowed) {
         return Err(());
@@ -418,7 +471,10 @@ fn is_absolute_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     path.starts_with('/')
         || path.starts_with("\\\\")
-        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
 }
 
 /// The local path a `file:` URL names: `file:///x`, `file://localhost/x`,
@@ -443,7 +499,11 @@ fn file_url_path(after_scheme: &str) -> String {
 
 /// Classify and check `open_resource`'s argument. `home` expands `~`;
 /// `exists` says whether a path names a file or folder.
-pub fn resolve_resource(raw: &str, home: &str, exists: impl Fn(&str) -> bool) -> Result<ResourceTarget, String> {
+pub fn resolve_resource(
+    raw: &str,
+    home: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Result<ResourceTarget, String> {
     let value = raw.trim();
     if value.is_empty() {
         return Err("missing required argument 'resource'".to_string());
@@ -455,7 +515,10 @@ pub fn resolve_resource(raw: &str, home: &str, exists: impl Fn(&str) -> bool) ->
                 "invalid_arguments: unsupported URL scheme '{scheme}' — open_resource opens http, https, mailto and file URLs"
             ));
         }
-        if value.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        if value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        {
             return Err(format!("invalid_arguments: {value} is not a valid URL"));
         }
         let after = &value[scheme.len() + 1..];
@@ -468,9 +531,15 @@ pub fn resolve_resource(raw: &str, home: &str, exists: impl Fn(&str) -> bool) ->
                     Err(format!("not_found: no file or folder at {path}"))
                 }
             }
-            "mailto" => Ok(ResourceTarget::Web { url: value.to_string(), host: None }),
+            "mailto" => Ok(ResourceTarget::Web {
+                url: value.to_string(),
+                host: None,
+            }),
             _ => match url_host(after) {
-                Ok(Some(host)) => Ok(ResourceTarget::Web { url: value.to_string(), host: Some(host) }),
+                Ok(Some(host)) => Ok(ResourceTarget::Web {
+                    url: value.to_string(),
+                    host: Some(host),
+                }),
                 Ok(None) => Err(format!("invalid_arguments: {value} has no host")),
                 Err(()) => Err(format!("invalid_arguments: {value} is not a valid URL")),
             },
@@ -478,13 +547,18 @@ pub fn resolve_resource(raw: &str, home: &str, exists: impl Fn(&str) -> bool) ->
     }
     let path = if value == "~" {
         home.to_string()
-    } else if let Some(rest) = value.strip_prefix("~/").or_else(|| value.strip_prefix("~\\")) {
+    } else if let Some(rest) = value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("~\\"))
+    {
         format!("{}/{rest}", home.trim_end_matches(['/', '\\']))
     } else {
         value.to_string()
     };
     if !is_absolute_path(&path) {
-        return Err("invalid_arguments: pass an absolute or ~ path, not a relative one".to_string());
+        return Err(
+            "invalid_arguments: pass an absolute or ~ path, not a relative one".to_string(),
+        );
     }
     if !exists(&path) {
         return Err(format!("not_found: no file or folder at {path}"));
@@ -503,18 +577,29 @@ pub struct WaitPlan {
 }
 
 fn clamped_ms(args: &Value, key: &str, default: f64, low: f64, high: f64) -> u64 {
-    args.get(key).and_then(Value::as_f64).unwrap_or(default).clamp(low, high) as u64
+    args.get(key)
+        .and_then(Value::as_f64)
+        .unwrap_or(default)
+        .clamp(low, high) as u64
 }
 
 pub fn plan_wait(args: &Value) -> Result<WaitPlan, String> {
     if !args.get("app").is_some_and(Value::is_string) {
         return Err("missing required argument 'app'".to_string());
     }
-    let query = args.get("query").and_then(Value::as_str).unwrap_or_default().trim();
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
     if query.is_empty() {
         return Err("missing required argument 'query'".to_string());
     }
-    let condition = args.get("condition").and_then(Value::as_str).unwrap_or("appears").to_lowercase();
+    let condition = args
+        .get("condition")
+        .and_then(Value::as_str)
+        .unwrap_or("appears")
+        .to_lowercase();
     if condition != "appears" && condition != "disappears" {
         return Err("invalid_arguments: condition must be appears or disappears".to_string());
     }
@@ -559,11 +644,20 @@ pub struct EditPlan {
 }
 
 pub fn plan_edit(args: &Value) -> Result<EditPlan, String> {
-    let id = args.get("element_id").and_then(Value::as_str).unwrap_or_default();
+    let id = args
+        .get("element_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     if id.is_empty() {
         return Err("missing required argument 'element_id'".to_string());
     }
-    let mode = match args.get("mode").and_then(Value::as_str).unwrap_or("replace").to_lowercase().as_str() {
+    let mode = match args
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("replace")
+        .to_lowercase()
+        .as_str()
+    {
         "replace" => EditMode::Replace,
         "append" => EditMode::Append,
         "clear" => EditMode::Clear,
@@ -579,7 +673,11 @@ pub fn plan_edit(args: &Value) -> Result<EditPlan, String> {
     };
     // `verify` needs no check: Windows and Linux cannot read the field back
     // reliably, and say so in the result either way.
-    Ok(EditPlan { id: id.to_string(), mode, text })
+    Ok(EditPlan {
+        id: id.to_string(),
+        mode,
+        text,
+    })
 }
 
 // ------------------------------------------------------------ windows
@@ -592,7 +690,11 @@ pub fn plan_manage_window(args: &Value) -> Result<usize, String> {
     let Some(action) = args.get("action").and_then(Value::as_str) else {
         return Err("missing required argument 'action'".to_string());
     };
-    let number = |key: &str| args.get(key).and_then(Value::as_f64).filter(|value| value.is_finite());
+    let number = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+    };
     match action {
         "minimize" | "restore" | "close" => {}
         "move" => {
@@ -603,17 +705,23 @@ pub fn plan_manage_window(args: &Value) -> Result<usize, String> {
         "resize" => {
             let positive = |key: &str| number(key).is_some_and(|value| value > 0.0);
             if !positive("width") || !positive("height") {
-                return Err("invalid_arguments: resize needs finite positive width and height".to_string());
+                return Err(
+                    "invalid_arguments: resize needs finite positive width and height".to_string(),
+                );
             }
         }
-        _ => return Err("invalid_arguments: action must be minimize, restore, move, resize or close".to_string()),
+        _ => {
+            return Err(
+                "invalid_arguments: action must be minimize, restore, move, resize or close"
+                    .to_string(),
+            );
+        }
     }
     match args.get("window") {
         None | Some(Value::Null) => Ok(0),
-        Some(value) => value
-            .as_u64()
-            .map(|index| index as usize)
-            .ok_or_else(|| "invalid_arguments: window must be an index from list_windows (0 or more)".to_string()),
+        Some(value) => value.as_u64().map(|index| index as usize).ok_or_else(|| {
+            "invalid_arguments: window must be an index from list_windows (0 or more)".to_string()
+        }),
     }
 }
 
@@ -635,7 +743,11 @@ pub fn format_window_line(index: usize, window: &WindowLine) -> String {
         "window {index}: \"{}\" at ({}, {}) size {}×{}",
         window.title, window.x, window.y, window.width, window.height
     );
-    for (on, flag) in [(window.minimized, "minimized"), (window.main, "main"), (window.focused, "focused")] {
+    for (on, flag) in [
+        (window.minimized, "minimized"),
+        (window.main, "main"),
+        (window.focused, "focused"),
+    ] {
         if on {
             line.push(' ');
             line.push_str(flag);
@@ -651,22 +763,49 @@ mod tests {
     #[test]
     fn error_codes_follow_the_documented_rules() {
         let cases = [
-            ("error: foreground_required: background-only mode refused", "foreground_required"),
-            ("error: verification_failed: e3 holds \"a\"", "verification_failed"),
+            (
+                "error: foreground_required: background-only mode refused",
+                "foreground_required",
+            ),
+            (
+                "error: verification_failed: e3 holds \"a\"",
+                "verification_failed",
+            ),
             ("error: timeout: \"Done\" did not appear", "timeout"),
-            ("error: Accessibility permission is not granted", "permission_denied"),
-            ("error: Messages is blocked by the user's Computer Use policy — do not", "policy_blocked"),
-            ("error: the user declined to let the agent use Notes", "policy_blocked"),
+            (
+                "error: Accessibility permission is not granted",
+                "permission_denied",
+            ),
+            (
+                "error: Messages is blocked by the user's Computer Use policy — do not",
+                "policy_blocked",
+            ),
+            (
+                "error: the user declined to let the agent use Notes",
+                "policy_blocked",
+            ),
             ("error: unknown element_id e9", "stale_element"),
             ("error: e4 no longer exists — read again", "stale_element"),
             ("error: e4 changed since get_app_state", "stale_element"),
             ("error: no running app matching 'Zen'", "not_found"),
             ("error: not_found: no file or folder at /x", "not_found"),
             ("error: no installed app matching 'Zen'", "not_found"),
-            ("error: unsupported: manage_window is implemented on macOS only so far", "unsupported"),
-            ("error: missing required argument 'app'", "invalid_arguments"),
-            ("error: invalid_arguments: mode must be replace, append or clear", "invalid_arguments"),
-            ("error: seconds must be a positive number", "invalid_arguments"),
+            (
+                "error: unsupported: manage_window is implemented on macOS only so far",
+                "unsupported",
+            ),
+            (
+                "error: missing required argument 'app'",
+                "invalid_arguments",
+            ),
+            (
+                "error: invalid_arguments: mode must be replace, append or clear",
+                "invalid_arguments",
+            ),
+            (
+                "error: seconds must be a positive number",
+                "invalid_arguments",
+            ),
             ("error: something odd happened", "failed"),
         ];
         for (text, code) in cases {
@@ -676,29 +815,55 @@ mod tests {
 
     #[test]
     fn error_code_rules_apply_in_order() {
-        assert_eq!(error_code("error: not_found: window 3 is out of range"), "not_found");
-        assert_eq!(error_code("error: cannot type: the window is gone"), "failed");
+        assert_eq!(
+            error_code("error: not_found: window 3 is out of range"),
+            "not_found"
+        );
+        assert_eq!(
+            error_code("error: cannot type: the window is gone"),
+            "failed"
+        );
         // Earlier rules win when a text matches several.
-        assert_eq!(error_code("foreground_required: … timeout must be"), "foreground_required");
-        assert_eq!(error_code("verification_failed: not_found"), "verification_failed");
+        assert_eq!(
+            error_code("foreground_required: … timeout must be"),
+            "foreground_required"
+        );
+        assert_eq!(
+            error_code("verification_failed: not_found"),
+            "verification_failed"
+        );
         assert_eq!(error_code("error: timeout: unsupported"), "timeout");
-        assert_eq!(error_code("permission is not granted by Computer Use policy"), "permission_denied");
-        assert_eq!(error_code("Computer Use policy: no longer exists"), "policy_blocked");
+        assert_eq!(
+            error_code("permission is not granted by Computer Use policy"),
+            "permission_denied"
+        );
+        assert_eq!(
+            error_code("Computer Use policy: no longer exists"),
+            "policy_blocked"
+        );
         assert_eq!(error_code("no longer exists — not_found"), "stale_element");
         assert_eq!(error_code("not_found: unsupported"), "not_found");
         assert_eq!(error_code("unsupported: x must be y"), "unsupported");
         // A text that names its code gets it, ahead of the rules.
         assert_eq!(
-            error_code("error: invalid_arguments: unsupported URL scheme 'javascript' — open_resource opens http"),
+            error_code(
+                "error: invalid_arguments: unsupported URL scheme 'javascript' — open_resource opens http"
+            ),
             "invalid_arguments"
         );
         // `timeout` needs the error prefix; a bare word is not a timeout.
-        assert_eq!(error_code("timeout_ms must be a number"), "invalid_arguments");
+        assert_eq!(
+            error_code("timeout_ms must be a number"),
+            "invalid_arguments"
+        );
     }
 
     #[test]
     fn structured_results_carry_a_code_only_on_error() {
-        assert_eq!(structured_result("done", false), json!({ "ok": true, "text": "done" }));
+        assert_eq!(
+            structured_result("done", false),
+            json!({ "ok": true, "text": "done" })
+        );
         assert_eq!(
             structured_result("error: e4 no longer exists", true),
             json!({
@@ -712,12 +877,25 @@ mod tests {
 
     #[test]
     fn retryability_is_stable() {
-        for code in ["timeout", "stale_element", "browser_disconnected", "conflict", "failed"] {
+        for code in [
+            "timeout",
+            "stale_element",
+            "browser_disconnected",
+            "conflict",
+            "failed",
+        ] {
             assert!(error_is_retryable(code), "{code}");
         }
         for code in [
-            "foreground_required", "verification_failed", "permission_denied", "policy_blocked",
-            "not_found", "unsupported", "invalid_arguments", "cancelled", "shutting_down",
+            "foreground_required",
+            "verification_failed",
+            "permission_denied",
+            "policy_blocked",
+            "not_found",
+            "unsupported",
+            "invalid_arguments",
+            "cancelled",
+            "shutting_down",
         ] {
             assert!(!error_is_retryable(code), "{code}");
         }
@@ -732,7 +910,10 @@ mod tests {
         assert_eq!(mac.value.as_deref(), Some("x"));
 
         let windows = parse_outline_line("  [e3] Slider \"Volume\" = \"40\" (disabled)").unwrap();
-        assert_eq!((windows.label.as_deref(), windows.value.as_deref()), (Some("Volume"), Some("40")));
+        assert_eq!(
+            (windows.label.as_deref(), windows.value.as_deref()),
+            (Some("Volume"), Some("40"))
+        );
 
         let unnamed = parse_outline_line("[e4] Slider = \"7\"").unwrap();
         assert_eq!((unnamed.label, unnamed.value.as_deref()), (None, Some("7")));
@@ -750,7 +931,10 @@ mod tests {
     }
 
     fn outline(lines: &[&str]) -> String {
-        format!("App (pid 1)\n\n── window 0: \"Video\"\n{}", lines.join("\n"))
+        format!(
+            "App (pid 1)\n\n── window 0: \"Video\"\n{}",
+            lines.join("\n")
+        )
     }
 
     #[test]
@@ -762,11 +946,23 @@ mod tests {
             "  [e4] Button \"Play next\"",
         ]));
         assert_eq!(state.playing, Some(true));
-        assert_eq!(state.play_control, Some(MediaControlRef { id: "e2".into(), label: "Pause (k)".into() }));
+        assert_eq!(
+            state.play_control,
+            Some(MediaControlRef {
+                id: "e2".into(),
+                label: "Pause (k)".into()
+            })
+        );
         assert_eq!(state.muted, Some(true));
-        assert_eq!(state.mute_control.as_ref().map(|c| c.id.as_str()), Some("e3"));
+        assert_eq!(
+            state.mute_control.as_ref().map(|c| c.id.as_str()),
+            Some("e3")
+        );
 
-        let paused = parse_media_state(&outline(&["  [e1] Button \"Play (k)\"", "  [e2] Button \"Mute (m)\""]));
+        let paused = parse_media_state(&outline(&[
+            "  [e1] Button \"Play (k)\"",
+            "  [e2] Button \"Mute (m)\"",
+        ]));
         assert_eq!((paused.playing, paused.muted), (Some(false), Some(false)));
     }
 
@@ -776,7 +972,10 @@ mod tests {
         assert_eq!(starts_with_word("Playback speed", &["pause", "play"]), None);
         assert_eq!(starts_with_word("Muted words", &["unmute", "mute"]), None);
         assert_eq!(starts_with_word("  PLAY", &["pause", "play"]), Some("play"));
-        assert_eq!(starts_with_word("Unmute (m)", &["unmute", "mute"]), Some("unmute"));
+        assert_eq!(
+            starts_with_word("Unmute (m)", &["unmute", "mute"]),
+            Some("unmute")
+        );
     }
 
     #[test]
@@ -788,34 +987,66 @@ mod tests {
     #[test]
     fn times_come_from_a_pair_in_a_label_or_value() {
         let slash = parse_media_state(&outline(&["  StaticText \"3:52 / 10:34\""]));
-        assert_eq!((slash.time.as_deref(), slash.duration.as_deref()), (Some("3:52"), Some("10:34")));
+        assert_eq!(
+            (slash.time.as_deref(), slash.duration.as_deref()),
+            (Some("3:52"), Some("10:34"))
+        );
 
-        let of = parse_media_state(&outline(&["  [e9] Slider \"Seek\" value=\"3:52 of 10:34\""]));
-        assert_eq!((of.time.as_deref(), of.duration.as_deref()), (Some("3:52"), Some("10:34")));
+        let of = parse_media_state(&outline(&[
+            "  [e9] Slider \"Seek\" value=\"3:52 of 10:34\"",
+        ]));
+        assert_eq!(
+            (of.time.as_deref(), of.duration.as_deref()),
+            (Some("3:52"), Some("10:34"))
+        );
 
-        let long = parse_media_state(&outline(&["  StaticText \"elapsed 1:02:03/2:00:00 total\""]));
-        assert_eq!((long.time.as_deref(), long.duration.as_deref()), (Some("1:02:03"), Some("2:00:00")));
+        let long = parse_media_state(&outline(&[
+            "  StaticText \"elapsed 1:02:03/2:00:00 total\"",
+        ]));
+        assert_eq!(
+            (long.time.as_deref(), long.duration.as_deref()),
+            (Some("1:02:03"), Some("2:00:00"))
+        );
     }
 
     #[test]
     fn standalone_times_fill_in_when_no_pair_exists() {
-        let state = parse_media_state(&outline(&["  StaticText \"0:41\"", "  StaticText \"Title\"", "  StaticText \"4:05\""]));
-        assert_eq!((state.time.as_deref(), state.duration.as_deref()), (Some("0:41"), Some("4:05")));
+        let state = parse_media_state(&outline(&[
+            "  StaticText \"0:41\"",
+            "  StaticText \"Title\"",
+            "  StaticText \"4:05\"",
+        ]));
+        assert_eq!(
+            (state.time.as_deref(), state.duration.as_deref()),
+            (Some("0:41"), Some("4:05"))
+        );
 
         let one = parse_media_state(&outline(&["  StaticText \"0:41\""]));
         assert_eq!((one.time.as_deref(), one.duration), (Some("0:41"), None));
 
         // A pair anywhere beats standalone times seen earlier.
-        let pair = parse_media_state(&outline(&["  StaticText \"0:41\"", "  StaticText \"1:00 / 2:00\""]));
-        assert_eq!((pair.time.as_deref(), pair.duration.as_deref()), (Some("1:00"), Some("2:00")));
+        let pair = parse_media_state(&outline(&[
+            "  StaticText \"0:41\"",
+            "  StaticText \"1:00 / 2:00\"",
+        ]));
+        assert_eq!(
+            (pair.time.as_deref(), pair.duration.as_deref()),
+            (Some("1:00"), Some("2:00"))
+        );
 
-        let not_times = parse_media_state(&outline(&["  StaticText \"12:5\"", "  StaticText \"at 3:52\""]));
+        let not_times = parse_media_state(&outline(&[
+            "  StaticText \"12:5\"",
+            "  StaticText \"at 3:52\"",
+        ]));
         assert_eq!(not_times.time, None);
     }
 
     #[test]
     fn volume_comes_from_a_volume_slider() {
-        let state = parse_media_state(&outline(&["  [e1] Slider \"Seek\" value=\"12\"", "  [e2] Slider \"Volume\" value=\"80%\""]));
+        let state = parse_media_state(&outline(&[
+            "  [e1] Slider \"Seek\" value=\"12\"",
+            "  [e2] Slider \"Volume\" value=\"80%\"",
+        ]));
         assert_eq!(state.volume.as_deref(), Some("80%"));
         let windows = parse_media_state(&outline(&["  [e2] Slider \"Volume\" = \"0.5\""]));
         assert_eq!(windows.volume.as_deref(), Some("0.5"));
@@ -850,9 +1081,20 @@ mod tests {
 
     #[test]
     fn media_actions_parse_and_know_what_they_want() {
-        assert_eq!(MediaAction::parse(Some("toggle_play")), Ok(MediaAction::TogglePlay));
-        assert!(MediaAction::parse(None).unwrap_err().contains("missing required argument"));
-        assert!(MediaAction::parse(Some("stop")).unwrap_err().starts_with("invalid_arguments"));
+        assert_eq!(
+            MediaAction::parse(Some("toggle_play")),
+            Ok(MediaAction::TogglePlay)
+        );
+        assert!(
+            MediaAction::parse(None)
+                .unwrap_err()
+                .contains("missing required argument")
+        );
+        assert!(
+            MediaAction::parse(Some("stop"))
+                .unwrap_err()
+                .starts_with("invalid_arguments")
+        );
         assert_eq!(MediaAction::Play.wanted(Some(true)), Some(true));
         assert_eq!(MediaAction::Unmute.wanted(None), Some(false));
         assert_eq!(MediaAction::TogglePlay.wanted(Some(true)), Some(false));
@@ -862,28 +1104,63 @@ mod tests {
     }
 
     fn resolve(raw: &str) -> Result<ResourceTarget, String> {
-        resolve_resource(raw, "/home/u", |path| ["/home/u", "/home/u/notes.txt", "/tmp/a b.pdf", "C:/Users/u/x.txt"].contains(&path))
+        resolve_resource(raw, "/home/u", |path| {
+            [
+                "/home/u",
+                "/home/u/notes.txt",
+                "/tmp/a b.pdf",
+                "C:/Users/u/x.txt",
+            ]
+            .contains(&path)
+        })
     }
 
     #[test]
     fn web_urls_need_a_known_scheme_and_a_host() {
         assert_eq!(
             resolve("https://Mail.Google.com:443/x?y#z"),
-            Ok(ResourceTarget::Web { url: "https://Mail.Google.com:443/x?y#z".into(), host: Some("mail.google.com".into()) })
+            Ok(ResourceTarget::Web {
+                url: "https://Mail.Google.com:443/x?y#z".into(),
+                host: Some("mail.google.com".into())
+            })
         );
-        assert_eq!(resolve("http://user:pw@example.com/").unwrap(), ResourceTarget::Web {
-            url: "http://user:pw@example.com/".into(),
-            host: Some("example.com".into())
-        });
-        assert_eq!(resolve("mailto:a@b.example"), Ok(ResourceTarget::Web { url: "mailto:a@b.example".into(), host: None }));
+        assert_eq!(
+            resolve("http://user:pw@example.com/").unwrap(),
+            ResourceTarget::Web {
+                url: "http://user:pw@example.com/".into(),
+                host: Some("example.com".into())
+            }
+        );
+        assert_eq!(
+            resolve("mailto:a@b.example"),
+            Ok(ResourceTarget::Web {
+                url: "mailto:a@b.example".into(),
+                host: None
+            })
+        );
         assert_eq!(
             resolve("javascript:alert(1)").unwrap_err(),
             "invalid_arguments: unsupported URL scheme 'javascript' — open_resource opens http, https, mailto and file URLs"
         );
-        assert!(resolve("FTP://x.example").unwrap_err().contains("scheme 'ftp'"));
-        assert_eq!(resolve("https://").unwrap_err(), "invalid_arguments: https:// has no host");
-        assert!(resolve("http:example.com").unwrap_err().contains("has no host"));
-        assert!(resolve("https://a b.example").unwrap_err().contains("not a valid URL"));
+        assert!(
+            resolve("FTP://x.example")
+                .unwrap_err()
+                .contains("scheme 'ftp'")
+        );
+        assert_eq!(
+            resolve("https://").unwrap_err(),
+            "invalid_arguments: https:// has no host"
+        );
+        assert!(
+            resolve("http:example.com")
+                .unwrap_err()
+                .contains("has no host")
+        );
+        assert!(
+            resolve("https://a b.example")
+                .unwrap_err()
+                .contains("not a valid URL")
+        );
         // Hosts a browser would read differently from this parser are refused,
         // so the host the site policy checks is the host that opens.
         for tricky in [
@@ -894,93 +1171,236 @@ mod tests {
             "https://bank.example^/",
             "https://bänk.example/",
         ] {
-            assert!(resolve(tricky).unwrap_err().contains("not a valid URL"), "{tricky}");
+            assert!(
+                resolve(tricky).unwrap_err().contains("not a valid URL"),
+                "{tricky}"
+            );
         }
         // Ordinary userinfo, ports, IPv6 and paths with odd characters still pass.
         assert!(resolve("https://u:p%40w@a.example:8443/").is_ok());
         assert_eq!(
             resolve("http://[::1]:8080/x").unwrap(),
-            ResourceTarget::Web { url: "http://[::1]:8080/x".into(), host: Some("::1".into()) }
+            ResourceTarget::Web {
+                url: "http://[::1]:8080/x".into(),
+                host: Some("::1".into())
+            }
         );
         assert!(resolve("https://a.example/path%20with^odd|chars").is_ok());
     }
 
     #[test]
     fn file_urls_must_point_at_something() {
-        assert_eq!(resolve("file:///tmp/a%20b.pdf"), Ok(ResourceTarget::File { path: "/tmp/a b.pdf".into() }));
-        assert_eq!(resolve("file://localhost/home/u"), Ok(ResourceTarget::File { path: "/home/u".into() }));
-        assert_eq!(resolve("file:///C:/Users/u/x.txt"), Ok(ResourceTarget::File { path: "C:/Users/u/x.txt".into() }));
-        assert_eq!(resolve("file:///nope").unwrap_err(), "not_found: no file or folder at /nope");
+        assert_eq!(
+            resolve("file:///tmp/a%20b.pdf"),
+            Ok(ResourceTarget::File {
+                path: "/tmp/a b.pdf".into()
+            })
+        );
+        assert_eq!(
+            resolve("file://localhost/home/u"),
+            Ok(ResourceTarget::File {
+                path: "/home/u".into()
+            })
+        );
+        assert_eq!(
+            resolve("file:///C:/Users/u/x.txt"),
+            Ok(ResourceTarget::File {
+                path: "C:/Users/u/x.txt".into()
+            })
+        );
+        assert_eq!(
+            resolve("file:///nope").unwrap_err(),
+            "not_found: no file or folder at /nope"
+        );
     }
 
     #[test]
     fn paths_must_be_absolute_and_exist() {
-        assert_eq!(resolve("~"), Ok(ResourceTarget::File { path: "/home/u".into() }));
-        assert_eq!(resolve("~/notes.txt"), Ok(ResourceTarget::File { path: "/home/u/notes.txt".into() }));
-        assert_eq!(resolve("  /tmp/a b.pdf "), Ok(ResourceTarget::File { path: "/tmp/a b.pdf".into() }));
+        assert_eq!(
+            resolve("~"),
+            Ok(ResourceTarget::File {
+                path: "/home/u".into()
+            })
+        );
+        assert_eq!(
+            resolve("~/notes.txt"),
+            Ok(ResourceTarget::File {
+                path: "/home/u/notes.txt".into()
+            })
+        );
+        assert_eq!(
+            resolve("  /tmp/a b.pdf "),
+            Ok(ResourceTarget::File {
+                path: "/tmp/a b.pdf".into()
+            })
+        );
         assert_eq!(
             resolve("notes.txt").unwrap_err(),
             "invalid_arguments: pass an absolute or ~ path, not a relative one"
         );
-        assert!(resolve("./notes.txt").unwrap_err().contains("not a relative one"));
-        assert!(resolve("~other/x").unwrap_err().contains("not a relative one"));
-        assert_eq!(resolve("/home/u/missing").unwrap_err(), "not_found: no file or folder at /home/u/missing");
-        assert_eq!(resolve("~/missing").unwrap_err(), "not_found: no file or folder at /home/u/missing");
+        assert!(
+            resolve("./notes.txt")
+                .unwrap_err()
+                .contains("not a relative one")
+        );
+        assert!(
+            resolve("~other/x")
+                .unwrap_err()
+                .contains("not a relative one")
+        );
+        assert_eq!(
+            resolve("/home/u/missing").unwrap_err(),
+            "not_found: no file or folder at /home/u/missing"
+        );
+        assert_eq!(
+            resolve("~/missing").unwrap_err(),
+            "not_found: no file or folder at /home/u/missing"
+        );
         // A drive letter is a path, not a one-letter scheme.
-        assert_eq!(resolve("C:/Users/u/x.txt"), Ok(ResourceTarget::File { path: "C:/Users/u/x.txt".into() }));
-        assert!(resolve("C:\\Users\\u\\gone.txt").unwrap_err().starts_with("not_found"));
-        assert!(resolve("   ").unwrap_err().contains("missing required argument 'resource'"));
+        assert_eq!(
+            resolve("C:/Users/u/x.txt"),
+            Ok(ResourceTarget::File {
+                path: "C:/Users/u/x.txt".into()
+            })
+        );
+        assert!(
+            resolve("C:\\Users\\u\\gone.txt")
+                .unwrap_err()
+                .starts_with("not_found")
+        );
+        assert!(
+            resolve("   ")
+                .unwrap_err()
+                .contains("missing required argument 'resource'")
+        );
     }
 
     #[test]
     fn wait_arguments_are_clamped_and_checked() {
         let plan = plan_wait(&json!({ "app": "Safari", "query": " Done " })).unwrap();
-        assert_eq!(plan, WaitPlan { query: "Done".into(), appears: true, timeout_ms: 5000, interval_ms: 250 });
-        let clamped = plan_wait(&json!({ "app": "a", "query": "q", "timeout_ms": 5, "interval_ms": 1 })).unwrap();
+        assert_eq!(
+            plan,
+            WaitPlan {
+                query: "Done".into(),
+                appears: true,
+                timeout_ms: 5000,
+                interval_ms: 250
+            }
+        );
+        let clamped =
+            plan_wait(&json!({ "app": "a", "query": "q", "timeout_ms": 5, "interval_ms": 1 }))
+                .unwrap();
         assert_eq!((clamped.timeout_ms, clamped.interval_ms), (100, 50));
         let high = plan_wait(&json!({ "app": "a", "query": "q", "timeout_ms": 999999, "interval_ms": 999999, "condition": "Disappears" })).unwrap();
-        assert_eq!((high.timeout_ms, high.interval_ms, high.appears), (30_000, 5000, false));
+        assert_eq!(
+            (high.timeout_ms, high.interval_ms, high.appears),
+            (30_000, 5000, false)
+        );
         assert_eq!(
             plan_wait(&json!({ "app": "a", "query": "q", "condition": "changes" })).unwrap_err(),
             "invalid_arguments: condition must be appears or disappears"
         );
-        assert!(plan_wait(&json!({ "app": "a", "query": "  " })).unwrap_err().contains("'query'"));
-        assert!(plan_wait(&json!({ "query": "q" })).unwrap_err().contains("'app'"));
+        assert!(
+            plan_wait(&json!({ "app": "a", "query": "  " }))
+                .unwrap_err()
+                .contains("'query'")
+        );
+        assert!(
+            plan_wait(&json!({ "query": "q" }))
+                .unwrap_err()
+                .contains("'app'")
+        );
     }
 
     #[test]
     fn match_counts_come_from_the_filter_line() {
-        assert_eq!(filtered_match_count("App\nfilter: \"save\" — 3 matching elements\n\n…"), Some(3));
-        assert_eq!(filtered_match_count("App\nfilter: \"x\" — 0 matching elements"), Some(0));
+        assert_eq!(
+            filtered_match_count("App\nfilter: \"save\" — 3 matching elements\n\n…"),
+            Some(3)
+        );
+        assert_eq!(
+            filtered_match_count("App\nfilter: \"x\" — 0 matching elements"),
+            Some(0)
+        );
         assert_eq!(filtered_match_count("App\n\n[e1] Button"), None);
     }
 
     #[test]
     fn edit_modes_are_checked() {
         let plan = plan_edit(&json!({ "element_id": "e3", "text": "hi" })).unwrap();
-        assert_eq!(plan, EditPlan { id: "e3".into(), mode: EditMode::Replace, text: "hi".into() });
-        let clear = plan_edit(&json!({ "element_id": "e3", "mode": "CLEAR", "text": "ignored", "verify": false })).unwrap();
+        assert_eq!(
+            plan,
+            EditPlan {
+                id: "e3".into(),
+                mode: EditMode::Replace,
+                text: "hi".into()
+            }
+        );
+        let clear = plan_edit(
+            &json!({ "element_id": "e3", "mode": "CLEAR", "text": "ignored", "verify": false }),
+        )
+        .unwrap();
         assert_eq!((clear.mode, clear.text.as_str()), (EditMode::Clear, ""));
         assert_eq!(
             plan_edit(&json!({ "element_id": "e3", "mode": "prepend", "text": "x" })).unwrap_err(),
             "invalid_arguments: mode must be replace, append or clear"
         );
-        assert!(plan_edit(&json!({ "element_id": "e3", "mode": "append" })).unwrap_err().contains("'text'"));
-        assert!(plan_edit(&json!({ "text": "x" })).unwrap_err().contains("'element_id'"));
+        assert!(
+            plan_edit(&json!({ "element_id": "e3", "mode": "append" }))
+                .unwrap_err()
+                .contains("'text'")
+        );
+        assert!(
+            plan_edit(&json!({ "text": "x" }))
+                .unwrap_err()
+                .contains("'element_id'")
+        );
         assert_eq!(EditMode::Append.verb(), "appended to");
     }
 
     #[test]
     fn manage_window_arguments_are_checked() {
-        assert_eq!(plan_manage_window(&json!({ "app": "a", "action": "minimize" })), Ok(0));
-        assert_eq!(plan_manage_window(&json!({ "app": "a", "action": "close", "window": 2 })), Ok(2));
-        assert!(plan_manage_window(&json!({ "app": "a", "action": "move", "x": 1 })).unwrap_err().contains("finite x and y"));
-        assert_eq!(plan_manage_window(&json!({ "app": "a", "action": "move", "x": 1, "y": -5.5 })), Ok(0));
-        assert!(plan_manage_window(&json!({ "app": "a", "action": "resize", "width": 0, "height": 4 })).is_err());
-        assert!(plan_manage_window(&json!({ "app": "a", "action": "fullscreen" })).unwrap_err().starts_with("invalid_arguments"));
-        assert!(plan_manage_window(&json!({ "app": "a", "action": "close", "window": -1 })).unwrap_err().contains("window must be"));
-        assert!(plan_manage_window(&json!({ "action": "close" })).unwrap_err().contains("'app'"));
-        assert!(plan_manage_window(&json!({ "app": "a" })).unwrap_err().contains("'action'"));
+        assert_eq!(
+            plan_manage_window(&json!({ "app": "a", "action": "minimize" })),
+            Ok(0)
+        );
+        assert_eq!(
+            plan_manage_window(&json!({ "app": "a", "action": "close", "window": 2 })),
+            Ok(2)
+        );
+        assert!(
+            plan_manage_window(&json!({ "app": "a", "action": "move", "x": 1 }))
+                .unwrap_err()
+                .contains("finite x and y")
+        );
+        assert_eq!(
+            plan_manage_window(&json!({ "app": "a", "action": "move", "x": 1, "y": -5.5 })),
+            Ok(0)
+        );
+        assert!(
+            plan_manage_window(&json!({ "app": "a", "action": "resize", "width": 0, "height": 4 }))
+                .is_err()
+        );
+        assert!(
+            plan_manage_window(&json!({ "app": "a", "action": "fullscreen" }))
+                .unwrap_err()
+                .starts_with("invalid_arguments")
+        );
+        assert!(
+            plan_manage_window(&json!({ "app": "a", "action": "close", "window": -1 }))
+                .unwrap_err()
+                .contains("window must be")
+        );
+        assert!(
+            plan_manage_window(&json!({ "action": "close" }))
+                .unwrap_err()
+                .contains("'app'")
+        );
+        assert!(
+            plan_manage_window(&json!({ "app": "a" }))
+                .unwrap_err()
+                .contains("'action'")
+        );
     }
 
     #[test]
@@ -995,7 +1415,13 @@ mod tests {
             main,
             focused,
         };
-        assert_eq!(format_window_line(0, &line(false, true, true)), "window 0: \"Google Forms\" at (0, 25) size 1440×875 main focused");
-        assert_eq!(format_window_line(1, &line(true, false, false)), "window 1: \"Google Forms\" at (0, 25) size 1440×875 minimized");
+        assert_eq!(
+            format_window_line(0, &line(false, true, true)),
+            "window 0: \"Google Forms\" at (0, 25) size 1440×875 main focused"
+        );
+        assert_eq!(
+            format_window_line(1, &line(true, false, false)),
+            "window 1: \"Google Forms\" at (0, 25) size 1440×875 minimized"
+        );
     }
 }

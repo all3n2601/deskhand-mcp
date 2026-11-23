@@ -8,7 +8,10 @@
 //! X11/`xcb` when `DISPLAY` is set. Display capture uses `xcap` only; list and
 //! capture stay consistent (no grim-only displays advertised without capture).
 
-use image::{ImageEncoder, RgbaImage, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder, imageops::FilterType};
+use image::{
+    ImageEncoder, RgbaImage, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder,
+    imageops::FilterType,
+};
 use xcap::{Monitor, Window};
 
 use crate::platform::{DesktopError, Result};
@@ -125,7 +128,9 @@ fn list_displays_inner() -> Result<String> {
 
     let mut lines = Vec::new();
     for (index, (monitor, frame)) in monitors.iter().zip(display_frames(&monitors)).enumerate() {
-        let name = monitor.name().unwrap_or_else(|_| format!("display {index}"));
+        let name = monitor
+            .name()
+            .unwrap_or_else(|_| format!("display {index}"));
         let primary = monitor.is_primary().unwrap_or(false);
         lines.push(format!(
             "[{index}] {name}  {:.0}x{:.0}  at ({:.0},{:.0}){}",
@@ -152,7 +157,11 @@ fn display_frames(monitors: &[Monitor]) -> Vec<CaptureFrame> {
         .iter()
         .map(|monitor| {
             #[cfg(target_os = "linux")]
-            if let Some(frame) = monitor.id().ok().and_then(|output| randr_frame(&randr, output)) {
+            if let Some(frame) = monitor
+                .id()
+                .ok()
+                .and_then(|output| randr_frame(&randr, output))
+            {
                 return frame;
             }
             CaptureFrame {
@@ -173,7 +182,12 @@ fn randr_monitors() -> Vec<x11rb::protocol::randr::MonitorInfo> {
     let Ok((connection, screen)) = x11rb::connect(None) else {
         return Vec::new();
     };
-    let Some(root) = connection.setup().roots.get(screen).map(|screen| screen.root) else {
+    let Some(root) = connection
+        .setup()
+        .roots
+        .get(screen)
+        .map(|screen| screen.root)
+    else {
         return Vec::new();
     };
     connection
@@ -187,8 +201,13 @@ fn randr_monitors() -> Vec<x11rb::protocol::randr::MonitorInfo> {
 /// The RandR monitor that drives `output`, which is what xcap's `Monitor::id`
 /// returns on Linux.
 #[cfg(target_os = "linux")]
-fn randr_frame(monitors: &[x11rb::protocol::randr::MonitorInfo], output: u32) -> Option<CaptureFrame> {
-    let monitor = monitors.iter().find(|monitor| monitor.outputs.contains(&output))?;
+fn randr_frame(
+    monitors: &[x11rb::protocol::randr::MonitorInfo],
+    output: u32,
+) -> Option<CaptureFrame> {
+    let monitor = monitors
+        .iter()
+        .find(|monitor| monitor.outputs.contains(&output))?;
     Some(CaptureFrame {
         x: f64::from(monitor.x),
         y: f64::from(monitor.y),
@@ -222,9 +241,11 @@ pub struct Capture {
 pub fn caption(capture: &Capture, label: &str) -> String {
     let mapping = mapping_text(capture, label);
     match solid_note(capture) {
-        Some(note) => format!("{note}
+        Some(note) => format!(
+            "{note}
 
-{mapping}"),
+{mapping}"
+        ),
         None => mapping,
     }
 }
@@ -244,7 +265,9 @@ fn solid_note(capture: &Capture) -> Option<String> {
         "the window may be protected from capture (DRM video, some password managers) or not drawn yet,          or the screen may be locked or asleep. Use get_app_state to read it instead"
             .to_string()
     });
-    Some(format!("warning: this capture is {colour}, which usually means the pixels were withheld, not drawn: {why}"))
+    Some(format!(
+        "warning: this capture is {colour}, which usually means the pixels were withheld, not drawn: {why}"
+    ))
 }
 
 fn solid_colour(image: &RgbaImage) -> Option<[u8; 3]> {
@@ -273,7 +296,12 @@ pub fn mapping_text(capture: &Capture, label: &str) -> String {
     )
 }
 
-pub(crate) fn finish(image: RgbaImage, frame: CaptureFrame, max_width: u32, format: CaptureFormat) -> Result<Capture> {
+pub(crate) fn finish(
+    image: RgbaImage,
+    frame: CaptureFrame,
+    max_width: u32,
+    format: CaptureFormat,
+) -> Result<Capture> {
     let image = if max_width > 0 && image.width() > max_width {
         let height = ((image.height() as f64) * (max_width as f64) / (image.width() as f64))
             .round()
@@ -284,11 +312,19 @@ pub(crate) fn finish(image: RgbaImage, frame: CaptureFrame, max_width: u32, form
     };
     let (pixel_width, pixel_height) = (image.width(), image.height());
     let solid = solid_colour(&image);
-    Ok(Capture { bytes: encode_image(image, 0, format)?, frame, pixel_width, pixel_height, solid })
+    Ok(Capture {
+        bytes: encode_image(image, 0, format)?,
+        frame,
+        pixel_width,
+        pixel_height,
+        solid,
+    })
 }
 
 pub fn capture_display(index: usize, max_width: u32, format: CaptureFormat) -> Result<Capture> {
-    guarded("display capture", || capture_display_inner(index, max_width, format))
+    guarded("display capture", || {
+        capture_display_inner(index, max_width, format)
+    })
 }
 
 fn capture_display_inner(index: usize, max_width: u32, format: CaptureFormat) -> Result<Capture> {
@@ -317,7 +353,9 @@ pub fn capture_region(
     max_width: u32,
     format: CaptureFormat,
 ) -> Result<Capture> {
-    guarded("region capture", || capture_region_inner(x0, y0, x1, y1, max_width, format))
+    guarded("region capture", || {
+        capture_region_inner(x0, y0, x1, y1, max_width, format)
+    })
 }
 
 fn capture_region_inner(
@@ -349,10 +387,22 @@ fn capture_region_inner(
         .map_err(|error| DesktopError::new(format!("failed to capture display: {error}")))?;
     // The capture is in physical pixels; screen coordinates may not be (a
     // scaled Xwayland screen, say), so derive the ratio from the image itself.
-    let ratio_x = f64::from(image.width()) / if display.width > 0.0 { display.width } else { f64::from(image.width()) };
-    let ratio_y = f64::from(image.height()) / if display.height > 0.0 { display.height } else { f64::from(image.height()) };
-    let px0 = (((left - mx) * ratio_x).floor().max(0.0) as u32).min(image.width().saturating_sub(1));
-    let py0 = (((top - my) * ratio_y).floor().max(0.0) as u32).min(image.height().saturating_sub(1));
+    let ratio_x = f64::from(image.width())
+        / if display.width > 0.0 {
+            display.width
+        } else {
+            f64::from(image.width())
+        };
+    let ratio_y = f64::from(image.height())
+        / if display.height > 0.0 {
+            display.height
+        } else {
+            f64::from(image.height())
+        };
+    let px0 =
+        (((left - mx) * ratio_x).floor().max(0.0) as u32).min(image.width().saturating_sub(1));
+    let py0 =
+        (((top - my) * ratio_y).floor().max(0.0) as u32).min(image.height().saturating_sub(1));
     let px1 = (((right - mx) * ratio_x).ceil().max(0.0) as u32).min(image.width());
     let py1 = (((bottom - my) * ratio_y).ceil().max(0.0) as u32).min(image.height());
     if px1 <= px0 + 1 || py1 <= py0 + 1 {
@@ -374,11 +424,21 @@ fn capture_region_inner(
 /// tiny helper windows, and the biggest one is reliably the document window the
 /// model means. Returns the window title alongside the PNG so the tool text can
 /// name what it captured.
-pub fn capture_app_window(pid: u32, max_width: u32, format: CaptureFormat) -> Result<(Capture, String)> {
-    guarded("window capture", || capture_app_window_inner(pid, max_width, format))
+pub fn capture_app_window(
+    pid: u32,
+    max_width: u32,
+    format: CaptureFormat,
+) -> Result<(Capture, String)> {
+    guarded("window capture", || {
+        capture_app_window_inner(pid, max_width, format)
+    })
 }
 
-fn capture_app_window_inner(pid: u32, max_width: u32, format: CaptureFormat) -> Result<(Capture, String)> {
+fn capture_app_window_inner(
+    pid: u32,
+    max_width: u32,
+    format: CaptureFormat,
+) -> Result<(Capture, String)> {
     let windows = Window::all()
         .map_err(|error| DesktopError::new(format!("failed to enumerate windows: {error}")))?;
     let window = pick_window(&windows, pid, None)?;
@@ -407,7 +467,11 @@ pub fn list_windows(pid: u32) -> Result<Vec<crate::deep::WindowLine>> {
         let mut lines: Vec<crate::deep::WindowLine> = windows
             .iter()
             // Zero-sized shadow windows are nothing a model can act on.
-            .filter(|window| window.pid().unwrap_or(0) == pid && window.width().unwrap_or(0) > 0 && window.height().unwrap_or(0) > 0)
+            .filter(|window| {
+                window.pid().unwrap_or(0) == pid
+                    && window.width().unwrap_or(0) > 0
+                    && window.height().unwrap_or(0) > 0
+            })
             .map(|window| crate::deep::WindowLine {
                 title: window.title().unwrap_or_default(),
                 x: i64::from(window.x().unwrap_or(0)),
@@ -439,7 +503,10 @@ fn pick_window(windows: &[Window], pid: u32, wanted: Option<u32>) -> Result<&Win
         if wanted.is_some() && window.id().ok() != wanted {
             continue;
         }
-        let area = window.width().unwrap_or(0).saturating_mul(window.height().unwrap_or(0));
+        let area = window
+            .width()
+            .unwrap_or(0)
+            .saturating_mul(window.height().unwrap_or(0));
         if area == 0 {
             continue;
         }
@@ -470,7 +537,7 @@ fn window_pixels(window: &Window) -> Result<(RgbaImage, CaptureFrame)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_MAX_WIDTH, CaptureFormat, encode_image};
+    use super::{CaptureFormat, DEFAULT_MAX_WIDTH, encode_image};
     use image::RgbaImage;
 
     #[test]
@@ -482,8 +549,12 @@ mod tests {
 
     #[test]
     fn encodes_a_jpeg_signature() {
-        let jpeg = encode_image(RgbaImage::new(8, 8), DEFAULT_MAX_WIDTH, CaptureFormat::Jpeg(55))
-            .expect("encodes");
+        let jpeg = encode_image(
+            RgbaImage::new(8, 8),
+            DEFAULT_MAX_WIDTH,
+            CaptureFormat::Jpeg(55),
+        )
+        .expect("encodes");
         assert_eq!(&jpeg[..2], b"\xff\xd8");
     }
 
@@ -491,12 +562,14 @@ mod tests {
     fn downscales_only_when_wider_than_the_limit() {
         // Narrower than the cap: dimensions must survive untouched, since
         // upscaling would waste tokens without adding detail.
-        let small = encode_image(RgbaImage::new(100, 50), 400, CaptureFormat::Png).expect("encodes");
+        let small =
+            encode_image(RgbaImage::new(100, 50), 400, CaptureFormat::Png).expect("encodes");
         let decoded = image::load_from_memory(&small).expect("decodes");
         assert_eq!((decoded.width(), decoded.height()), (100, 50));
 
         // Wider than the cap: scaled down, aspect ratio preserved.
-        let large = encode_image(RgbaImage::new(1000, 500), 400, CaptureFormat::Png).expect("encodes");
+        let large =
+            encode_image(RgbaImage::new(1000, 500), 400, CaptureFormat::Png).expect("encodes");
         let decoded = image::load_from_memory(&large).expect("decodes");
         assert_eq!((decoded.width(), decoded.height()), (400, 200));
     }
@@ -505,7 +578,12 @@ mod tests {
     fn mapping_text_states_origin_and_scale() {
         let capture = super::Capture {
             bytes: Vec::new(),
-            frame: super::CaptureFrame { x: 100.0, y: 50.0, width: 800.0, height: 600.0 },
+            frame: super::CaptureFrame {
+                x: 100.0,
+                y: 50.0,
+                width: 800.0,
+                height: 600.0,
+            },
             pixel_width: 400,
             pixel_height: 300,
             solid: None,
@@ -518,10 +596,14 @@ mod tests {
 
     #[test]
     fn a_flat_capture_is_flagged_and_a_drawn_one_is_not() {
-        let black = super::finish(RgbaImage::new(40, 30), frame(), 0, CaptureFormat::Png).expect("captures");
+        let black = super::finish(RgbaImage::new(40, 30), frame(), 0, CaptureFormat::Png)
+            .expect("captures");
         assert_eq!(black.solid, Some([0, 0, 0]));
         let text = super::caption(&black, "window");
-        assert!(text.starts_with("warning: this capture is entirely black"), "{text}");
+        assert!(
+            text.starts_with("warning: this capture is entirely black"),
+            "{text}"
+        );
         assert!(text.contains("screen origin (0, 0)"), "{text}");
 
         let mut drawn = RgbaImage::new(40, 30);
@@ -532,7 +614,12 @@ mod tests {
     }
 
     fn frame() -> super::CaptureFrame {
-        super::CaptureFrame { x: 0.0, y: 0.0, width: 40.0, height: 30.0 }
+        super::CaptureFrame {
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 30.0,
+        }
     }
 
     #[test]
@@ -560,10 +647,24 @@ mod tests {
             height_in_millimeters: 0,
             outputs,
         };
-        let monitors = [monitor(0, 5120, vec![71]), monitor(5120, 2560, vec![72, 73])];
+        let monitors = [
+            monitor(0, 5120, vec![71]),
+            monitor(5120, 2560, vec![72, 73]),
+        ];
         let frame = super::randr_frame(&monitors, 73).expect("found");
-        assert_eq!(frame, super::CaptureFrame { x: 5120.0, y: 0.0, width: 2560.0, height: 2880.0 });
-        assert_eq!(super::randr_frame(&monitors, 71).map(|frame| frame.width), Some(5120.0));
+        assert_eq!(
+            frame,
+            super::CaptureFrame {
+                x: 5120.0,
+                y: 0.0,
+                width: 2560.0,
+                height: 2880.0
+            }
+        );
+        assert_eq!(
+            super::randr_frame(&monitors, 71).map(|frame| frame.width),
+            Some(5120.0)
+        );
         assert_eq!(super::randr_frame(&monitors, 99), None);
 
         let capture = super::Capture {

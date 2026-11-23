@@ -150,7 +150,10 @@ pub fn dialog_label(role: &str, name: &str, window: Option<&str>) -> String {
         format!("an unnamed {role}")
     } else {
         let short: String = name.chars().take(80).collect();
-        format!("{role} \"{short}{}\"", if short.len() < name.len() { "…" } else { "" })
+        format!(
+            "{role} \"{short}{}\"",
+            if short.len() < name.len() { "…" } else { "" }
+        )
     };
     if let Some(window) = window {
         label.push_str(&format!(" in {window}"));
@@ -490,7 +493,10 @@ mod tests {
         assert!(DIALOG_NOTE.starts_with("note: a dialog is open — only its controls are listed"));
         assert_eq!(dialog_note(&[]), DIALOG_NOTE);
         let label = dialog_label("Window", "Confirm discard", Some("window 0 (window_id=12)"));
-        assert_eq!(label, "Window \"Confirm discard\" in window 0 (window_id=12)");
+        assert_eq!(
+            label,
+            "Window \"Confirm discard\" in window 0 (window_id=12)"
+        );
         assert_eq!(
             dialog_note(&[label]),
             "note: a dialog is open — only its controls are listed: Window \"Confirm discard\" in window 0 (window_id=12); \
@@ -608,7 +614,10 @@ mod tests {
                 chrome: false,
             },
         ];
-        let read = vec![line("row I", 5.0, 2.0, 40.0, 16.0), line("Count IO", 5.0, 42.0, 60.0, 16.0)];
+        let read = vec![
+            line("row I", 5.0, 2.0, 40.0, 16.0),
+            line("Count IO", 5.0, 42.0, 60.0, 16.0),
+        ];
         assert!(dedupe_ocr(read, &rows).is_empty());
 
         // A field whose whole value the OCR line covers is a duplicate.

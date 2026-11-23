@@ -26,7 +26,9 @@ fn grouped_windows() -> Result<Vec<Group>> {
     // process-wide `WAYLAND_DISPLAY` mutation needed (that is UB with threads).
     // Same panic hazard as capture: xcap aborts on compositors it cannot read.
     let windows = std::panic::catch_unwind(Window::all)
-        .map_err(|_| DesktopError::new("window enumeration is not supported by this display server"))?
+        .map_err(|_| {
+            DesktopError::new("window enumeration is not supported by this display server")
+        })?
         .map_err(|error| DesktopError::new(format!("failed to enumerate windows: {error}")))?;
 
     let mut groups: HashMap<u32, Group> = HashMap::new();
@@ -90,26 +92,27 @@ fn readable_app_name(name: &str) -> String {
     }
     let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
     match file.len().checked_sub(4) {
-        Some(stem) if file.is_char_boundary(stem) && file[stem..].eq_ignore_ascii_case(".exe") => file[..stem].to_string(),
+        Some(stem) if file.is_char_boundary(stem) && file[stem..].eq_ignore_ascii_case(".exe") => {
+            file[..stem].to_string()
+        }
         _ => file.to_string(),
     }
 }
 
 pub fn list_apps() -> Result<Vec<AppInfo>> {
-    Ok(grouped_windows()
-        .map(|groups| {
-            groups
-                .into_iter()
-                .map(|group| AppInfo {
-                    id: group.name.to_lowercase().replace(' ', "-"),
-                    name: group.name,
-                    pid: group.pid,
-                    windows: group.windows,
-                    frontmost: group.focused,
-                    title: group.title,
-                })
-                .collect()
-        })?)
+    grouped_windows().map(|groups| {
+        groups
+            .into_iter()
+            .map(|group| AppInfo {
+                id: group.name.to_lowercase().replace(' ', "-"),
+                name: group.name,
+                pid: group.pid,
+                windows: group.windows,
+                frontmost: group.focused,
+                title: group.title,
+            })
+            .collect()
+    })
 }
 
 /// Resolve an app query to a pid.
@@ -171,9 +174,16 @@ fn ambiguity_message(query: &str, several: &[&AppInfo]) -> String {
     let candidates: Vec<String> = several
         .iter()
         .map(|app| {
-            let mut detail = format!("{} window{}", app.windows, if app.windows == 1 { "" } else { "s" });
+            let mut detail = format!(
+                "{} window{}",
+                app.windows,
+                if app.windows == 1 { "" } else { "s" }
+            );
             if !app.title.trim().is_empty() {
-                detail.push_str(&format!(", \"{}\"", crate::platform::outline::truncate(&app.title, 80)));
+                detail.push_str(&format!(
+                    ", \"{}\"",
+                    crate::platform::outline::truncate(&app.title, 80)
+                ));
             }
             if app.frontmost {
                 detail.push_str(", frontmost");
@@ -215,9 +225,18 @@ mod tests {
         let first = chrome(14756, "GitHub - Google Chrome", false);
         let second = chrome(28400, "New Tab - Google Chrome", true);
         let message = ambiguity_message("google-chrome", &[&first, &second]);
-        assert!(message.contains("2 running instances of Google Chrome"), "{message}");
-        assert!(message.contains("pid 14756 (1 window, \"GitHub - Google Chrome\")"), "{message}");
-        assert!(message.contains("pid 28400 (1 window, \"New Tab - Google Chrome\", frontmost)"), "{message}");
+        assert!(
+            message.contains("2 running instances of Google Chrome"),
+            "{message}"
+        );
+        assert!(
+            message.contains("pid 14756 (1 window, \"GitHub - Google Chrome\")"),
+            "{message}"
+        );
+        assert!(
+            message.contains("pid 28400 (1 window, \"New Tab - Google Chrome\", frontmost)"),
+            "{message}"
+        );
         assert!(message.contains("pass the pid"), "{message}");
     }
 
@@ -237,13 +256,26 @@ mod tests {
     #[test]
     fn a_packaged_app_reported_by_path_is_named_by_its_file() {
         assert_eq!(
-            readable_app_name(r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2607.14.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe"),
+            readable_app_name(
+                r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2607.14.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe"
+            ),
             "Notepad"
         );
-        assert_eq!(readable_app_name("/usr/bin/gnome-calculator"), "gnome-calculator");
+        assert_eq!(
+            readable_app_name("/usr/bin/gnome-calculator"),
+            "gnome-calculator"
+        );
         assert_eq!(readable_app_name(r"C:\Tools\thing.EXE"), "thing");
-        assert_eq!(readable_app_name("Google Chrome"), "Google Chrome", "a real name is kept");
-        assert_eq!(readable_app_name("Setup.exe"), "Setup.exe", "only a path is shortened");
+        assert_eq!(
+            readable_app_name("Google Chrome"),
+            "Google Chrome",
+            "a real name is kept"
+        );
+        assert_eq!(
+            readable_app_name("Setup.exe"),
+            "Setup.exe",
+            "only a path is shortened"
+        );
     }
 
     #[test]

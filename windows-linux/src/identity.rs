@@ -34,8 +34,7 @@ pub const DEFAULT_AGENT_CURSOR_BUNDLE_ID: &str = "dev.deskhand.agent-cursor";
 /// only knew that name; an embedding app may use it too, so the installer only
 /// takes it when no other installed app's manifest already does. Host names
 /// never contain a '-': Chrome rejects them, so no extension could reach one.
-pub const DEFAULT_NATIVE_HOST_NAMES: [&str; 2] =
-    ["dev.deskhand.desktop", "dev.deskhand.embedded"];
+pub const DEFAULT_NATIVE_HOST_NAMES: [&str; 2] = ["dev.deskhand.desktop", "dev.deskhand.embedded"];
 /// Pinned by the `key` in chrome-extension/manifest.json.
 pub const DEFAULT_EXTENSION_IDS: [&str; 1] = ["gkfmmnlcnghnofeehbehnijclcinfhed"];
 pub const DEFAULT_NATIVE_HOST_DESCRIPTION: &str = "Deskhand browser bridge";
@@ -82,8 +81,14 @@ impl Default for Identity {
             agent_cursor_name: DEFAULT_AGENT_CURSOR_NAME.into(),
             agent_cursor_bundle_id: DEFAULT_AGENT_CURSOR_BUNDLE_ID.into(),
             history_dir: None,
-            native_host_names: DEFAULT_NATIVE_HOST_NAMES.iter().map(|s| s.to_string()).collect(),
-            extension_ids: DEFAULT_EXTENSION_IDS.iter().map(|s| s.to_string()).collect(),
+            native_host_names: DEFAULT_NATIVE_HOST_NAMES
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            extension_ids: DEFAULT_EXTENSION_IDS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             native_host_description: DEFAULT_NATIVE_HOST_DESCRIPTION.into(),
             overrides: Map::new(),
         }
@@ -181,11 +186,10 @@ fn lookup_tunable(
     suffix: &str,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    if let Some(prefix) = identity.env_prefix.as_deref().filter(|p| !p.is_empty()) {
-        if let Some(value) = env(&format!("{prefix}{suffix}")) {
+    if let Some(prefix) = identity.env_prefix.as_deref().filter(|p| !p.is_empty())
+        && let Some(value) = env(&format!("{prefix}{suffix}")) {
             return Some(value);
         }
-    }
     env(&format!("COMPUTER_USE_{suffix}"))
 }
 
@@ -302,7 +306,9 @@ impl Identity {
         {
             let data = std::env::var_os("XDG_DATA_HOME")
                 .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+                });
             data.map(|data| data.join(self.stem()))
         }
     }
@@ -317,7 +323,10 @@ impl Identity {
                 .file_name()
                 .map(|f| f.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "bridge.sock".into());
-            let dir = path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            let dir = path
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
             return (dir, file);
         }
         let stem = self.stem();
@@ -397,7 +406,9 @@ fn string_list(key: &str, value: &Value) -> Result<Vec<String>, String> {
         .collect();
     match list {
         Some(list) if !list.is_empty() => Ok(list),
-        _ => Err(format!("profile key {key:?} must be a non-empty array of strings")),
+        _ => Err(format!(
+            "profile key {key:?} must be a non-empty array of strings"
+        )),
     }
 }
 
@@ -426,8 +437,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let map: HashMap<String, String> =
-            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         move |name: &str| map.get(name).cloned()
     }
 
@@ -442,7 +455,12 @@ mod tests {
             vec!["dev.deskhand.desktop", "dev.deskhand.embedded"]
         );
         // Chrome refuses a host name it considers malformed, so every default must pass.
-        assert!(identity.native_host_names.iter().all(|name| valid_host_name(name)));
+        assert!(
+            identity
+                .native_host_names
+                .iter()
+                .all(|name| valid_host_name(name))
+        );
         #[cfg(windows)]
         assert!(identity.bridge_pipe_name().starts_with("deskhand-bridge-"));
     }
@@ -471,7 +489,10 @@ mod tests {
         assert_eq!(identity.agent_cursor_bundle_id, "com.example.agent-cursor");
         assert_eq!(identity.history_dir, Some(PathBuf::from("/tmp/history")));
         assert_eq!(identity.native_host_names, vec!["com.example.desktop"]);
-        assert_eq!(identity.extension_ids, vec!["abcdefghijklmnopabcdefghijklmnop"]);
+        assert_eq!(
+            identity.extension_ids,
+            vec!["abcdefghijklmnopabcdefghijklmnop"]
+        );
         assert!(identity.is_customized());
         #[cfg(unix)]
         {
@@ -480,7 +501,11 @@ mod tests {
             assert_eq!(file, "bridge.sock");
         }
         #[cfg(windows)]
-        assert!(identity.bridge_pipe_name().starts_with("example-desktop-bridge-"));
+        assert!(
+            identity
+                .bridge_pipe_name()
+                .starts_with("example-desktop-bridge-")
+        );
     }
 
     #[test]
@@ -488,7 +513,10 @@ mod tests {
         let identity = Identity::resolve(
             None,
             &env_of(&[
-                ("COMPUTER_USE_PROFILE", r#"{"name":"a","agentCursorName":"FromProfile"}"#),
+                (
+                    "COMPUTER_USE_PROFILE",
+                    r#"{"name":"a","agentCursorName":"FromProfile"}"#,
+                ),
                 ("COMPUTER_USE_AGENT_CURSOR_NAME", "FromEnv"),
                 ("COMPUTER_USE_BRIDGE_SOCKET", "/run/user/1/x/custom.sock"),
             ]),
@@ -509,8 +537,7 @@ mod tests {
     fn profile_file_is_read() {
         let path = std::env::temp_dir().join(format!("cu-profile-{}.json", std::process::id()));
         std::fs::write(&path, r#"{"name":"from-file"}"#).unwrap();
-        let identity =
-            Identity::resolve(Some(path.to_str().unwrap()), &env_of(&[])).unwrap();
+        let identity = Identity::resolve(Some(path.to_str().unwrap()), &env_of(&[])).unwrap();
         std::fs::remove_file(&path).ok();
         assert_eq!(identity.name.as_deref(), Some("from-file"));
     }
@@ -540,11 +567,20 @@ mod tests {
             ("COMPUTER_USE_BROWSER", "1"),
             ("COMPUTER_USE_AGENT_CURSOR", "0"),
         ]);
-        assert_eq!(lookup_tunable(&identity, "BROWSER", &env).as_deref(), Some("0"));
-        assert_eq!(lookup_tunable(&identity, "AGENT_CURSOR", &env).as_deref(), Some("0"));
+        assert_eq!(
+            lookup_tunable(&identity, "BROWSER", &env).as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            lookup_tunable(&identity, "AGENT_CURSOR", &env).as_deref(),
+            Some("0")
+        );
         assert_eq!(lookup_tunable(&identity, "MISSING", &env), None);
         let plain = Identity::default();
-        assert_eq!(lookup_tunable(&plain, "BROWSER", &env).as_deref(), Some("1"));
+        assert_eq!(
+            lookup_tunable(&plain, "BROWSER", &env).as_deref(),
+            Some("1")
+        );
     }
 
     #[test]

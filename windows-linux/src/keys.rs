@@ -65,7 +65,10 @@ pub fn parse(raw: &str) -> Option<Key> {
     // Names are case-insensitive and tolerate separators: "Page_Down",
     // "page down" and "page-down" all mean pagedown.
     let lowered = raw.trim().to_lowercase();
-    let compact: String = lowered.chars().filter(|ch| !matches!(ch, '_' | ' ')).collect();
+    let compact: String = lowered
+        .chars()
+        .filter(|ch| !matches!(ch, '_' | ' '))
+        .collect();
 
     if let Some(rest) = ["numpad", "keypad", "kp"]
         .iter()
@@ -158,7 +161,10 @@ mod tests {
         assert_eq!(parse("pageup"), Some(Key::Named(Named::PageUp)));
         assert_eq!(parse("Page_Down"), Some(Key::Named(Named::PageDown)));
         assert_eq!(parse("page-down"), Some(Key::Named(Named::PageDown)));
-        assert_eq!(parse("forwarddelete"), Some(Key::Named(Named::ForwardDelete)));
+        assert_eq!(
+            parse("forwarddelete"),
+            Some(Key::Named(Named::ForwardDelete))
+        );
         assert_eq!(parse("Home"), Some(Key::Named(Named::Home)));
         assert_eq!(parse("end"), Some(Key::Named(Named::End)));
         assert_eq!(parse("insert"), Some(Key::Named(Named::Insert)));

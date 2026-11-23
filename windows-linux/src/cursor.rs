@@ -185,7 +185,8 @@ mod windows_cursor {
                 return None;
             }
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let Ok(dib) = CreateDIBSection(Some(dc), &bitmap_info, DIB_RGB_COLORS, &mut bits, None, 0)
+            let Ok(dib) =
+                CreateDIBSection(Some(dc), &bitmap_info, DIB_RGB_COLORS, &mut bits, None, 0)
             else {
                 let _ = DeleteDC(dc);
                 return None;
@@ -194,7 +195,17 @@ mod windows_cursor {
             let count = (width * height) as usize;
             let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, count);
             pixels.fill(background);
-            let drawn = DrawIconEx(dc, 0, 0, icon, width as i32, height as i32, 0, None, DI_NORMAL);
+            let drawn = DrawIconEx(
+                dc,
+                0,
+                0,
+                icon,
+                width as i32,
+                height as i32,
+                0,
+                None,
+                DI_NORMAL,
+            );
             let _ = GdiFlush();
             let copy = drawn.is_ok().then(|| pixels.to_vec());
             SelectObject(dc, previous);

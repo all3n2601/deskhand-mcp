@@ -42,25 +42,44 @@ impl OwnerRecord {
         Some(Self {
             pid: u32::try_from(value.get("pid")?.as_u64()?).ok()?,
             version: value.get("version")?.as_str()?.to_string(),
-            exe: value.get("exe").and_then(Value::as_str).unwrap_or_default().to_string(),
-            started_unix: value.get("startedUnix").and_then(Value::as_u64).unwrap_or(0),
-            extension_connected: value.get("extensionConnected").and_then(Value::as_bool).unwrap_or(false),
+            exe: value
+                .get("exe")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            started_unix: value
+                .get("startedUnix")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            extension_connected: value
+                .get("extensionConnected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             host_connections: value
                 .get("hostConnections")
                 .and_then(Value::as_u64)
                 .and_then(|count| u32::try_from(count).ok())
                 .unwrap_or(0),
-            peer_endpoint: value.get("peerEndpoint").and_then(Value::as_bool).unwrap_or(true),
+            peer_endpoint: value
+                .get("peerEndpoint")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
         })
     }
 
     /// `pid 1234 (deskhand 0.7.3, C:\…\deskhand.exe, started 3h ago)`.
     pub fn describe(&self) -> String {
         let started = match unix_now().checked_sub(self.started_unix) {
-            Some(seconds) if self.started_unix > 0 => format!(", started {} ago", ago_secs(seconds)),
+            Some(seconds) if self.started_unix > 0 => {
+                format!(", started {} ago", ago_secs(seconds))
+            }
             _ => String::new(),
         };
-        let exe = if self.exe.is_empty() { String::new() } else { format!(", {}", self.exe) };
+        let exe = if self.exe.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", self.exe)
+        };
         format!("pid {} (deskhand {}{exe}{started})", self.pid, self.version)
     }
 
@@ -78,7 +97,10 @@ impl OwnerRecord {
 }
 
 pub fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
 }
 
 /// `12s`, `4m`, `3h`, `2d`.
@@ -92,19 +114,25 @@ pub fn ago_secs(seconds: u64) -> String {
 }
 
 fn owner_record_path() -> Option<PathBuf> {
-    crate::identity::get().support_dir().map(|dir| dir.join("bridge-owner.json"))
+    crate::identity::get()
+        .support_dir()
+        .map(|dir| dir.join("bridge-owner.json"))
 }
 
 /// Replace the owner record. Best effort: a server that cannot write it still
 /// owns the bridge, it just cannot be named by the others.
 pub fn write_owner_record(record: &OwnerRecord) {
-    let Some(path) = owner_record_path() else { return };
+    let Some(path) = owner_record_path() else {
+        return;
+    };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     // Write then rename, so a reader never sees half a record.
     let staged = path.with_extension(format!("json.{}", std::process::id()));
-    if std::fs::write(&staged, format!("{:#}\n", record.to_json())).is_ok() && std::fs::rename(&staged, &path).is_err() {
+    if std::fs::write(&staged, format!("{:#}\n", record.to_json())).is_ok()
+        && std::fs::rename(&staged, &path).is_err()
+    {
         let _ = std::fs::remove_file(&staged);
     }
 }
@@ -123,14 +151,17 @@ pub fn read_owner_record() -> Option<OwnerRecord> {
 
 fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
-        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
     } else {
         a == b
     }
 }
 
 pub fn current_exe() -> String {
-    std::env::current_exe().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
+    std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 // ── running servers ─────────────────────────────────────────────────────────
@@ -141,17 +172,26 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
     {
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::System::Threading::{
-            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
         };
         use windows::core::PWSTR;
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
         let mut buffer = [0u16; 1024];
         let mut len = buffer.len() as u32;
-        let named =
-            unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len) };
+        let named = unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut len,
+            )
+        };
         let _ = unsafe { CloseHandle(handle) };
         named.ok()?;
-        Some(PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize])))
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buffer[..len as usize],
+        )))
     }
     #[cfg(not(windows))]
     {
@@ -172,14 +212,21 @@ pub struct Server {
 pub fn running_servers() -> Vec<Server> {
     let me = std::process::id();
     let all = processes();
-    let name_of = |pid: u32| all.iter().find(|process| process.pid == pid).map(|process| process.name.as_str());
+    let name_of = |pid: u32| {
+        all.iter()
+            .find(|process| process.pid == pid)
+            .map(|process| process.name.as_str())
+    };
     let mut servers: Vec<Server> = all
         .iter()
         .filter(|process| process.pid != me && is_server_image(&process.name))
         .filter(|process| !name_of(process.parent).is_some_and(is_browser_image))
         .map(|process| Server {
             pid: process.pid,
-            exe: process_exe(process.pid).map_or_else(|| process.name.clone(), |path| path.to_string_lossy().into_owned()),
+            exe: process_exe(process.pid).map_or_else(
+                || process.name.clone(),
+                |path| path.to_string_lossy().into_owned(),
+            ),
         })
         .collect();
     servers.sort_by_key(|server| server.pid);
@@ -194,7 +241,16 @@ fn is_server_image(name: &str) -> bool {
 fn is_browser_image(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
-    matches!(name, "chrome" | "msedge" | "brave" | "chromium" | "chromium-browser" | "google-chrome" | "chrome_proxy")
+    matches!(
+        name,
+        "chrome"
+            | "msedge"
+            | "brave"
+            | "chromium"
+            | "chromium-browser"
+            | "google-chrome"
+            | "chrome_proxy"
+    )
 }
 
 struct Process {
@@ -207,14 +263,24 @@ struct Process {
 fn processes() -> Vec<Process> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
     };
-    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return Vec::new() };
-    let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Vec::new();
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
     let mut found = Vec::new();
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
     while more {
-        let len = entry.szExeFile.iter().position(|&unit| unit == 0).unwrap_or(entry.szExeFile.len());
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(entry.szExeFile.len());
         found.push(Process {
             pid: entry.th32ProcessID,
             parent: entry.th32ParentProcessID,
@@ -228,7 +294,9 @@ fn processes() -> Vec<Process> {
 
 #[cfg(not(windows))]
 fn processes() -> Vec<Process> {
-    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
     entries
         .flatten()
         .filter_map(|entry| {
@@ -254,9 +322,11 @@ pub fn join_failure(error: &std::io::Error) -> String {
             "its peer endpoint refused this server ({error}): the two run in different security contexts, such as \
              a sandbox, an elevated (administrator) process, or another user account"
         ),
-        ErrorKind::NotFound => "it has no peer endpoint to join: it is from a build before 0.6, or its endpoint \
+        ErrorKind::NotFound => {
+            "it has no peer endpoint to join: it is from a build before 0.6, or its endpoint \
              failed to open"
-            .into(),
+                .into()
+        }
         ErrorKind::ConnectionRefused => format!(
             "its peer endpoint refused the connection ({error}): the server that opened it may have exited \
              without closing it"
@@ -287,7 +357,9 @@ impl Presence {
     pub fn look(extension_id: &str) -> Self {
         let mut presence = Self::default();
         for (browser, dir) in user_data_dirs() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             let mut profiles: Vec<String> = entries
                 .flatten()
                 .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
@@ -298,7 +370,10 @@ impl Presence {
             for profile in profiles {
                 let label = format!("{browser}/{profile}");
                 if let Some(enabled) = installed_in(&dir.join(&profile), extension_id) {
-                    presence.found.push(Installed { profile: label.clone(), enabled });
+                    presence.found.push(Installed {
+                        profile: label.clone(),
+                        enabled,
+                    });
                 }
                 presence.profiles.push(label);
             }
@@ -324,9 +399,16 @@ impl Presence {
             ));
         }
         if self.found.iter().all(|installed| !installed.enabled) {
-            let profiles: Vec<&str> = self.found.iter().map(|installed| installed.profile.as_str()).collect();
+            let profiles: Vec<&str> = self
+                .found
+                .iter()
+                .map(|installed| installed.profile.as_str())
+                .collect();
             return Some((
-                format!("The extension is installed but disabled in {}", profiles.join(", ")),
+                format!(
+                    "The extension is installed but disabled in {}",
+                    profiles.join(", ")
+                ),
                 "turn it on at chrome://extensions".into(),
             ));
         }
@@ -352,15 +434,22 @@ pub const INSTALL_EXTENSION: &str = "at chrome://extensions turn on Developer mo
 /// Unpacked extensions are recorded in Preferences, store installs in
 /// Secure Preferences, both under extensions.settings.<id>.
 fn installed_in(profile: &Path, extension_id: &str) -> Option<bool> {
-    ["Preferences", "Secure Preferences"].iter().find_map(|file| {
-        let text = std::fs::read_to_string(profile.join(file)).ok()?;
-        // Most profiles do not mention the id at all; skip parsing those.
-        if !text.contains(extension_id) {
-            return None;
-        }
-        let settings = serde_json::from_str::<Value>(&text).ok()?;
-        settings_enabled(settings.get("extensions")?.get("settings")?.get(extension_id)?)
-    })
+    ["Preferences", "Secure Preferences"]
+        .iter()
+        .find_map(|file| {
+            let text = std::fs::read_to_string(profile.join(file)).ok()?;
+            // Most profiles do not mention the id at all; skip parsing those.
+            if !text.contains(extension_id) {
+                return None;
+            }
+            let settings = serde_json::from_str::<Value>(&text).ok()?;
+            settings_enabled(
+                settings
+                    .get("extensions")?
+                    .get("settings")?
+                    .get(extension_id)?,
+            )
+        })
 }
 
 /// Enabled unless Chrome recorded a reason it is off. `state` 0 is how older
@@ -382,7 +471,9 @@ fn settings_enabled(entry: &Value) -> Option<bool> {
 fn user_data_dirs() -> Vec<(&'static str, PathBuf)> {
     #[cfg(windows)]
     {
-        let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return Vec::new() };
+        let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+            return Vec::new();
+        };
         [
             ("Google Chrome", r"Google\Chrome\User Data"),
             ("Google Chrome Beta", r"Google\Chrome Beta\User Data"),
@@ -432,12 +523,19 @@ mod tests {
             host_connections: 0,
             peer_endpoint: true,
         };
-        assert_eq!(OwnerRecord::from_json(&record.to_json()), Some(record.clone()));
+        assert_eq!(
+            OwnerRecord::from_json(&record.to_json()),
+            Some(record.clone())
+        );
         assert_eq!(
             record.describe(),
             r"pid 4242 (deskhand 0.7.3, C:\tools\deskhand.exe, started 3h ago)"
         );
-        assert!(record.extension_state().contains("no connection from the extension since it started"));
+        assert!(
+            record
+                .extension_state()
+                .contains("no connection from the extension since it started")
+        );
     }
 
     #[test]
@@ -450,10 +548,22 @@ mod tests {
 
     #[test]
     fn chromes_extension_settings_say_enabled_or_not() {
-        assert_eq!(settings_enabled(&json!({ "state": 1, "location": 4 })), Some(true));
-        assert_eq!(settings_enabled(&json!({ "disable_reasons": [] })), Some(true));
-        assert_eq!(settings_enabled(&json!({ "disable_reasons": [1] })), Some(false));
-        assert_eq!(settings_enabled(&json!({ "disable_reasons": 1 })), Some(false));
+        assert_eq!(
+            settings_enabled(&json!({ "state": 1, "location": 4 })),
+            Some(true)
+        );
+        assert_eq!(
+            settings_enabled(&json!({ "disable_reasons": [] })),
+            Some(true)
+        );
+        assert_eq!(
+            settings_enabled(&json!({ "disable_reasons": [1] })),
+            Some(false)
+        );
+        assert_eq!(
+            settings_enabled(&json!({ "disable_reasons": 1 })),
+            Some(false)
+        );
         assert_eq!(settings_enabled(&json!({ "state": 0 })), Some(false));
         assert_eq!(settings_enabled(&json!(null)), None);
     }
@@ -463,32 +573,65 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mcu-presence-{}", std::process::id()));
         let profile = dir.join("Default");
         std::fs::create_dir_all(&profile).unwrap();
-        std::fs::write(profile.join("Preferences"), r#"{"extensions":{"settings":{"other":{}}}}"#).unwrap();
-        assert_eq!(installed_in(&profile, "gkfmmnlcnghnofeehbehnijclcinfhed"), None);
+        std::fs::write(
+            profile.join("Preferences"),
+            r#"{"extensions":{"settings":{"other":{}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            installed_in(&profile, "gkfmmnlcnghnofeehbehnijclcinfhed"),
+            None
+        );
         std::fs::write(
             profile.join("Secure Preferences"),
             r#"{"extensions":{"settings":{"gkfmmnlcnghnofeehbehnijclcinfhed":{"disable_reasons":[]}}}}"#,
         )
         .unwrap();
-        assert_eq!(installed_in(&profile, "gkfmmnlcnghnofeehbehnijclcinfhed"), Some(true));
+        assert_eq!(
+            installed_in(&profile, "gkfmmnlcnghnofeehbehnijclcinfhed"),
+            Some(true)
+        );
         std::fs::remove_dir_all(&dir).unwrap();
 
-        let missing = Presence { profiles: vec!["Google Chrome/Default".into()], found: vec![] };
+        let missing = Presence {
+            profiles: vec!["Google Chrome/Default".into()],
+            found: vec![],
+        };
         let (said, next) = missing.problem("abc").unwrap();
-        assert!(said.contains("not installed in any browser profile") && said.contains("Google Chrome/Default"));
+        assert!(
+            said.contains("not installed in any browser profile")
+                && said.contains("Google Chrome/Default")
+        );
         assert!(next.contains("Load unpacked"), "{next}");
-        assert_eq!(Presence::default().problem("abc"), None, "no browser found: nothing to say");
+        assert_eq!(
+            Presence::default().problem("abc"),
+            None,
+            "no browser found: nothing to say"
+        );
         let disabled = Presence {
             profiles: vec!["Brave/Default".into()],
-            found: vec![Installed { profile: "Brave/Default".into(), enabled: false }],
+            found: vec![Installed {
+                profile: "Brave/Default".into(),
+                enabled: false,
+            }],
         };
-        assert!(disabled.problem("abc").unwrap().0.contains("disabled in Brave/Default"));
+        assert!(
+            disabled
+                .problem("abc")
+                .unwrap()
+                .0
+                .contains("disabled in Brave/Default")
+        );
     }
 
     #[test]
     fn only_server_images_count_and_browsers_are_recognised() {
         assert!(is_server_image("deskhand.exe") && is_server_image("DESKHAND.EXE"));
         assert!(!is_server_image("deskhand-helper.exe"));
-        assert!(is_browser_image("chrome.exe") && is_browser_image("msedge.exe") && !is_browser_image("node.exe"));
+        assert!(
+            is_browser_image("chrome.exe")
+                && is_browser_image("msedge.exe")
+                && !is_browser_image("node.exe")
+        );
     }
 }

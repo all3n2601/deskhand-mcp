@@ -58,15 +58,17 @@ mod imp {
             Ok(text) => Ok(Some(text)),
             // Empty, or holding an image or files: not an error for the model.
             Err(arboard::Error::ContentNotAvailable) => Ok(None),
-            Err(error) => Err(DesktopError::new(format!("could not read the clipboard: {error}"))),
+            Err(error) => Err(DesktopError::new(format!(
+                "could not read the clipboard: {error}"
+            ))),
         })
     }
 
     pub fn write(text: &str) -> Result<()> {
         with(|clipboard| {
-            clipboard
-                .set_text(text.to_owned())
-                .map_err(|error| DesktopError::new(format!("could not write the clipboard: {error}")))
+            clipboard.set_text(text.to_owned()).map_err(|error| {
+                DesktopError::new(format!("could not write the clipboard: {error}"))
+            })
         })
     }
 }
@@ -95,7 +97,10 @@ mod tests {
     #[test]
     fn empty_and_missing_text_are_reported_plainly() {
         assert_eq!(describe_read(None, 10), "(the clipboard holds no text)");
-        assert_eq!(describe_read(Some(String::new()), 10), "(the clipboard holds no text)");
+        assert_eq!(
+            describe_read(Some(String::new()), 10),
+            "(the clipboard holds no text)"
+        );
     }
 
     #[test]

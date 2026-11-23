@@ -9,10 +9,10 @@
 
 use std::fmt;
 
-#[cfg(target_os = "linux")]
-pub mod linux;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod agent_cursor;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(windows)]
 mod ocr;
 // OCR exists only on Windows; Linux uses the rest, macOS builds only test it.
@@ -186,13 +186,16 @@ pub fn format_app_list(mut apps: Vec<AppInfo>) -> String {
     if apps.is_empty() {
         return "no running applications with windows".to_string();
     }
-    apps.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
+    apps.sort_by_key(|left| left.name.to_lowercase());
     let instances = |id: &str| apps.iter().filter(|app| app.id == id).count();
     let mut lines: Vec<String> = apps
         .iter()
         .map(|app| {
             let window = if instances(&app.id) > 1 && !app.title.trim().is_empty() {
-                format!("  window=\"{}\"", escape_app_field(&outline::truncate(&app.title, 80)))
+                format!(
+                    "  window=\"{}\"",
+                    escape_app_field(&outline::truncate(&app.title, 80))
+                )
             } else {
                 String::new()
             };
@@ -375,7 +378,14 @@ mod tests {
         let rendered = format_app_list(vec![
             instance(28400, "New Tab - Google Chrome", true),
             instance(14756, "GitHub [beta] - Google Chrome", false),
-            AppInfo { name: "Notepad".into(), id: "notepad".into(), pid: 7, windows: 1, frontmost: false, title: "notes.txt".into() },
+            AppInfo {
+                name: "Notepad".into(),
+                id: "notepad".into(),
+                pid: 7,
+                windows: 1,
+                frontmost: false,
+                title: "notes.txt".into(),
+            },
         ]);
         let lines: Vec<&str> = rendered.lines().collect();
         assert!(
@@ -383,9 +393,18 @@ mod tests {
             "{rendered}"
         );
         // Brackets are escaped, so parse_app_line still finds the real `  [id]`.
-        assert!(rendered.contains("pid=14756  windows=1  window=\"GitHub \\[beta\\] - Google Chrome\""), "{rendered}");
-        assert!(lines.contains(&"Notepad  [notepad]  pid=7  windows=1"), "a single instance needs no title: {rendered}");
-        assert!(rendered.contains("note: 2 instances of Google Chrome are running (pids 28400, 14756)"), "{rendered}");
+        assert!(
+            rendered.contains("pid=14756  windows=1  window=\"GitHub \\[beta\\] - Google Chrome\""),
+            "{rendered}"
+        );
+        assert!(
+            lines.contains(&"Notepad  [notepad]  pid=7  windows=1"),
+            "a single instance needs no title: {rendered}"
+        );
+        assert!(
+            rendered.contains("note: 2 instances of Google Chrome are running (pids 28400, 14756)"),
+            "{rendered}"
+        );
         assert_eq!(rendered.matches("note: ").count(), 1, "{rendered}");
     }
 
@@ -399,7 +418,10 @@ mod tests {
         let message = secure_field_handback(7);
         assert!(message.contains("e7 is a password field"), "{message}");
         assert!(message.contains("do not retry"), "{message}");
-        assert!(message.contains("COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1"), "{message}");
+        assert!(
+            message.contains("COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1"),
+            "{message}"
+        );
     }
 
     #[test]

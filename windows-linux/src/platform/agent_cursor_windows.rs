@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
@@ -22,11 +24,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowRect, KillTimer, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_DESTROY, WM_TIMER,
-    WM_USER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
+    GetWindowRect, HWND_TOPMOST, KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
+    ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WM_DESTROY, WM_TIMER, WM_USER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -122,10 +124,7 @@ impl AgentCursor {
         if !ENABLED.load(Ordering::Relaxed) {
             return;
         }
-        let used = LAST_POINT
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false);
+        let used = LAST_POINT.lock().map(|g| g.is_some()).unwrap_or(false);
         if !used {
             return;
         }
@@ -205,15 +204,7 @@ fn move_and_wait(x: f64, y: f64, press: bool) {
         *last = Some((x, y));
         micros
     };
-    post(
-        if press {
-            WM_AGENT_PRESS
-        } else {
-            WM_AGENT_MOVE
-        },
-        x,
-        y,
-    );
+    post(if press { WM_AGENT_PRESS } else { WM_AGENT_MOVE }, x, y);
     if wait > 0 {
         thread::sleep(Duration::from_micros(wait));
     }
@@ -321,9 +312,11 @@ fn ui_thread() {
         // Named after the identity so an embedding app's overlay is its own
         // window class (and title) rather than the standalone server's.
         let identity = crate::identity::get();
-        let class_name = windows::core::HSTRING::from(format!("{}Overlay", identity.agent_cursor_name));
+        let class_name =
+            windows::core::HSTRING::from(format!("{}Overlay", identity.agent_cursor_name));
         let class = windows::core::PCWSTR(class_name.as_ptr());
-        let title_text = if identity.agent_cursor_name == crate::identity::DEFAULT_AGENT_CURSOR_NAME {
+        let title_text = if identity.agent_cursor_name == crate::identity::DEFAULT_AGENT_CURSOR_NAME
+        {
             "Deskhand Agent Cursor".to_string()
         } else {
             identity.agent_cursor_name.clone()
@@ -708,10 +701,7 @@ unsafe fn destroy_framebuf(fb: Framebuf) {
 unsafe fn present(hwnd: HWND, fb: &Framebuf, alpha: f64) {
     unsafe {
         let mut src = POINT { x: 0, y: 0 };
-        let mut size = SIZE {
-            cx: SIDE,
-            cy: SIDE,
-        };
+        let mut size = SIZE { cx: SIDE, cy: SIDE };
         let mut dst = POINT { x: 0, y: 0 };
         let mut rect = RECT::default();
         let _ = GetWindowRect(hwnd, &mut rect);

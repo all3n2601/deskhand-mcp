@@ -46,7 +46,8 @@ use platform::{Desktop, DesktopError, Point, ScrollDirection, StateOptions};
 
 /// Protocol revisions this server speaks, newest first. The tool surface is the
 /// same in all of them; a client asking for one gets it echoed back.
-const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
+    ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// Answered to clients that ask for anything else, including older drafts.
 const FALLBACK_PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "mt-desktop";
@@ -132,7 +133,9 @@ fn main() {
             }
         }
         let Some(root) = root else {
-            eprintln!("deskhand: computer-history requires --root <dir> (or a historyDir in the profile)");
+            eprintln!(
+                "deskhand: computer-history requires --root <dir> (or a historyDir in the profile)"
+            );
             std::process::exit(2);
         };
         if let Err(error) = history::run(root) {
@@ -362,7 +365,12 @@ fn element_id(raw: &str) -> Result<u32, DesktopError> {
 }
 
 /// Resolve the element-or-coordinates pair the pointer tools accept.
-fn point_from(args: &Value, element_key: &str, x_key: &str, y_key: &str) -> Result<Point, DesktopError> {
+fn point_from(
+    args: &Value,
+    element_key: &str,
+    x_key: &str,
+    y_key: &str,
+) -> Result<Point, DesktopError> {
     if let Some(raw) = arg_str(args, element_key) {
         return Ok(Point::Element(element_id(raw)?));
     }
@@ -461,12 +469,18 @@ fn call_tool(
     if name == "menu_action" {
         return match arg_str(&args, "app") {
             None => text_result("error: missing required argument 'app'", true),
-            Some(_) => text_result("error: unsupported: menu_action is implemented on macOS only so far", true),
+            Some(_) => text_result(
+                "error: unsupported: menu_action is implemented on macOS only so far",
+                true,
+            ),
         };
     }
     if name == "manage_window" {
         return match deep::plan_manage_window(&args) {
-            Ok(_) => text_result("error: unsupported: manage_window is implemented on macOS only so far", true),
+            Ok(_) => text_result(
+                "error: unsupported: manage_window is implemented on macOS only so far",
+                true,
+            ),
             Err(error) => text_result(format!("error: {error}"), true),
         };
     }
@@ -505,7 +519,10 @@ fn plan_steps(args: &Value) -> Result<Vec<(String, Value)>, String> {
         return Err("steps is empty — give at least one step".to_string());
     }
     if steps.len() > MAX_STEPS {
-        return Err(format!("{} steps is more than the {MAX_STEPS} one call may run — split them", steps.len()));
+        return Err(format!(
+            "{} steps is more than the {MAX_STEPS} one call may run — split them",
+            steps.len()
+        ));
     }
     let known: Vec<String> = match tools::tool_defs() {
         Value::Array(defs) => defs
@@ -518,7 +535,9 @@ fn plan_steps(args: &Value) -> Result<Vec<(String, Value)>, String> {
     for (index, step) in steps.iter().enumerate() {
         let number = index + 1;
         let Some(tool) = step.get("tool").and_then(Value::as_str) else {
-            return Err(format!("step {number} has no tool — each step is {{\"tool\": name, \"args\": {{...}}}}"));
+            return Err(format!(
+                "step {number} has no tool — each step is {{\"tool\": name, \"args\": {{...}}}}"
+            ));
         };
         if tool == "run_steps" {
             return Err(format!("step {number}: run_steps cannot contain run_steps"));
@@ -573,8 +592,14 @@ fn run_steps(
         );
         // The step's first text leads, labelled; its images and any further
         // text follow in their own order.
-        let mut items = result.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
-        let first_text = items.iter().position(|item| item.get("type").and_then(Value::as_str) == Some("text"));
+        let mut items = result
+            .get("content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let first_text = items
+            .iter()
+            .position(|item| item.get("type").and_then(Value::as_str) == Some("text"));
         let text = first_text
             .map(|at| items.remove(at))
             .and_then(|item| item.get("text").and_then(Value::as_str).map(str::to_string))
@@ -588,12 +613,19 @@ fn run_steps(
     }
     let summary = match &failed {
         None => format!("ran all {total} step{}", if total == 1 { "" } else { "s" }),
-        Some((number, tool)) if *number == total => format!("step {number} of {total} ({tool}) failed"),
+        Some((number, tool)) if *number == total => {
+            format!("step {number} of {total} ({tool}) failed")
+        }
         Some((number, tool)) if number + 1 == total => {
-            format!("stopped at step {number} of {total}: {tool} failed, so step {total} did not run")
+            format!(
+                "stopped at step {number} of {total}: {tool} failed, so step {total} did not run"
+            )
         }
         Some((number, tool)) => {
-            format!("stopped at step {number} of {total}: {tool} failed, so steps {}–{total} did not run", number + 1)
+            format!(
+                "stopped at step {number} of {total}: {tool} failed, so steps {}–{total} did not run",
+                number + 1
+            )
         }
     };
     content.insert(0, json!({ "type": "text", "text": summary }));
@@ -607,12 +639,16 @@ fn display_screenshot(args: &Value) -> Option<Value> {
     let max_width = arg_i64(args, "max_width")
         .unwrap_or(capture::DEFAULT_MAX_WIDTH as i64)
         .clamp(0, 8000) as u32;
-    let format = match capture::CaptureFormat::parse(arg_str(args, "format"), arg_i64(args, "quality")) {
-        Ok(format) => format,
-        Err(error) => return Some(text_result(format!("error: {error}"), true)),
-    };
+    let format =
+        match capture::CaptureFormat::parse(arg_str(args, "format"), arg_i64(args, "quality")) {
+            Ok(format) => format,
+            Err(error) => return Some(text_result(format!("error: {error}"), true)),
+        };
     let Ok(index) = usize::try_from(display) else {
-        return Some(text_result("error: display index must be zero or greater", true));
+        return Some(text_result(
+            "error: display index must be zero or greater",
+            true,
+        ));
     };
     if args.get("live").and_then(Value::as_bool) == Some(true) {
         let request = live::LiveRequest {
@@ -635,9 +671,14 @@ fn display_screenshot(args: &Value) -> Option<Value> {
                 return Some(with_cursor(result, args));
             }
             Ok(live::LiveFrame::Unchanged { seq }) => {
-                return Some(with_cursor(text_result(live::live_line(seq, false), false), args));
+                return Some(with_cursor(
+                    text_result(live::live_line(seq, false), false),
+                    args,
+                ));
             }
-            Err(live::LiveError::Failed(error)) => return Some(text_result(format!("error: {error}"), true)),
+            Err(live::LiveError::Failed(error)) => {
+                return Some(text_result(format!("error: {error}"), true));
+            }
             // No live path here: an ordinary capture, without the live line,
             // tells the viewer to keep polling.
             Err(live::LiveError::Unsupported) => {}
@@ -663,7 +704,12 @@ fn zoom_region(args: &Value) -> Result<Value, DesktopError> {
                 )
             })
     };
-    let (x0, y0, x1, y1) = (coordinate("x0")?, coordinate("y0")?, coordinate("x1")?, coordinate("y1")?);
+    let (x0, y0, x1, y1) = (
+        coordinate("x0")?,
+        coordinate("y0")?,
+        coordinate("x1")?,
+        coordinate("y1")?,
+    );
     let max_width = arg_i64(args, "max_width")
         .unwrap_or(capture::DEFAULT_MAX_WIDTH as i64)
         .clamp(0, 8000) as u32;
@@ -684,7 +730,11 @@ fn wait_seconds(args: &Value) -> Result<String, DesktopError> {
     std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
     Ok(format!(
         "waited {seconds:.1}s{}",
-        if seconds < requested { " (capped at 30s)" } else { "" }
+        if seconds < requested {
+            " (capped at 30s)"
+        } else {
+            ""
+        }
     ))
 }
 
@@ -713,13 +763,22 @@ fn check_named_app_policy(query: &str) -> Result<(), DesktopError> {
 /// Open a URL or file in the background: check it, then the site and app
 /// policies, then hand it to the OS (see docs/deep-tools.md).
 fn open_resource(args: &Value) -> Result<String, DesktopError> {
-    let raw = arg_str(args, "resource").ok_or_else(|| DesktopError::new("missing required argument 'resource'"))?;
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
-    let target = deep::resolve_resource(raw, &home, |path| std::path::Path::new(path).exists()).map_err(DesktopError::new)?;
-    if let deep::ResourceTarget::Web { host: Some(host), .. } = &target {
+    let raw = arg_str(args, "resource")
+        .ok_or_else(|| DesktopError::new("missing required argument 'resource'"))?;
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
+    let target = deep::resolve_resource(raw, &home, |path| std::path::Path::new(path).exists())
+        .map_err(DesktopError::new)?;
+    if let deep::ResourceTarget::Web {
+        host: Some(host), ..
+    } = &target
+    {
         policy::check_site(host)?;
     }
-    let app = arg_str(args, "app").map(str::trim).filter(|app| !app.is_empty());
+    let app = arg_str(args, "app")
+        .map(str::trim)
+        .filter(|app| !app.is_empty());
     match app {
         Some(app) => check_named_app_policy(app)?,
         None => {
@@ -730,7 +789,10 @@ fn open_resource(args: &Value) -> Result<String, DesktopError> {
             }
         }
     }
-    let activate = args.get("activate").and_then(Value::as_bool).unwrap_or(false);
+    let activate = args
+        .get("activate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if activate {
         platform::require_foreground_allowed("open a resource and activate its app")?;
     }
@@ -766,9 +828,12 @@ fn filter_app_state(outline: &str, query: &str, limit: usize) -> String {
     let body: Vec<&str> = lines.collect();
     // The budget marker is indented to the depth the walk stopped at.
     let budget_marker = |line: &str| line.trim_start().starts_with("… truncated at ");
-    let context = |line: &str| line.starts_with("── ") || (line.starts_with("… ") && !budget_marker(line));
+    let context =
+        |line: &str| line.starts_with("── ") || (line.starts_with("… ") && !budget_marker(line));
     let incomplete = body.iter().any(|line| budget_marker(line));
-    let skipped_offscreen = body.iter().any(|line| line.starts_with("… ") && line.contains("off-screen"));
+    let skipped_offscreen = body
+        .iter()
+        .any(|line| line.starts_with("… ") && line.contains("off-screen"));
 
     let mut count = 0;
     let mut shown: Vec<&str> = Vec::new();
@@ -790,7 +855,9 @@ fn filter_app_state(outline: &str, query: &str, limit: usize) -> String {
         if count == 1 { "" } else { "s" }
     ));
     if count > limit {
-        out.push_str(&format!(", showing the first {limit}; raise max_elements to see the rest"));
+        out.push_str(&format!(
+            ", showing the first {limit}; raise max_elements to see the rest"
+        ));
     }
     if incomplete {
         out.push_str(&format!(
@@ -801,7 +868,11 @@ fn filter_app_state(outline: &str, query: &str, limit: usize) -> String {
     if count == 0 {
         // The section headers still say what was read: which window, and
         // which dialog scoped the read (#44).
-        let sections: Vec<&str> = body.iter().copied().filter(|line| line.starts_with("── ")).collect();
+        let sections: Vec<&str> = body
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("── "))
+            .collect();
         if !sections.is_empty() {
             out.push_str("\n\n");
             out.push_str(&sections.join("\n"));
@@ -854,7 +925,9 @@ fn resolve_app_query(app: &str) -> Result<String, DesktopError> {
         .into_iter()
         .find(|info| info.frontmost)
         .map(|info| info.pid.to_string())
-        .ok_or_else(|| DesktopError::new("no app is frontmost right now — call list_apps and pass one by name"))
+        .ok_or_else(|| {
+            DesktopError::new("no app is frontmost right now — call list_apps and pass one by name")
+        })
 }
 
 /// Apply the user's app rules before reading, capturing or activating an app.
@@ -865,7 +938,10 @@ fn check_app_policy(desktop: &mut dyn Desktop, app: &str) -> Result<(), DesktopE
         return Ok(());
     }
     let pid = desktop.resolve_pid(app)?;
-    match apps::list_apps().ok().and_then(|list| list.into_iter().find(|info| info.pid == pid)) {
+    match apps::list_apps()
+        .ok()
+        .and_then(|list| list.into_iter().find(|info| info.pid == pid))
+    {
         Some(info) => policy::check_app(&info.name, &info.id),
         None => policy::check_app(app, app),
     }
@@ -879,12 +955,19 @@ fn read_app_state(
 ) -> Result<String, DesktopError> {
     let query = query.filter(|query| !query.trim().is_empty());
     let walk = match query {
-        Some(_) => StateOptions { max_elements: QUERY_WALK_ELEMENTS, ..options },
+        Some(_) => StateOptions {
+            max_elements: QUERY_WALK_ELEMENTS,
+            ..options
+        },
         None => options,
     };
     let outline = desktop.get_app_state(app, &walk)?;
-    *LAST_READ.lock().unwrap_or_else(|poison| poison.into_inner()) =
-        Some(LastRead { app: app.to_string(), options });
+    *LAST_READ
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(LastRead {
+        app: app.to_string(),
+        options,
+    });
     Ok(match query {
         Some(query) => filter_app_state(&outline, query, options.max_elements),
         None => outline,
@@ -911,20 +994,28 @@ fn watch_for_state(desktop: &mut dyn Desktop) -> Option<settle::Watch> {
 }
 
 /// The text `return_state` appends after an action.
-fn state_after_action(desktop: &mut dyn Desktop, args: &Value, watch: Option<settle::Watch>) -> String {
+fn state_after_action(
+    desktop: &mut dyn Desktop,
+    args: &Value,
+    watch: Option<settle::Watch>,
+) -> String {
     let Some((app, options)) = last_read() else {
-        return "\n\n(return_state: no app has been read yet — call get_app_state first)".to_string();
+        return "\n\n(return_state: no app has been read yet — call get_app_state first)"
+            .to_string();
     };
     settle::settle(watch);
     match read_app_state(desktop, &app, options, arg_str(args, "state_query")) {
-        Ok(outline) => format!("\n\nstate after the action (earlier ids are no longer valid):\n{outline}"),
+        Ok(outline) => {
+            format!("\n\nstate after the action (earlier ids are no longer valid):\n{outline}")
+        }
         Err(error) => format!("\n\n(return_state: could not read {app} again: {error})"),
     }
 }
 
 /// The app a deep tool names, resolved and checked against the app policy.
 fn target_app(desktop: &mut dyn Desktop, args: &Value) -> Result<String, DesktopError> {
-    let app = arg_str(args, "app").ok_or_else(|| DesktopError::new("missing required argument 'app'"))?;
+    let app =
+        arg_str(args, "app").ok_or_else(|| DesktopError::new("missing required argument 'app'"))?;
     let app = resolve_app_query(app)?;
     check_app_policy(desktop, &app)?;
     Ok(app)
@@ -932,14 +1023,28 @@ fn target_app(desktop: &mut dyn Desktop, args: &Value) -> Result<String, Desktop
 
 /// get_app_state's defaults, for reads the deep tools make.
 fn default_state_options() -> StateOptions {
-    StateOptions { max_depth: 18, max_elements: 800, offscreen: false, ocr: OcrMode::Auto }
+    StateOptions {
+        max_depth: 18,
+        max_elements: 800,
+        offscreen: false,
+        ocr: OcrMode::Auto,
+    }
 }
 
 /// Media controls sit deep in web pages, so the read goes further than the
 /// default one.
-fn read_media_state(desktop: &mut dyn Desktop, app: &str) -> Result<deep::MediaState, DesktopError> {
-    let options = StateOptions { max_depth: 40, max_elements: 3000, ..default_state_options() };
-    Ok(deep::parse_media_state(&read_app_state(desktop, app, options, None)?))
+fn read_media_state(
+    desktop: &mut dyn Desktop,
+    app: &str,
+) -> Result<deep::MediaState, DesktopError> {
+    let options = StateOptions {
+        max_depth: 40,
+        max_elements: 3000,
+        ..default_state_options()
+    };
+    Ok(deep::parse_media_state(&read_app_state(
+        desktop, app, options, None,
+    )?))
 }
 
 /// Re-reads after a media control is pressed, and the pause before each.
@@ -950,14 +1055,24 @@ fn media_control(desktop: &mut dyn Desktop, args: &Value) -> Result<String, Desk
     let action = deep::MediaAction::parse(arg_str(args, "action")).map_err(DesktopError::new)?;
     let app = target_app(desktop, args)?;
     let state = read_media_state(desktop, &app)?;
-    let pick = |state: &deep::MediaState| if action.is_playback() { state.playing } else { state.muted };
+    let pick = |state: &deep::MediaState| {
+        if action.is_playback() {
+            state.playing
+        } else {
+            state.muted
+        }
+    };
     let (control, current) = if action.is_playback() {
         (state.play_control.clone(), state.playing)
     } else {
         (state.mute_control.clone(), state.muted)
     };
     let Some(control) = control else {
-        let kind = if action.is_playback() { "play/pause" } else { "mute" };
+        let kind = if action.is_playback() {
+            "play/pause"
+        } else {
+            "mute"
+        };
         return Err(DesktopError::new(format!(
             "not_found: no {kind} control in {app} — players often hide their controls until the pointer is over them;              check get_app_state, or use press_key with the player's shortcut"
         )));
@@ -966,7 +1081,11 @@ fn media_control(desktop: &mut dyn Desktop, args: &Value) -> Result<String, Desk
     if let (Some(wanted), Some(current)) = (wanted, current)
         && wanted == current
     {
-        return Ok(format!("already {}; nothing was pressed\n{}", action.state_word(current), state.state_line(&app)));
+        return Ok(format!(
+            "already {}; nothing was pressed\n{}",
+            action.state_word(current),
+            state.state_line(&app)
+        ));
     }
     desktop.click(Point::Element(element_id(&control.id)?), 1)?;
     let mut after = deep::MediaState::default();
@@ -989,7 +1108,11 @@ fn media_control(desktop: &mut dyn Desktop, args: &Value) -> Result<String, Desk
         }
     }
     let still = pick(&after).map_or("unknown", |now| action.state_word(now));
-    let subject = if action.is_playback() { "playback" } else { "the player" };
+    let subject = if action.is_playback() {
+        "playback"
+    } else {
+        "the player"
+    };
     Err(DesktopError::new(format!(
         "verification_failed: pressed {} \"{}\" but {subject} is still {still}",
         control.id, control.label
@@ -1009,14 +1132,22 @@ fn wait_for_state(desktop: &mut dyn Desktop, args: &Value) -> Result<String, Des
         reads += 1;
         let count = deep::filtered_match_count(&read).unwrap_or(0);
         // A walk cut short at its budget cannot prove an element gone.
-        let met = if plan.appears { count > 0 } else { count == 0 && !read.contains("the search is incomplete") };
+        let met = if plan.appears {
+            count > 0
+        } else {
+            count == 0 && !read.contains("the search is incomplete")
+        };
         if met {
             return Ok(format!(
                 "condition met after {} ms ({reads} read{}): \"{}\" {}\n\n{read}",
                 started.elapsed().as_millis(),
                 if reads == 1 { "" } else { "s" },
                 plan.query,
-                if plan.appears { "appeared" } else { "disappeared" }
+                if plan.appears {
+                    "appeared"
+                } else {
+                    "disappeared"
+                }
             ));
         }
         let elapsed = started.elapsed();
@@ -1054,9 +1185,16 @@ fn observe_app(desktop: &mut dyn Desktop, args: &Value) -> Result<Value, Desktop
     Ok(match captured {
         Ok((capture, title)) => {
             let caption = capture::caption(&capture, &format!("window of {app} \"{title}\""));
-            image_result(capture.bytes, format.mime_type(), format!("{outline}\n\n{caption}"))
+            image_result(
+                capture.bytes,
+                format.mime_type(),
+                format!("{outline}\n\n{caption}"),
+            )
         }
-        Err(error) => text_result(format!("{outline}\n\nnote: the window could not be captured: {error}"), false),
+        Err(error) => text_result(
+            format!("{outline}\n\nnote: the window could not be captured: {error}"),
+            false,
+        ),
     })
 }
 
@@ -1070,7 +1208,12 @@ fn list_windows(desktop: &mut dyn Desktop, args: &Value) -> Result<String, Deskt
         .and_then(|list| list.into_iter().find(|info| info.pid == pid))
         .map_or(app, |info| info.name);
     let mut lines = vec![format!("{name} pid={pid} windows={}", windows.len())];
-    lines.extend(windows.iter().enumerate().map(|(index, window)| deep::format_window_line(index, window)));
+    lines.extend(
+        windows
+            .iter()
+            .enumerate()
+            .map(|(index, window)| deep::format_window_line(index, window)),
+    );
     Ok(lines.join("\n"))
 }
 
@@ -1079,16 +1222,27 @@ fn run_desktop_tool(
     args: &Value,
     desktop: &mut dyn Desktop,
 ) -> Result<Value, DesktopError> {
-    let wants_state =
-        STATEFUL_ACTIONS.contains(&name) && args.get("return_state").and_then(Value::as_bool) == Some(true);
-    let watch = if wants_state { watch_for_state(desktop) } else { None };
+    let wants_state = STATEFUL_ACTIONS.contains(&name)
+        && args.get("return_state").and_then(Value::as_bool) == Some(true);
+    let watch = if wants_state {
+        watch_for_state(desktop)
+    } else {
+        None
+    };
     let text = match name {
-        "file_picker_state" | "file_picker_choose" => return Err(DesktopError::new("unsupported: native picker recovery is macOS-only; prefer browser_upload_file")),
+        "file_picker_state" | "file_picker_choose" => {
+            return Err(DesktopError::new(
+                "unsupported: native picker recovery is macOS-only; prefer browser_upload_file",
+            ));
+        }
         "list_apps" => desktop.list_apps()?,
         "open_app" => {
             let query = arg_str(args, "app")
                 .ok_or_else(|| DesktopError::new("missing required argument 'app'"))?;
-            let activate = args.get("activate").and_then(Value::as_bool).unwrap_or(false);
+            let activate = args
+                .get("activate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if activate {
                 crate::platform::require_foreground_allowed("open and activate an app")?;
             }
@@ -1096,9 +1250,15 @@ fn run_desktop_tool(
                 policy::check_app(&info.name, &info.id)?;
                 if activate {
                     desktop.activate_app(&info.pid.to_string())?;
-                    format!("opened and activated {} (already running, pid {})", info.name, info.pid)
+                    format!(
+                        "opened and activated {} (already running, pid {})",
+                        info.name, info.pid
+                    )
                 } else {
-                    format!("{} is already running in the background (pid {})", info.name, info.pid)
+                    format!(
+                        "{} is already running in the background (pid {})",
+                        info.name, info.pid
+                    )
                 }
             } else {
                 policy::check_app(query, query)?;
@@ -1113,7 +1273,10 @@ fn run_desktop_tool(
             let options = StateOptions {
                 max_depth: arg_i64(args, "max_depth").unwrap_or(18).clamp(1, 60) as usize,
                 max_elements: arg_i64(args, "max_elements").unwrap_or(800).clamp(1, 5000) as usize,
-                offscreen: args.get("offscreen").and_then(Value::as_bool).unwrap_or(false),
+                offscreen: args
+                    .get("offscreen")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 ocr: OcrMode::parse(arg_str(args, "ocr"))?,
             };
             read_app_state(desktop, &app, options, arg_str(args, "query"))?
@@ -1136,7 +1299,10 @@ fn run_desktop_tool(
                     "accessibility"
                 }
             };
-            format!("{} e{element} via {route}; not verified on this platform", plan.mode.verb())
+            format!(
+                "{} e{element} via {route}; not verified on this platform",
+                plan.mode.verb()
+            )
         }
         "list_windows" => list_windows(desktop, args)?,
         "get_media_state" => {
@@ -1222,7 +1388,9 @@ fn run_desktop_tool(
                     .ok_or_else(|| DesktopError::new("missing required argument 'element_id'"))?,
             )?;
             let start = arg_i64(args, "start").unwrap_or(0).max(0) as usize;
-            let length = arg_i64(args, "length").filter(|value| *value >= 0).map(|v| v as usize);
+            let length = arg_i64(args, "length")
+                .filter(|value| *value >= 0)
+                .map(|v| v as usize);
             if let Some(len) = length
                 && start.checked_add(len).is_none()
             {
@@ -1234,17 +1402,22 @@ fn run_desktop_tool(
             let max_width = arg_i64(args, "max_width")
                 .unwrap_or(capture::DEFAULT_MAX_WIDTH as i64)
                 .clamp(0, 8000) as u32;
-            let format = capture::CaptureFormat::parse(arg_str(args, "format"), arg_i64(args, "quality"))?;
+            let format =
+                capture::CaptureFormat::parse(arg_str(args, "format"), arg_i64(args, "quality"))?;
             if let Some(display) = arg_i64(args, "display") {
-                let index = usize::try_from(display).map_err(|_| {
-                    DesktopError::new("display index must be zero or greater")
-                })?;
+                let index = usize::try_from(display)
+                    .map_err(|_| DesktopError::new("display index must be zero or greater"))?;
                 let capture = capture::capture_display(index, max_width, format)?;
                 let text = capture::caption(&capture, &format!("display {index}"));
-                return Ok(with_cursor(image_result(capture.bytes, format.mime_type(), text), args));
+                return Ok(with_cursor(
+                    image_result(capture.bytes, format.mime_type(), text),
+                    args,
+                ));
             }
             let app = arg_str(args, "app").ok_or_else(|| {
-                DesktopError::new("provide 'app' to capture a window, or 'display' for a whole screen")
+                DesktopError::new(
+                    "provide 'app' to capture a window, or 'display' for a whole screen",
+                )
             })?;
             let app = resolve_app_query(app)?;
             check_app_policy(desktop, &app)?;
@@ -1315,8 +1488,14 @@ mod tests {
     fn app_state_filter_keeps_header_and_matching_rows() {
         let outline = "Finder [com.apple.finder] pid=1 frontmost=true windows=1\n\n── window 0: \"Docs\"\n  [e1] Button \"Save\"\n  [e2] Button \"Cancel\"\n       StaticText \"hello\"";
         let filtered = super::filter_app_state(outline, "save", 800);
-        assert!(filtered.starts_with("Finder [com.apple.finder]"), "{filtered}");
-        assert!(filtered.contains("filter: \"save\" — 1 matching element"), "{filtered}");
+        assert!(
+            filtered.starts_with("Finder [com.apple.finder]"),
+            "{filtered}"
+        );
+        assert!(
+            filtered.contains("filter: \"save\" — 1 matching element"),
+            "{filtered}"
+        );
         assert!(filtered.contains("[e1] Button \"Save\""), "{filtered}");
         assert!(!filtered.contains("[e2]"), "{filtered}");
         assert!(filtered.contains("── window 0"), "{filtered}");
@@ -1328,10 +1507,16 @@ mod tests {
         let filtered = super::filter_app_state(outline, "lucky", 800);
         assert!(filtered.contains("note: a dialog is open"), "{filtered}");
         assert!(filtered.contains("── on-screen text (OCR)"), "{filtered}");
-        assert!(filtered.contains("… 12 off-screen elements skipped"), "{filtered}");
+        assert!(
+            filtered.contains("… 12 off-screen elements skipped"),
+            "{filtered}"
+        );
         assert!(filtered.contains("[e2] Text \"Get Lucky\""), "{filtered}");
         assert!(filtered.contains("1 matching element"), "{filtered}");
-        assert!(!filtered.contains("[e1]") && !filtered.contains("[e3]"), "{filtered}");
+        assert!(
+            !filtered.contains("[e1]") && !filtered.contains("[e3]"),
+            "{filtered}"
+        );
     }
 
     // #44: a query that matches nothing must not hide which dialog scoped the read.
@@ -1340,29 +1525,66 @@ mod tests {
         let outline = "Chrome (pid 1), 1 window(s)\nnote: a dialog is open — only its controls are listed: Window \"Confirm\" in window 0; dismiss it (for example with Escape) to reach the window behind\n\n── window 0: \"Doc - Google Chrome\"  window_id=7 — dialog \"Confirm\"\n  [e1] Button \"Keep\"";
         let filtered = super::filter_app_state(outline, "USC disposable", 800);
         assert!(filtered.contains("0 matching elements"), "{filtered}");
-        assert!(filtered.contains("Window \"Confirm\" in window 0"), "{filtered}");
-        assert!(filtered.contains("── window 0: \"Doc - Google Chrome\"  window_id=7 — dialog \"Confirm\""), "{filtered}");
-        assert!(filtered.ends_with("(no elements match; drop the query or scroll the content into view)"), "{filtered}");
+        assert!(
+            filtered.contains("Window \"Confirm\" in window 0"),
+            "{filtered}"
+        );
+        assert!(
+            filtered
+                .contains("── window 0: \"Doc - Google Chrome\"  window_id=7 — dialog \"Confirm\""),
+            "{filtered}"
+        );
+        assert!(
+            filtered
+                .ends_with("(no elements match; drop the query or scroll the content into view)"),
+            "{filtered}"
+        );
     }
 
     // #33: window_id routes to activate_window, which only Windows implements.
     #[test]
     fn activate_app_with_a_window_id_targets_that_window() {
         let mut desktop = FakeDesktop::default();
-        let error = super::run_desktop_tool("activate_app", &json!({ "app": "Fake", "window_id": "front" }), &mut desktop)
-            .unwrap_err();
-        assert!(error.0.contains("window_id must be the number"), "{}", error.0);
-        let error = super::run_desktop_tool("activate_app", &json!({ "app": "Fake", "window_id": 4242 }), &mut desktop)
-            .unwrap_err();
-        assert!(error.0.contains("Windows only"), "the trait default answers here: {}", error.0);
-        let plain = super::run_desktop_tool("activate_app", &json!({ "app": "Fake", "window_id": null }), &mut desktop).unwrap();
+        let error = super::run_desktop_tool(
+            "activate_app",
+            &json!({ "app": "Fake", "window_id": "front" }),
+            &mut desktop,
+        )
+        .unwrap_err();
+        assert!(
+            error.0.contains("window_id must be the number"),
+            "{}",
+            error.0
+        );
+        let error = super::run_desktop_tool(
+            "activate_app",
+            &json!({ "app": "Fake", "window_id": 4242 }),
+            &mut desktop,
+        )
+        .unwrap_err();
+        assert!(
+            error.0.contains("Windows only"),
+            "the trait default answers here: {}",
+            error.0
+        );
+        let plain = super::run_desktop_tool(
+            "activate_app",
+            &json!({ "app": "Fake", "window_id": null }),
+            &mut desktop,
+        )
+        .unwrap();
         assert_eq!(text_of(&plain), "activated");
     }
 
     #[test]
     fn an_unknown_ocr_mode_is_refused() {
         let mut desktop = FakeDesktop::default();
-        let error = super::run_desktop_tool("get_app_state", &json!({ "app": "Fake", "ocr": "sometimes" }), &mut desktop).unwrap_err();
+        let error = super::run_desktop_tool(
+            "get_app_state",
+            &json!({ "app": "Fake", "ocr": "sometimes" }),
+            &mut desktop,
+        )
+        .unwrap_err();
         assert!(error.0.contains("auto, always, or never"), "{}", error.0);
         assert_eq!(desktop.reads, 0);
     }
@@ -1378,8 +1600,14 @@ mod tests {
     fn app_state_filter_prints_at_most_the_limit_and_says_so() {
         let outline = "App\n\n── window 0: \"Main\"\n  [e1] Button \"Update A\"\n  [e2] Button \"Update B\"\n  [e3] Button \"Update C\"";
         let filtered = super::filter_app_state(outline, "update", 2);
-        assert!(filtered.contains("3 matching elements, showing the first 2; raise max_elements"), "{filtered}");
-        assert!(filtered.contains("[e1]") && filtered.contains("[e2]") && !filtered.contains("[e3]"), "{filtered}");
+        assert!(
+            filtered.contains("3 matching elements, showing the first 2; raise max_elements"),
+            "{filtered}"
+        );
+        assert!(
+            filtered.contains("[e1]") && filtered.contains("[e2]") && !filtered.contains("[e3]"),
+            "{filtered}"
+        );
     }
 
     #[test]
@@ -1388,15 +1616,24 @@ mod tests {
         let filtered = super::filter_app_state(outline, "failed", 10);
         assert!(filtered.contains("0 matching elements"), "{filtered}");
         assert!(filtered.contains("not searched"), "{filtered}");
-        assert!(filtered.contains("does not mean the control is absent"), "{filtered}");
-        assert!(!filtered.contains("raise max_elements or target a child"), "the budget marker is summarised: {filtered}");
+        assert!(
+            filtered.contains("does not mean the control is absent"),
+            "{filtered}"
+        );
+        assert!(
+            !filtered.contains("raise max_elements or target a child"),
+            "the budget marker is summarised: {filtered}"
+        );
     }
 
     #[test]
     fn app_state_filter_points_at_offscreen_when_nothing_on_screen_matches() {
         let outline = "App\n\n── window 0: \"Main\"\n  [e1] Button \"Play\"\n… 4 off-screen elements skipped; scroll, or pass offscreen=true to list them";
         let filtered = super::filter_app_state(outline, "restart", 10);
-        assert!(filtered.contains("pass offscreen=true to include them"), "{filtered}");
+        assert!(
+            filtered.contains("pass offscreen=true to include them"),
+            "{filtered}"
+        );
     }
 
     // #30: a query must search past max_elements, which only caps the printout.
@@ -1411,19 +1648,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(desktop.walked, super::QUERY_WALK_ELEMENTS);
-        assert!(text_of(&result).contains("[e1] Button \"Save\""), "{}", text_of(&result));
+        assert!(
+            text_of(&result).contains("[e1] Button \"Save\""),
+            "{}",
+            text_of(&result)
+        );
 
-        super::run_desktop_tool("get_app_state", &json!({ "app": "Fake", "max_elements": 15 }), &mut desktop).unwrap();
-        assert_eq!(desktop.walked, 15, "an unfiltered read keeps the caller's budget");
+        super::run_desktop_tool(
+            "get_app_state",
+            &json!({ "app": "Fake", "max_elements": 15 }),
+            &mut desktop,
+        )
+        .unwrap();
+        assert_eq!(
+            desktop.walked, 15,
+            "an unfiltered read keeps the caller's budget"
+        );
     }
 
     #[test]
     fn protocol_version_is_echoed_when_supported() {
         use super::negotiate_protocol_version;
         for version in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
-            assert_eq!(negotiate_protocol_version(&json!({ "protocolVersion": version })), version);
+            assert_eq!(
+                negotiate_protocol_version(&json!({ "protocolVersion": version })),
+                version
+            );
         }
-        assert_eq!(negotiate_protocol_version(&json!({ "protocolVersion": "2099-01-01" })), "2024-11-05");
+        assert_eq!(
+            negotiate_protocol_version(&json!({ "protocolVersion": "2099-01-01" })),
+            "2024-11-05"
+        );
         assert_eq!(negotiate_protocol_version(&json!({})), "2024-11-05");
     }
 
@@ -1441,7 +1696,11 @@ mod tests {
         assert_eq!(result["protocolVersion"], json!("2025-06-18"));
         assert_eq!(result["serverInfo"]["name"], json!("mt-desktop"));
         assert_eq!(result["serverInfo"]["title"], json!("Deskhand"));
-        assert!(result["instructions"].as_str().is_some_and(|text| text.contains("get_app_state")));
+        assert!(
+            result["instructions"]
+                .as_str()
+                .is_some_and(|text| text.contains("get_app_state"))
+        );
     }
 
     /// A backend that records calls and returns a fixed outline.
@@ -1461,40 +1720,78 @@ mod tests {
         fn list_apps(&mut self) -> crate::platform::Result<String> {
             Ok("Fake  [fake]  pid=1  windows=1  FRONTMOST".into())
         }
-        fn get_app_state(&mut self, app: &str, options: &crate::platform::StateOptions) -> crate::platform::Result<String> {
+        fn get_app_state(
+            &mut self,
+            app: &str,
+            options: &crate::platform::StateOptions,
+        ) -> crate::platform::Result<String> {
             self.reads += 1;
             self.walked = options.max_elements;
             if let Some(last) = self.outlines.last() {
                 return Ok(self.outlines.get(self.reads - 1).unwrap_or(last).clone());
             }
-            Ok(format!("{app} [fake] pid=1\n\n── window 0: \"Main\"\n  [e1] Button \"Save\"\n  [e2] Button \"Cancel {}\"", self.reads))
+            Ok(format!(
+                "{app} [fake] pid=1\n\n── window 0: \"Main\"\n  [e1] Button \"Save\"\n  [e2] Button \"Cancel {}\"",
+                self.reads
+            ))
         }
-        fn activate_app(&mut self, _: &str) -> crate::platform::Result<String> { Ok("activated".into()) }
+        fn activate_app(&mut self, _: &str) -> crate::platform::Result<String> {
+            Ok("activated".into())
+        }
         fn click(&mut self, point: Point, _: u32) -> crate::platform::Result<String> {
             self.clicks.push(point);
             Ok("clicked e1".into())
         }
-        fn right_click(&mut self, _: Point) -> crate::platform::Result<String> { Ok("right-clicked".into()) }
-        fn hover(&mut self, _: Point) -> crate::platform::Result<String> { Ok("hovered".into()) }
-        fn drag(&mut self, _: Point, _: Point) -> crate::platform::Result<String> { Ok("dragged".into()) }
-        fn type_text(&mut self, text: &str, element: Option<u32>) -> crate::platform::Result<String> {
+        fn right_click(&mut self, _: Point) -> crate::platform::Result<String> {
+            Ok("right-clicked".into())
+        }
+        fn hover(&mut self, _: Point) -> crate::platform::Result<String> {
+            Ok("hovered".into())
+        }
+        fn drag(&mut self, _: Point, _: Point) -> crate::platform::Result<String> {
+            Ok("dragged".into())
+        }
+        fn type_text(
+            &mut self,
+            text: &str,
+            element: Option<u32>,
+        ) -> crate::platform::Result<String> {
             self.typed.push((text.to_string(), element));
             Ok("typed".into())
         }
-        fn press_key(&mut self, _: &str, _: &[String]) -> crate::platform::Result<String> { Ok("pressed".into()) }
-        fn scroll(&mut self, _: crate::platform::ScrollDirection, _: i32, _: Option<u32>) -> crate::platform::Result<String> {
+        fn press_key(&mut self, _: &str, _: &[String]) -> crate::platform::Result<String> {
+            Ok("pressed".into())
+        }
+        fn scroll(
+            &mut self,
+            _: crate::platform::ScrollDirection,
+            _: i32,
+            _: Option<u32>,
+        ) -> crate::platform::Result<String> {
             Ok("scrolled".into())
         }
         fn set_value(&mut self, element: u32, value: &str) -> crate::platform::Result<String> {
             self.values.push((element, value.to_string()));
             Ok("set".into())
         }
-        fn select_text(&mut self, _: u32, _: usize, _: Option<usize>) -> crate::platform::Result<String> { Ok("selected".into()) }
-        fn resolve_pid(&mut self, _: &str) -> crate::platform::Result<u32> { Ok(1) }
+        fn select_text(
+            &mut self,
+            _: u32,
+            _: usize,
+            _: Option<usize>,
+        ) -> crate::platform::Result<String> {
+            Ok("selected".into())
+        }
+        fn resolve_pid(&mut self, _: &str) -> crate::platform::Result<u32> {
+            Ok(1)
+        }
     }
 
     fn text_of(value: &serde_json::Value) -> String {
-        value["content"][0]["text"].as_str().unwrap_or_default().to_string()
+        value["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
     }
 
     /// Serialises the tests that read an app, since each read replaces the
@@ -1502,7 +1799,9 @@ mod tests {
     static LAST_READ_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn hold_last_read() -> std::sync::MutexGuard<'static, ()> {
-        LAST_READ_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        LAST_READ_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     // One test, because return_state reads the process-wide "last app read".
@@ -1512,18 +1811,39 @@ mod tests {
         let mut desktop = FakeDesktop::default();
         *super::LAST_READ.lock().unwrap() = None;
 
-        let before = super::run_desktop_tool("click", &json!({ "element_id": "e1", "return_state": true }), &mut desktop).unwrap();
-        assert!(text_of(&before).contains("call get_app_state first"), "{}", text_of(&before));
+        let before = super::run_desktop_tool(
+            "click",
+            &json!({ "element_id": "e1", "return_state": true }),
+            &mut desktop,
+        )
+        .unwrap();
+        assert!(
+            text_of(&before).contains("call get_app_state first"),
+            "{}",
+            text_of(&before)
+        );
 
         super::run_desktop_tool("get_app_state", &json!({ "app": "Fake" }), &mut desktop).unwrap();
-        let plain = super::run_desktop_tool("click", &json!({ "element_id": "e1" }), &mut desktop).unwrap();
+        let plain =
+            super::run_desktop_tool("click", &json!({ "element_id": "e1" }), &mut desktop).unwrap();
         assert_eq!(text_of(&plain), "clicked e1", "no state unless asked");
         assert_eq!(desktop.reads, 1);
 
-        let after = super::run_desktop_tool("type_text", &json!({ "text": "hi", "return_state": true }), &mut desktop).unwrap();
+        let after = super::run_desktop_tool(
+            "type_text",
+            &json!({ "text": "hi", "return_state": true }),
+            &mut desktop,
+        )
+        .unwrap();
         let text = text_of(&after);
-        assert!(text.starts_with("typed\n\nstate after the action"), "{text}");
-        assert!(text.contains("Cancel 2"), "a fresh read, not the old one: {text}");
+        assert!(
+            text.starts_with("typed\n\nstate after the action"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Cancel 2"),
+            "a fresh read, not the old one: {text}"
+        );
 
         let filtered = super::run_desktop_tool(
             "click",
@@ -1532,7 +1852,10 @@ mod tests {
         )
         .unwrap();
         let text = text_of(&filtered);
-        assert!(text.contains("[e1] Button \"Save\"") && !text.contains("Cancel"), "{text}");
+        assert!(
+            text.contains("[e1] Button \"Save\"") && !text.contains("Cancel"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1541,12 +1864,29 @@ mod tests {
         assert!(plan(json!({})).unwrap_err().contains("must be a list"));
         assert!(plan(json!({ "steps": [] })).unwrap_err().contains("empty"));
         let many: Vec<_> = (0..21).map(|_| json!({ "tool": "wait" })).collect();
-        assert!(plan(json!({ "steps": many })).unwrap_err().contains("more than the 20"));
-        let error = plan(json!({ "steps": [{ "tool": "click" }, { "tool": "clik" }] })).unwrap_err();
+        assert!(
+            plan(json!({ "steps": many }))
+                .unwrap_err()
+                .contains("more than the 20")
+        );
+        let error =
+            plan(json!({ "steps": [{ "tool": "click" }, { "tool": "clik" }] })).unwrap_err();
         assert_eq!(error, "step 2: unknown tool 'clik'");
-        assert!(plan(json!({ "steps": [{ "tool": "run_steps" }] })).unwrap_err().contains("cannot contain run_steps"));
-        assert!(plan(json!({ "steps": [{ "tool": "click", "args": [1] }] })).unwrap_err().contains("args must be an object"));
-        assert!(plan(json!({ "steps": [{ "args": {} }] })).unwrap_err().contains("step 1 has no tool"));
+        assert!(
+            plan(json!({ "steps": [{ "tool": "run_steps" }] }))
+                .unwrap_err()
+                .contains("cannot contain run_steps")
+        );
+        assert!(
+            plan(json!({ "steps": [{ "tool": "click", "args": [1] }] }))
+                .unwrap_err()
+                .contains("args must be an object")
+        );
+        assert!(
+            plan(json!({ "steps": [{ "args": {} }] }))
+                .unwrap_err()
+                .contains("step 1 has no tool")
+        );
     }
 
     #[test]
@@ -1561,10 +1901,17 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(plan[0].1, json!({ "element_id": "e1" }));
-        assert_eq!(plan[1].1, json!({ "text": "hi", "return_state": true, "state_query": "save" }));
+        assert_eq!(
+            plan[1].1,
+            json!({ "text": "hi", "return_state": true, "state_query": "save" })
+        );
 
         let plain = super::plan_steps(&json!({ "steps": [{ "tool": "press_key", "args": { "key": "return", "return_state": true } }] })).unwrap();
-        assert_eq!(plain[0].1, json!({ "key": "return" }), "a step's own return_state is dropped");
+        assert_eq!(
+            plain[0].1,
+            json!({ "key": "return" }),
+            "a step's own return_state is dropped"
+        );
     }
 
     #[test]
@@ -1582,8 +1929,22 @@ mod tests {
             &mut browser,
         );
         assert_eq!(result["isError"], json!(false));
-        let texts: Vec<&str> = result["content"].as_array().unwrap().iter().filter_map(|item| item["text"].as_str()).collect();
-        assert_eq!(texts, ["ran all 4 steps", "1. click: clicked e1", "2. type_text: typed", "3. wait: waited 0.0s", "4. press_key: pressed"]);
+        let texts: Vec<&str> = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "ran all 4 steps",
+                "1. click: clicked e1",
+                "2. type_text: typed",
+                "3. wait: waited 0.0s",
+                "4. press_key: pressed"
+            ]
+        );
     }
 
     #[test]
@@ -1601,10 +1962,22 @@ mod tests {
             &mut browser,
         );
         assert_eq!(result["isError"], json!(true));
-        let texts: Vec<&str> = result["content"].as_array().unwrap().iter().filter_map(|item| item["text"].as_str()).collect();
+        let texts: Vec<&str> = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect();
         assert_eq!(texts.len(), 3, "{texts:?}");
-        assert_eq!(texts[0], "stopped at step 2 of 4: click failed, so steps 3–4 did not run");
-        assert!(texts[2].starts_with("2. click: error: 'zz' is not an element id"), "{}", texts[2]);
+        assert_eq!(
+            texts[0],
+            "stopped at step 2 of 4: click failed, so steps 3–4 did not run"
+        );
+        assert!(
+            texts[2].starts_with("2. click: error: 'zz' is not an element id"),
+            "{}",
+            texts[2]
+        );
 
         let last = super::run_steps(
             &json!({ "steps": [{ "tool": "wait" , "args": { "seconds": 0.01 } }, { "tool": "click", "args": {} }] }),
@@ -1613,8 +1986,15 @@ mod tests {
         );
         assert_eq!(text_of(&last), "step 2 of 2 (click) failed");
 
-        let nothing = super::run_steps(&json!({ "steps": [{ "tool": "nope" }] }), Some(&mut desktop), &mut browser);
-        assert_eq!(text_of(&nothing), "error: step 1: unknown tool 'nope'; nothing was run");
+        let nothing = super::run_steps(
+            &json!({ "steps": [{ "tool": "nope" }] }),
+            Some(&mut desktop),
+            &mut browser,
+        );
+        assert_eq!(
+            text_of(&nothing),
+            "error: step 1: unknown tool 'nope'; nothing was run"
+        );
     }
 
     #[test]
@@ -1627,7 +2007,10 @@ mod tests {
     #[test]
     fn text_results_carry_structured_content() {
         let ok = text_result("done", false);
-        assert_eq!(ok["structuredContent"], json!({ "ok": true, "text": "done" }));
+        assert_eq!(
+            ok["structuredContent"],
+            json!({ "ok": true, "text": "done" })
+        );
         let failed = text_result("error: e4 no longer exists", true);
         assert_eq!(
             failed["structuredContent"],
@@ -1639,32 +2022,72 @@ mod tests {
             })
         );
         let image = super::image_result(vec![1, 2, 3], "image/png", "caption".into());
-        assert!(image.get("structuredContent").is_none(), "image results carry none");
+        assert!(
+            image.get("structuredContent").is_none(),
+            "image results carry none"
+        );
     }
 
     fn call(name: &str, args: serde_json::Value, desktop: &mut FakeDesktop) -> serde_json::Value {
         let mut browser = crate::browser::BrowserBridge::inert();
-        super::call_tool(&json!({ "name": name, "arguments": args }), Some(desktop), &mut browser)
+        super::call_tool(
+            &json!({ "name": name, "arguments": args }),
+            Some(desktop),
+            &mut browser,
+        )
     }
 
     fn code_of(result: &serde_json::Value) -> &str {
-        result["structuredContent"]["error_code"].as_str().unwrap_or("")
+        result["structuredContent"]["error_code"]
+            .as_str()
+            .unwrap_or("")
     }
 
     #[test]
     fn edit_text_routes_by_mode_and_says_it_was_not_verified() {
         let mut desktop = FakeDesktop::default();
-        let replaced = call("edit_text", json!({ "element_id": "e3", "text": "hello" }), &mut desktop);
-        assert_eq!(text_of(&replaced), "replaced e3 via accessibility; not verified on this platform");
-        let cleared = call("edit_text", json!({ "element_id": "e3", "mode": "clear", "text": "x" }), &mut desktop);
-        assert_eq!(text_of(&cleared), "cleared e3 via accessibility; not verified on this platform");
-        assert_eq!(desktop.values, [(3, "hello".to_string()), (3, String::new())]);
-        let appended = call("edit_text", json!({ "element_id": "e4", "mode": "append", "text": "!" }), &mut desktop);
-        assert_eq!(text_of(&appended), "appended to e4 via keystrokes; not verified on this platform");
+        let replaced = call(
+            "edit_text",
+            json!({ "element_id": "e3", "text": "hello" }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&replaced),
+            "replaced e3 via accessibility; not verified on this platform"
+        );
+        let cleared = call(
+            "edit_text",
+            json!({ "element_id": "e3", "mode": "clear", "text": "x" }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&cleared),
+            "cleared e3 via accessibility; not verified on this platform"
+        );
+        assert_eq!(
+            desktop.values,
+            [(3, "hello".to_string()), (3, String::new())]
+        );
+        let appended = call(
+            "edit_text",
+            json!({ "element_id": "e4", "mode": "append", "text": "!" }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&appended),
+            "appended to e4 via keystrokes; not verified on this platform"
+        );
         assert_eq!(desktop.typed, [("!".to_string(), Some(4))]);
 
-        let bad = call("edit_text", json!({ "element_id": "e3", "mode": "prepend", "text": "x" }), &mut desktop);
-        assert_eq!(text_of(&bad), "error: invalid_arguments: mode must be replace, append or clear");
+        let bad = call(
+            "edit_text",
+            json!({ "element_id": "e3", "mode": "prepend", "text": "x" }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&bad),
+            "error: invalid_arguments: mode must be replace, append or clear"
+        );
         assert_eq!(code_of(&bad), "invalid_arguments");
         let missing = call("edit_text", json!({ "element_id": "e3" }), &mut desktop);
         assert_eq!(code_of(&missing), "invalid_arguments");
@@ -1676,26 +2099,59 @@ mod tests {
     fn wait_for_state_reports_a_match_a_vanishing_and_a_timeout() {
         let _hold = hold_last_read();
         let mut desktop = FakeDesktop::default();
-        let met = call("wait_for_state", json!({ "app": "Fake", "query": "save" }), &mut desktop);
+        let met = call(
+            "wait_for_state",
+            json!({ "app": "Fake", "query": "save" }),
+            &mut desktop,
+        );
         let text = text_of(&met);
         assert!(text.starts_with("condition met after "), "{text}");
-        assert!(text.contains(" ms (1 read): \"save\" appeared\n\nFake [fake] pid=1"), "{text}");
+        assert!(
+            text.contains(" ms (1 read): \"save\" appeared\n\nFake [fake] pid=1"),
+            "{text}"
+        );
         assert!(text.contains("[e1] Button \"Save\""), "{text}");
 
-        let gone = call("wait_for_state", json!({ "app": "Fake", "query": "zzz", "condition": "disappears" }), &mut desktop);
-        assert!(text_of(&gone).contains("\"zzz\" disappeared"), "{}", text_of(&gone));
+        let gone = call(
+            "wait_for_state",
+            json!({ "app": "Fake", "query": "zzz", "condition": "disappears" }),
+            &mut desktop,
+        );
+        assert!(
+            text_of(&gone).contains("\"zzz\" disappeared"),
+            "{}",
+            text_of(&gone)
+        );
 
         let reads_before = desktop.reads;
-        let timeout = call("wait_for_state", json!({ "app": "Fake", "query": "zzz", "timeout_ms": 1, "interval_ms": 1 }), &mut desktop);
+        let timeout = call(
+            "wait_for_state",
+            json!({ "app": "Fake", "query": "zzz", "timeout_ms": 1, "interval_ms": 1 }),
+            &mut desktop,
+        );
         let text = text_of(&timeout);
-        assert!(text.starts_with("error: timeout: \"zzz\" did not appear in Fake within 100 ms ("), "{text}");
+        assert!(
+            text.starts_with("error: timeout: \"zzz\" did not appear in Fake within 100 ms ("),
+            "{text}"
+        );
         assert!(text.contains(" reads); last read:\nFake [fake]"), "{text}");
         assert_eq!(code_of(&timeout), "timeout");
-        assert!(desktop.reads - reads_before >= 2, "clamped to 100 ms at 50 ms intervals");
+        assert!(
+            desktop.reads - reads_before >= 2,
+            "clamped to 100 ms at 50 ms intervals"
+        );
 
-        let bad = call("wait_for_state", json!({ "app": "Fake", "query": "x", "condition": "changes" }), &mut desktop);
+        let bad = call(
+            "wait_for_state",
+            json!({ "app": "Fake", "query": "x", "condition": "changes" }),
+            &mut desktop,
+        );
         assert_eq!(code_of(&bad), "invalid_arguments");
-        let blank = call("wait_for_state", json!({ "app": "Fake", "query": " " }), &mut desktop);
+        let blank = call(
+            "wait_for_state",
+            json!({ "app": "Fake", "query": " " }),
+            &mut desktop,
+        );
         assert_eq!(code_of(&blank), "invalid_arguments");
     }
 
@@ -1708,7 +2164,10 @@ mod tests {
     #[test]
     fn media_state_is_read_from_the_outline() {
         let _hold = hold_last_read();
-        let mut desktop = FakeDesktop { outlines: vec![player("Pause (k)", "Unmute (m)")], ..FakeDesktop::default() };
+        let mut desktop = FakeDesktop {
+            outlines: vec![player("Pause (k)", "Unmute (m)")],
+            ..FakeDesktop::default()
+        };
         let state = call("get_media_state", json!({ "app": "Browser" }), &mut desktop);
         assert_eq!(
             text_of(&state),
@@ -1724,65 +2183,145 @@ mod tests {
             outlines: vec![player("Pause (k)", "Mute"), player("Play (k)", "Mute")],
             ..FakeDesktop::default()
         };
-        let paused = call("media_control", json!({ "app": "Browser", "action": "toggle_play" }), &mut desktop);
+        let paused = call(
+            "media_control",
+            json!({ "app": "Browser", "action": "toggle_play" }),
+            &mut desktop,
+        );
         assert_eq!(
             text_of(&paused),
             "paused: pressed e2 \"Pause (k)\"; now media in Browser: playback=paused muted=no time=0:10 duration=3:00 volume=unknown"
         );
-        assert!(matches!(desktop.clicks.as_slice(), [Point::Element(2)]), "{:?}", desktop.clicks);
+        assert!(
+            matches!(desktop.clicks.as_slice(), [Point::Element(2)]),
+            "{:?}",
+            desktop.clicks
+        );
 
-        let already = call("media_control", json!({ "app": "Browser", "action": "unmute" }), &mut desktop);
-        assert!(text_of(&already).starts_with("already unmuted; nothing was pressed\nmedia in Browser"), "{}", text_of(&already));
-        assert_eq!(desktop.clicks.len(), 1, "nothing pressed when already there");
+        let already = call(
+            "media_control",
+            json!({ "app": "Browser", "action": "unmute" }),
+            &mut desktop,
+        );
+        assert!(
+            text_of(&already).starts_with("already unmuted; nothing was pressed\nmedia in Browser"),
+            "{}",
+            text_of(&already)
+        );
+        assert_eq!(
+            desktop.clicks.len(),
+            1,
+            "nothing pressed when already there"
+        );
     }
 
     #[test]
     fn media_control_fails_without_a_control_or_a_change() {
         let _hold = hold_last_read();
         let mut desktop = FakeDesktop::default();
-        let none = call("media_control", json!({ "app": "Fake", "action": "mute" }), &mut desktop);
-        assert!(text_of(&none).starts_with("error: not_found: no mute control in Fake"), "{}", text_of(&none));
+        let none = call(
+            "media_control",
+            json!({ "app": "Fake", "action": "mute" }),
+            &mut desktop,
+        );
+        assert!(
+            text_of(&none).starts_with("error: not_found: no mute control in Fake"),
+            "{}",
+            text_of(&none)
+        );
         assert_eq!(code_of(&none), "not_found");
 
-        let mut stuck = FakeDesktop { outlines: vec![player("Play", "Mute")], ..FakeDesktop::default() };
-        let failed = call("media_control", json!({ "app": "Browser", "action": "play" }), &mut stuck);
-        assert_eq!(text_of(&failed), "error: verification_failed: pressed e2 \"Play\" but playback is still paused");
+        let mut stuck = FakeDesktop {
+            outlines: vec![player("Play", "Mute")],
+            ..FakeDesktop::default()
+        };
+        let failed = call(
+            "media_control",
+            json!({ "app": "Browser", "action": "play" }),
+            &mut stuck,
+        );
+        assert_eq!(
+            text_of(&failed),
+            "error: verification_failed: pressed e2 \"Play\" but playback is still paused"
+        );
         assert_eq!(code_of(&failed), "verification_failed");
         assert_eq!(stuck.reads, 4, "one read, then three re-reads");
 
-        let bad = call("media_control", json!({ "app": "Browser", "action": "stop" }), &mut stuck);
+        let bad = call(
+            "media_control",
+            json!({ "app": "Browser", "action": "stop" }),
+            &mut stuck,
+        );
         assert_eq!(code_of(&bad), "invalid_arguments");
     }
 
     #[test]
     fn menu_action_checks_its_arguments_then_reports_unsupported() {
         let mut desktop = FakeDesktop::default();
-        let result = call("menu_action", json!({ "app": "Fake", "path": "File > Close" }), &mut desktop);
+        let result = call(
+            "menu_action",
+            json!({ "app": "Fake", "path": "File > Close" }),
+            &mut desktop,
+        );
         assert_eq!(code_of(&result), "unsupported");
-        assert_eq!(code_of(&call("menu_action", json!({}), &mut desktop)), "invalid_arguments");
+        assert_eq!(
+            code_of(&call("menu_action", json!({}), &mut desktop)),
+            "invalid_arguments"
+        );
     }
 
     #[test]
     fn manage_window_checks_its_arguments_then_reports_unsupported() {
         let mut desktop = FakeDesktop::default();
-        let result = call("manage_window", json!({ "app": "Fake", "action": "minimize" }), &mut desktop);
-        assert_eq!(text_of(&result), "error: unsupported: manage_window is implemented on macOS only so far");
+        let result = call(
+            "manage_window",
+            json!({ "app": "Fake", "action": "minimize" }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&result),
+            "error: unsupported: manage_window is implemented on macOS only so far"
+        );
         assert_eq!(code_of(&result), "unsupported");
-        let bad = call("manage_window", json!({ "app": "Fake", "action": "resize", "width": 10 }), &mut desktop);
+        let bad = call(
+            "manage_window",
+            json!({ "app": "Fake", "action": "resize", "width": 10 }),
+            &mut desktop,
+        );
         assert_eq!(code_of(&bad), "invalid_arguments");
     }
 
     #[test]
     fn open_resource_checks_the_resource_before_anything_opens() {
         let mut desktop = FakeDesktop::default();
-        let script = call("open_resource", json!({ "resource": "javascript:alert(1)" }), &mut desktop);
-        assert!(text_of(&script).starts_with("error: invalid_arguments: unsupported URL scheme 'javascript'"), "{}", text_of(&script));
+        let script = call(
+            "open_resource",
+            json!({ "resource": "javascript:alert(1)" }),
+            &mut desktop,
+        );
+        assert!(
+            text_of(&script)
+                .starts_with("error: invalid_arguments: unsupported URL scheme 'javascript'"),
+            "{}",
+            text_of(&script)
+        );
         // It names its code, which wins over the "unsupported" rule.
         assert_eq!(code_of(&script), "invalid_arguments");
-        let relative = call("open_resource", json!({ "resource": "docs/x.md" }), &mut desktop);
+        let relative = call(
+            "open_resource",
+            json!({ "resource": "docs/x.md" }),
+            &mut desktop,
+        );
         assert_eq!(code_of(&relative), "invalid_arguments");
-        let missing = call("open_resource", json!({ "resource": "/definitely/not/here.txt" }), &mut desktop);
-        assert_eq!(text_of(&missing), "error: not_found: no file or folder at /definitely/not/here.txt");
+        let missing = call(
+            "open_resource",
+            json!({ "resource": "/definitely/not/here.txt" }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&missing),
+            "error: not_found: no file or folder at /definitely/not/here.txt"
+        );
         assert_eq!(code_of(&missing), "not_found");
         let absent = call("open_resource", json!({}), &mut desktop);
         assert_eq!(code_of(&absent), "invalid_arguments");
@@ -1792,8 +2331,16 @@ mod tests {
     fn observe_app_without_a_screenshot_is_the_outline() {
         let _hold = hold_last_read();
         let mut desktop = FakeDesktop::default();
-        let result = call("observe_app", json!({ "app": "Fake", "screenshot": false }), &mut desktop);
-        assert!(text_of(&result).contains("[e1] Button \"Save\""), "{}", text_of(&result));
+        let result = call(
+            "observe_app",
+            json!({ "app": "Fake", "screenshot": false }),
+            &mut desktop,
+        );
+        assert!(
+            text_of(&result).contains("[e1] Button \"Save\""),
+            "{}",
+            text_of(&result)
+        );
         assert_eq!(result["structuredContent"]["ok"], json!(true));
     }
 
@@ -1802,11 +2349,22 @@ mod tests {
         let _hold = hold_last_read();
         let mut desktop = FakeDesktop::default();
         // pid 1 owns no capturable window here (or capture is unavailable).
-        let result = call("observe_app", json!({ "app": "Fake", "query": "save" }), &mut desktop);
+        let result = call(
+            "observe_app",
+            json!({ "app": "Fake", "query": "save" }),
+            &mut desktop,
+        );
         assert_eq!(result["isError"], json!(false));
         let text = text_of(&result);
         assert!(text.contains("filter: \"save\""), "{text}");
-        let has_image = result["content"].as_array().unwrap().iter().any(|item| item["type"] == "image");
-        assert!(has_image || text.contains("note: the window could not be captured: "), "{text}");
+        let has_image = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "image");
+        assert!(
+            has_image || text.contains("note: the window could not be captured: "),
+            "{text}"
+        );
     }
 }

@@ -13,17 +13,19 @@
 //! copy, and another account's HKCU is not the one the user's Chrome reads.
 
 use serde_json::{Value, json};
-use windows::Win32::Foundation::{APPMODEL_ERROR_NO_PACKAGE, CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE};
+use windows::Win32::Foundation::{
+    APPMODEL_ERROR_NO_PACKAGE, CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE,
+};
 use windows::Win32::Security::{
     EqualSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsTokenRestricted,
-    LookupAccountSidW, PSID, SID_NAME_USE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-    TOKEN_USER, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
+    LookupAccountSidW, PSID, SID_NAME_USE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
 };
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetThreadDesktop, GetUserObjectInformationW,
-    OpenInputDesktop, UOI_NAME,
+    CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetThreadDesktop,
+    GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken,
@@ -86,7 +88,13 @@ fn token_info(token: &Owned, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>>
     }
     let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
     unsafe {
-        GetTokenInformation(token.0, class, Some(buffer.as_mut_ptr().cast()), needed, &mut needed)
+        GetTokenInformation(
+            token.0,
+            class,
+            Some(buffer.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
     }
     .ok()?;
     Some(buffer)
@@ -116,7 +124,11 @@ fn account_name(sid: PSID) -> Option<String> {
     .ok()?;
     let name = String::from_utf16_lossy(&name[..name_len as usize]);
     let domain = String::from_utf16_lossy(&domain[..domain_len as usize]);
-    Some(if domain.is_empty() { name } else { format!("{domain}\\{name}") })
+    Some(if domain.is_empty() {
+        name
+    } else {
+        format!("{domain}\\{name}")
+    })
 }
 
 fn integrity_rid(token: &Owned) -> Option<u32> {
@@ -149,11 +161,15 @@ fn package_name() -> Option<String> {
         return None;
     }
     let mut buffer = vec![0u16; length as usize];
-    let status = unsafe { GetCurrentPackageFullName(&mut length, Some(PWSTR(buffer.as_mut_ptr()))) };
+    let status =
+        unsafe { GetCurrentPackageFullName(&mut length, Some(PWSTR(buffer.as_mut_ptr()))) };
     if status.is_err() {
         return None;
     }
-    let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    let end = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
     Some(String::from_utf16_lossy(&buffer[..end]))
 }
 
@@ -169,7 +185,10 @@ fn object_name(handle: HANDLE) -> Option<String> {
         )
     }
     .ok()?;
-    let end = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    let end = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
     Some(String::from_utf16_lossy(&buffer[..end]))
 }
 
@@ -191,36 +210,48 @@ impl Context {
             unsafe { GetWindowThreadProcessId(shell, Some(&mut shell_pid)) };
         }
         let shell_user = (shell_pid != 0)
-            .then(|| unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid) }.ok())
+            .then(|| {
+                unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid) }.ok()
+            })
             .flatten()
             .map(Owned)
             .and_then(|process| token_of(process.0))
             .and_then(|token| token_info(&token, TokenUser));
         let other_user = match (&our_user, &shell_user) {
-            (Some(ours), Some(theirs)) => unsafe { EqualSid(user_sid(ours), user_sid(theirs)) }.is_err(),
+            (Some(ours), Some(theirs)) => {
+                unsafe { EqualSid(user_sid(ours), user_sid(theirs)) }.is_err()
+            }
             _ => false,
         };
 
         let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
             .ok()
             .and_then(|desk| object_name(HANDLE(desk.0)));
-        let input_desktop = match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) } {
-            Ok(desk) => {
-                let name = object_name(HANDLE(desk.0));
-                unsafe {
-                    let _ = CloseDesktop(desk);
+        let input_desktop =
+            match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) }
+            {
+                Ok(desk) => {
+                    let name = object_name(HANDLE(desk.0));
+                    unsafe {
+                        let _ = CloseDesktop(desk);
+                    }
+                    name.ok_or_else(|| "its name could not be read".to_string())
                 }
-                name.ok_or_else(|| "its name could not be read".to_string())
-            }
-            Err(error) => Err(error.message()),
-        };
+                Err(error) => Err(error.message()),
+            };
 
         Self {
-            user: our_user.as_deref().and_then(|block| account_name(user_sid(block))),
-            desktop_user: shell_user.as_deref().and_then(|block| account_name(user_sid(block))),
+            user: our_user
+                .as_deref()
+                .and_then(|block| account_name(user_sid(block))),
+            desktop_user: shell_user
+                .as_deref()
+                .and_then(|block| account_name(user_sid(block))),
             other_user,
             integrity: ours.as_ref().and_then(integrity_rid),
-            restricted: ours.as_ref().is_some_and(|token| unsafe { IsTokenRestricted(token.0) }.is_ok()),
+            restricted: ours
+                .as_ref()
+                .is_some_and(|token| unsafe { IsTokenRestricted(token.0) }.is_ok()),
             app_container: ours.as_ref().is_some_and(is_app_container),
             package: package_name(),
             session: session_of(unsafe { GetCurrentProcessId() }),
@@ -231,7 +262,9 @@ impl Context {
     }
 
     fn user_label(&self) -> String {
-        self.user.clone().unwrap_or_else(|| "another account".into())
+        self.user
+            .clone()
+            .unwrap_or_else(|| "another account".into())
     }
 
     /// Why this process may not see the user's windows, as clauses that
@@ -259,9 +292,12 @@ impl Context {
             ));
         }
         match (self.session, self.shell_session) {
-            (Some(0), _) => problems.push("runs in session 0, the services session, which has no user desktop".into()),
+            (Some(0), _) => problems
+                .push("runs in session 0, the services session, which has no user desktop".into()),
             (Some(ours), Some(theirs)) if ours != theirs => {
-                problems.push(format!("runs in session {ours}, but the desktop's shell is in session {theirs}"));
+                problems.push(format!(
+                    "runs in session {ours}, but the desktop's shell is in session {theirs}"
+                ));
             }
             _ => {}
         }
@@ -367,13 +403,20 @@ mod tests {
         assert!(ordinary().desktop_problems().is_empty());
         assert!(ordinary().registration_problems().is_empty());
         // Elevated is still the same user on the same desktop.
-        let elevated = Context { integrity: Some(0x3000), ..ordinary() };
+        let elevated = Context {
+            integrity: Some(0x3000),
+            ..ordinary()
+        };
         assert!(elevated.desktop_problems().is_empty());
     }
 
     #[test]
     fn a_sandboxed_token_is_named() {
-        let sandboxed = Context { restricted: true, integrity: Some(0x1000), ..ordinary() };
+        let sandboxed = Context {
+            restricted: true,
+            integrity: Some(0x1000),
+            ..ordinary()
+        };
         let problems = sandboxed.desktop_problems();
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].contains("restricted"), "{problems:?}");
@@ -382,24 +425,43 @@ mod tests {
 
     #[test]
     fn another_account_breaks_both_desktop_and_registration() {
-        let other = Context { user: Some("PC\\CodexSandbox".into()), other_user: true, ..ordinary() };
-        assert!(other.desktop_problems()[0].contains("runs as PC\\CodexSandbox, but the desktop belongs to PC\\ada"));
+        let other = Context {
+            user: Some("PC\\CodexSandbox".into()),
+            other_user: true,
+            ..ordinary()
+        };
+        assert!(
+            other.desktop_problems()[0]
+                .contains("runs as PC\\CodexSandbox, but the desktop belongs to PC\\ada")
+        );
         assert!(other.registration_problems()[0].contains("Chrome reads its own user's HKCU"));
     }
 
     #[test]
     fn a_locked_screen_or_other_desktop_is_reported() {
-        let locked = Context { input_desktop: Err("Access is denied.".into()), ..ordinary() };
+        let locked = Context {
+            input_desktop: Err("Access is denied.".into()),
+            ..ordinary()
+        };
         assert!(locked.desktop_problems()[0].contains("(Access is denied)"));
-        let private = Context { desktop: Some("SandboxDesktop".into()), ..ordinary() };
+        let private = Context {
+            desktop: Some("SandboxDesktop".into()),
+            ..ordinary()
+        };
         assert!(private.desktop_problems()[0].contains("\"SandboxDesktop\""));
-        let service = Context { session: Some(0), ..ordinary() };
+        let service = Context {
+            session: Some(0),
+            ..ordinary()
+        };
         assert!(service.desktop_problems()[0].contains("session 0"));
     }
 
     #[test]
     fn a_packaged_parent_hides_the_registration() {
-        let packaged = Context { package: Some("OpenAI.Codex_1.0.0.0_x64__abc".into()), ..ordinary() };
+        let packaged = Context {
+            package: Some("OpenAI.Codex_1.0.0.0_x64__abc".into()),
+            ..ordinary()
+        };
         assert!(packaged.desktop_problems().is_empty());
         assert!(packaged.registration_problems()[0].contains("MSIX package OpenAI.Codex"));
     }

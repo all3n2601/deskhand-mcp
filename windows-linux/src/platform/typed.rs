@@ -17,7 +17,11 @@ pub enum TypedCheck {
     Verified,
     /// The field could be read and does not hold the text. Lengths in
     /// characters, line breaks not counted.
-    Incomplete { before: usize, after: usize, sent: usize },
+    Incomplete {
+        before: usize,
+        after: usize,
+        sent: usize,
+    },
     /// Nothing to compare against; the reason says why.
     Unverified(&'static str),
 }
@@ -54,15 +58,25 @@ pub fn check_typed(text: &str, before: Option<&str>, after: Option<&str>) -> Typ
         }
         return TypedCheck::Unverified("the field already held this text");
     }
-    TypedCheck::Incomplete { before: before_len, after: after_len, sent }
+    TypedCheck::Incomplete {
+        before: before_len,
+        after: after_len,
+        sent,
+    }
 }
 
 /// The sentence `type_text` returns. `sent` is the requested character count;
 /// `target` names where the keys went (a window, or empty).
 pub fn describe_typed(sent: usize, target: &str, check: &TypedCheck) -> String {
-    let into = if target.is_empty() { String::new() } else { format!(" into {target}") };
+    let into = if target.is_empty() {
+        String::new()
+    } else {
+        format!(" into {target}")
+    };
     match check {
-        TypedCheck::Verified => format!("typed {sent} characters{into} (read back: the field holds them)"),
+        TypedCheck::Verified => {
+            format!("typed {sent} characters{into} (read back: the field holds them)")
+        }
         TypedCheck::Unverified(why) => format!(
             "sent {sent} characters as keystrokes{into}; not read back ({why}), so check the field if it matters"
         ),
@@ -81,19 +95,41 @@ mod tests {
 
     #[test]
     fn a_field_holding_the_text_is_verified() {
-        assert_eq!(check_typed("hello", Some(""), Some("hello")), TypedCheck::Verified);
+        assert_eq!(
+            check_typed("hello", Some(""), Some("hello")),
+            TypedCheck::Verified
+        );
         // Typed after what was there, and into a field that could not be read before.
-        assert_eq!(check_typed("world", Some("hello "), Some("hello world")), TypedCheck::Verified);
-        assert_eq!(check_typed("world", None, Some("hello world")), TypedCheck::Verified);
+        assert_eq!(
+            check_typed("world", Some("hello "), Some("hello world")),
+            TypedCheck::Verified
+        );
+        assert_eq!(
+            check_typed("world", None, Some("hello world")),
+            TypedCheck::Verified
+        );
     }
 
     #[test]
     fn line_breaks_compare_however_the_field_stores_them() {
         let note = "Hi Alex,\nloved your talk.\n\nBest,\nSam";
-        assert_eq!(check_typed(note, Some(""), Some("Hi Alex,\r\nloved your talk.\r\n\r\nBest,\r\nSam")), TypedCheck::Verified);
-        assert_eq!(check_typed(note, Some(""), Some(note)), TypedCheck::Verified);
+        assert_eq!(
+            check_typed(
+                note,
+                Some(""),
+                Some("Hi Alex,\r\nloved your talk.\r\n\r\nBest,\r\nSam")
+            ),
+            TypedCheck::Verified
+        );
+        assert_eq!(
+            check_typed(note, Some(""), Some(note)),
+            TypedCheck::Verified
+        );
         // A single-line field acts on Return and keeps the rest.
-        assert_eq!(check_typed("query\n", Some(""), Some("query")), TypedCheck::Verified);
+        assert_eq!(
+            check_typed("query\n", Some(""), Some("query")),
+            TypedCheck::Verified
+        );
     }
 
     #[test]
@@ -102,25 +138,63 @@ mod tests {
         let note: String = "Long multiline note, ".repeat(11) + "and the end";
         let arrived: String = note.chars().take(165).collect();
         let check = check_typed(&note, Some(""), Some(&arrived));
-        assert_eq!(check, TypedCheck::Incomplete { before: 0, after: 165, sent: note.chars().count() });
+        assert_eq!(
+            check,
+            TypedCheck::Incomplete {
+                before: 0,
+                after: 165,
+                sent: note.chars().count()
+            }
+        );
         let message = describe_typed(note.chars().count(), "\"LinkedIn\" (chrome)", &check);
-        assert!(message.starts_with("INCOMPLETE: sent 242 characters"), "{message}");
-        assert!(message.contains("it has 165 characters (had 0)"), "{message}");
-        assert!(!message.contains("Long multiline"), "the field's content must not reach the message: {message}");
+        assert!(
+            message.starts_with("INCOMPLETE: sent 242 characters"),
+            "{message}"
+        );
+        assert!(
+            message.contains("it has 165 characters (had 0)"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("Long multiline"),
+            "the field's content must not reach the message: {message}"
+        );
     }
 
     #[test]
     fn text_already_there_is_not_proof() {
-        assert_eq!(check_typed("ok", Some("ok"), Some("ok")), TypedCheck::Unverified("the field already held this text"));
-        assert_eq!(check_typed("ok", Some("ok"), Some("okok")), TypedCheck::Verified);
+        assert_eq!(
+            check_typed("ok", Some("ok"), Some("ok")),
+            TypedCheck::Unverified("the field already held this text")
+        );
+        assert_eq!(
+            check_typed("ok", Some("ok"), Some("okok")),
+            TypedCheck::Verified
+        );
     }
 
     #[test]
     fn what_cannot_be_compared_is_unverified_not_failed() {
-        assert!(matches!(check_typed("a\tb", Some(""), Some("a")), TypedCheck::Unverified(_)));
-        assert!(matches!(check_typed("\n", Some(""), Some("")), TypedCheck::Unverified(_)));
-        assert!(matches!(check_typed("abc", Some(""), None), TypedCheck::Unverified(_)));
-        let message = describe_typed(3, "", &TypedCheck::Unverified("the focused control does not expose its text"));
-        assert!(message.starts_with("sent 3 characters as keystrokes; not read back"), "{message}");
+        assert!(matches!(
+            check_typed("a\tb", Some(""), Some("a")),
+            TypedCheck::Unverified(_)
+        ));
+        assert!(matches!(
+            check_typed("\n", Some(""), Some("")),
+            TypedCheck::Unverified(_)
+        ));
+        assert!(matches!(
+            check_typed("abc", Some(""), None),
+            TypedCheck::Unverified(_)
+        ));
+        let message = describe_typed(
+            3,
+            "",
+            &TypedCheck::Unverified("the focused control does not expose its text"),
+        );
+        assert!(
+            message.starts_with("sent 3 characters as keystrokes; not read back"),
+            "{message}"
+        );
     }
 }

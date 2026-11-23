@@ -18,8 +18,9 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO, SendInput, VIRTUAL_KEY,
+    GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO,
+    SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, SetWindowsHookExW,
@@ -63,7 +64,9 @@ fn hooked() -> bool {
                 while GetMessageW(&mut message, None, 0, 0).as_bool() {}
             }
         });
-        installed.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+        installed
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or(false)
     })
 }
 
@@ -100,8 +103,15 @@ pub fn wait_for_pause() {
         let idle = if hooked && last != 0 {
             now.wrapping_sub(last)
         } else {
-            let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-            if unsafe { GetLastInputInfo(&mut info) }.as_bool() { now.wrapping_sub(info.dwTime) } else { u32::MAX }
+            let mut info = LASTINPUTINFO {
+                cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+                now.wrapping_sub(info.dwTime)
+            } else {
+                u32::MAX
+            }
         };
         // 0x07 and below are mouse buttons and cancel, not keys.
         let key_held = (0x08..=0xFE).any(|vk| unsafe { GetAsyncKeyState(vk) } < 0);
@@ -143,7 +153,9 @@ pub fn hold() -> Option<Hold> {
     if !hooked() {
         return None;
     }
-    HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).0 = true;
+    HELD.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .0 = true;
     Some(Hold(()))
 }
 

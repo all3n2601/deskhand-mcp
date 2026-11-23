@@ -90,14 +90,22 @@ pub fn background(events: &[Event], action: Instant, window: Duration) -> HashSe
 /// keeps firing through the wait is background too, for an app read too
 /// recently to have shown it before the action.
 pub fn reactions(events: &[Event], action: Instant, background: &HashSet<u64>) -> u64 {
-    let after = || events.iter().filter(|e| e.at > action && !background.contains(&e.source));
+    let after = || {
+        events
+            .iter()
+            .filter(|e| e.at > action && !background.contains(&e.source))
+    };
     let mut slices: std::collections::HashMap<u64, HashSet<u128>> = Default::default();
     for event in after() {
         let slice = event.at.duration_since(action).as_millis() / SLICE.as_millis();
         slices.entry(event.source).or_default().insert(slice);
     }
     after()
-        .filter(|e| slices.get(&e.source).is_none_or(|seen| seen.len() < BACKGROUND_SLICES))
+        .filter(|e| {
+            slices
+                .get(&e.source)
+                .is_none_or(|seen| seen.len() < BACKGROUND_SLICES)
+        })
         .count() as u64
 }
 
@@ -192,7 +200,8 @@ pub fn watch(pid: u32) -> Option<Watch> {
     {
         winevents::hook(pid)?;
         let action = Instant::now();
-        let background = winevents::with_events(|events| background(events, action, BACKGROUND_WINDOW));
+        let background =
+            winevents::with_events(|events| background(events, action, BACKGROUND_WINDOW));
         Some(Watch { action, background })
     }
     #[cfg(not(windows))]
@@ -300,7 +309,10 @@ mod winevents {
         {
             events.pop_front();
         }
-        events.push_back(Event { at, source: hasher.finish() });
+        events.push_back(Event {
+            at,
+            source: hasher.finish(),
+        });
     }
 
     fn run(ready: SyncSender<u32>, replies: SyncSender<bool>) {
@@ -496,8 +508,16 @@ mod tests {
         events.extend((1..=3).map(|i| at(action, 50 * i, 1)));
         events.push(at(action, 30, 2));
         events.push(at(action, 40, 4));
-        assert_eq!(reactions(&events, action, &quiet), 2, "the tick is not counted");
-        assert_eq!(reactions(&events, action, &Default::default()), 5, "unless nothing was known before");
+        assert_eq!(
+            reactions(&events, action, &quiet),
+            2,
+            "the tick is not counted"
+        );
+        assert_eq!(
+            reactions(&events, action, &Default::default()),
+            5,
+            "unless nothing was known before"
+        );
     }
 
     #[test]
@@ -508,8 +528,16 @@ mod tests {
         let mut events: Vec<Event> = (1..=6).map(|i| at(action, 50 * i, 1)).collect();
         events.push(at(action, 20, 2));
         let none = Default::default();
-        assert_eq!(reactions(&events, action, &none), 7, "four slices: still counted");
+        assert_eq!(
+            reactions(&events, action, &none),
+            7,
+            "four slices: still counted"
+        );
         events.extend((7..=12).map(|i| at(action, 50 * i, 1)));
-        assert_eq!(reactions(&events, action, &none), 1, "seven slices: only the reaction");
+        assert_eq!(
+            reactions(&events, action, &none),
+            1,
+            "seven slices: only the reaction"
+        );
     }
 }

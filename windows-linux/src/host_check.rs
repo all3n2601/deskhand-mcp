@@ -63,11 +63,19 @@ struct Step {
 
 impl Step {
     fn pass(name: &'static str, detail: impl Into<String>) -> Self {
-        Self { name, ok: true, detail: detail.into() }
+        Self {
+            name,
+            ok: true,
+            detail: detail.into(),
+        }
     }
 
     fn fail(name: &'static str, detail: impl Into<String>) -> Self {
-        Self { name, ok: false, detail: detail.into() }
+        Self {
+            name,
+            ok: false,
+            detail: detail.into(),
+        }
     }
 }
 
@@ -114,14 +122,19 @@ pub fn run(args: &[String]) -> i32 {
             "--extension-id" => extension_id = iter.next().cloned(),
             other => {
                 eprintln!("deskhand: check-native-host: unknown option {other}");
-                eprintln!("usage: deskhand check-native-host [--extension-id ID] [--no-launch] [--json]");
+                eprintln!(
+                    "usage: deskhand check-native-host [--extension-id ID] [--no-launch] [--json]"
+                );
                 return 2;
             }
         }
     }
     let identity = crate::identity::get();
-    let Some(extension_id) = extension_id.or_else(|| identity.extension_ids.first().cloned()) else {
-        eprintln!("deskhand: check-native-host: this identity names no extension id; pass --extension-id");
+    let Some(extension_id) = extension_id.or_else(|| identity.extension_ids.first().cloned())
+    else {
+        eprintln!(
+            "deskhand: check-native-host: this identity names no extension id; pass --extension-id"
+        );
         return 2;
     };
     let report = check(identity, &extension_id, launch);
@@ -150,8 +163,13 @@ pub fn check(identity: &Identity, extension_id: &str, launch: bool) -> Report {
     if launch {
         // Each distinct wrapper once, even when several names point at it.
         let mut launched: Vec<(PathBuf, Step)> = Vec::new();
-        for finding in findings.iter_mut().filter(|finding| finding.outcome == Outcome::Ok) {
-            let Some((program, is_ours)) = finding.program.clone() else { continue };
+        for finding in findings
+            .iter_mut()
+            .filter(|finding| finding.outcome == Outcome::Ok)
+        {
+            let Some((program, is_ours)) = finding.program.clone() else {
+                continue;
+            };
             if !is_ours {
                 finding.steps.push(Step::pass(
                     "launch",
@@ -160,10 +178,21 @@ pub fn check(identity: &Identity, extension_id: &str, launch: bool) -> Report {
                 continue;
             }
             let step = match launched.iter().find(|(path, _)| *path == program) {
-                Some((_, step)) => Step { name: step.name, ok: step.ok, detail: step.detail.clone() },
+                Some((_, step)) => Step {
+                    name: step.name,
+                    ok: step.ok,
+                    detail: step.detail.clone(),
+                },
                 None => {
                     let step = launch_like_chrome(&program, &origin);
-                    launched.push((program.clone(), Step { name: step.name, ok: step.ok, detail: step.detail.clone() }));
+                    launched.push((
+                        program.clone(),
+                        Step {
+                            name: step.name,
+                            ok: step.ok,
+                            detail: step.detail.clone(),
+                        },
+                    ));
                     step
                 }
             };
@@ -175,7 +204,11 @@ pub fn check(identity: &Identity, extension_id: &str, launch: bool) -> Report {
     }
 
     let bridge = bridge_status(identity);
-    let owner = if bridge.2 { ask_owner() } else { OwnerReport::default() };
+    let owner = if bridge.2 {
+        ask_owner()
+    } else {
+        OwnerReport::default()
+    };
     let presence = crate::bridge_diag::Presence::look(extension_id);
     let extension_problem = presence.problem(extension_id);
     #[cfg(windows)]
@@ -185,16 +218,27 @@ pub fn check(identity: &Identity, extension_id: &str, launch: bool) -> Report {
     #[cfg(not(windows))]
     let context_problems: Vec<String> = Vec::new();
 
-    let primary_ok = findings.iter().any(|finding| finding.primary && finding.outcome == Outcome::Ok);
-    let mut problems: Vec<String> = context_problems.iter().map(|problem| format!("this process {problem}")).collect();
+    let primary_ok = findings
+        .iter()
+        .any(|finding| finding.primary && finding.outcome == Outcome::Ok);
+    let mut problems: Vec<String> = context_problems
+        .iter()
+        .map(|problem| format!("this process {problem}"))
+        .collect();
     if !primary_ok {
-        let host = identity.native_host_names.first().map_or("", String::as_str);
+        let host = identity
+            .native_host_names
+            .first()
+            .map_or("", String::as_str);
         let why = findings
             .iter()
             .filter(|finding| finding.primary)
             .filter_map(|finding| {
                 let failed = finding.steps.iter().find(|step| !step.ok)?;
-                Some(format!("{}: {} — {}", finding.browser, failed.name, failed.detail))
+                Some(format!(
+                    "{}: {} — {}",
+                    finding.browser, failed.name, failed.detail
+                ))
             })
             .collect::<Vec<_>>();
         problems.push(if why.is_empty() {
@@ -214,10 +258,19 @@ pub fn check(identity: &Identity, extension_id: &str, launch: bool) -> Report {
             "{} · {}{}\n",
             finding.browser,
             finding.host,
-            if finding.primary { "" } else { " (compatibility alias)" }
+            if finding.primary {
+                ""
+            } else {
+                " (compatibility alias)"
+            }
         ));
         for step in &finding.steps {
-            text.push_str(&format!("  {:<5} {}: {}\n", if step.ok { "ok" } else { "FAIL" }, step.name, step.detail));
+            text.push_str(&format!(
+                "  {:<5} {}: {}\n",
+                if step.ok { "ok" } else { "FAIL" },
+                step.name,
+                step.detail
+            ));
         }
         text.push_str(&match finding.outcome.chrome_error() {
             None => "  => connectNative would reach this host\n\n".to_string(),
@@ -228,15 +281,25 @@ pub fn check(identity: &Identity, extension_id: &str, launch: bool) -> Report {
     for line in &owner.lines {
         text.push_str(&format!("  {line}\n"));
     }
-    text.push_str(&format!("extension installed: {}\n", presence_line(&presence)));
+    text.push_str(&format!(
+        "extension installed: {}\n",
+        presence_line(&presence)
+    ));
     #[cfg(windows)]
     {
         text.push_str(&format!(
             "this process: {}, {} integrity, session {}{}\n",
             context.user.as_deref().unwrap_or("unknown user"),
             context.to_json()["integrity"].as_str().unwrap_or("unknown"),
-            context.session.map_or("?".to_string(), |session| session.to_string()),
-            context.package.as_deref().map_or(String::new(), |package| format!(", inside package {package}")),
+            context
+                .session
+                .map_or("?".to_string(), |session| session.to_string()),
+            context
+                .package
+                .as_deref()
+                .map_or(String::new(), |package| format!(
+                    ", inside package {package}"
+                )),
         ));
         for problem in &context_problems {
             text.push_str(&format!(
@@ -287,7 +350,11 @@ pub fn check(identity: &Identity, extension_id: &str, launch: bool) -> Report {
 /// The wrapper `install-native-host` writes for this identity.
 fn wrapper_path(identity: &Identity) -> Option<PathBuf> {
     let support = identity.support_dir()?;
-    Some(support.join(if cfg!(windows) { "native-host.cmd" } else { "native-host" }))
+    Some(support.join(if cfg!(windows) {
+        "native-host.cmd"
+    } else {
+        "native-host"
+    }))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -299,7 +366,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Chrome's own checks on a host manifest, in Chrome's order. On success, the
 /// program it names (resolved against the manifest's directory if relative).
-pub fn check_manifest(bytes: &[u8], manifest: &Path, host: &str, origin: &str) -> Result<PathBuf, (Outcome, String)> {
+pub fn check_manifest(
+    bytes: &[u8],
+    manifest: &Path,
+    host: &str,
+    origin: &str,
+) -> Result<PathBuf, (Outcome, String)> {
     let not_found = |detail: String| Err((Outcome::NotFound, detail));
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         return not_found("saved as UTF-16; Chrome only reads UTF-8 manifests".into());
@@ -322,7 +394,11 @@ pub fn check_manifest(bytes: &[u8], manifest: &Path, host: &str, origin: &str) -
     if !fields.get("description").is_some_and(Value::is_string) {
         return not_found("\"description\" is missing".into());
     }
-    let Some(path) = fields.get("path").and_then(Value::as_str).filter(|path| !path.is_empty()) else {
+    let Some(path) = fields
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+    else {
         return not_found("\"path\" is missing".into());
     };
     if fields.get("type").and_then(Value::as_str) != Some("stdio") {
@@ -333,31 +409,55 @@ pub fn check_manifest(bytes: &[u8], manifest: &Path, host: &str, origin: &str) -
     };
     let mut patterns = Vec::new();
     for entry in origins {
-        let Some(pattern) = entry.as_str().filter(|pattern| pattern.starts_with("chrome-extension://")) else {
-            return not_found(format!("\"allowed_origins\" has an entry Chrome rejects: {entry}"));
+        let Some(pattern) = entry
+            .as_str()
+            .filter(|pattern| pattern.starts_with("chrome-extension://"))
+        else {
+            return not_found(format!(
+                "\"allowed_origins\" has an entry Chrome rejects: {entry}"
+            ));
         };
         let authority = &pattern["chrome-extension://".len()..];
-        if authority.split('/').next().is_some_and(|id| id.is_empty() || id.contains('*')) {
-            return not_found(format!("\"allowed_origins\" may not use a wildcard extension id: {pattern}"));
+        if authority
+            .split('/')
+            .next()
+            .is_some_and(|id| id.is_empty() || id.contains('*'))
+        {
+            return not_found(format!(
+                "\"allowed_origins\" may not use a wildcard extension id: {pattern}"
+            ));
         }
         patterns.push(pattern);
     }
     if name != Some(host) {
-        return not_found(format!("its \"name\" is {:?}, not {host:?}", name.unwrap_or_default()));
+        return not_found(format!(
+            "its \"name\" is {:?}, not {host:?}",
+            name.unwrap_or_default()
+        ));
     }
     if !patterns.iter().any(|pattern| pattern.starts_with(origin)) {
-        return Err((Outcome::Forbidden, format!("\"allowed_origins\" does not include {origin}")));
+        return Err((
+            Outcome::Forbidden,
+            format!("\"allowed_origins\" does not include {origin}"),
+        ));
     }
     let program = PathBuf::from(path);
     let program = if program.is_absolute() {
         program
     } else if cfg!(windows) {
-        manifest.parent().map_or(program.clone(), |dir| dir.join(&program))
+        manifest
+            .parent()
+            .map_or(program.clone(), |dir| dir.join(&program))
     } else {
-        return not_found(format!("\"path\" must be absolute on this platform: {path}"));
+        return not_found(format!(
+            "\"path\" must be absolute on this platform: {path}"
+        ));
     };
     if !program.is_file() {
-        return Err((Outcome::FailedToStart, format!("names {}, which does not exist", program.display())));
+        return Err((
+            Outcome::FailedToStart,
+            format!("names {}, which does not exist", program.display()),
+        ));
     }
     Ok(program)
 }
@@ -369,7 +469,9 @@ pub fn valid_host_name(name: &str) -> bool {
         && !name.starts_with('.')
         && !name.ends_with('.')
         && !name.contains("..")
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
 }
 
 /// Load a manifest Chrome found and record what Chrome would make of it; on
@@ -378,7 +480,10 @@ fn read_manifest(finding: &mut Finding, manifest: &Path, origin: &str, ours: Opt
     let bytes = match std::fs::read(manifest) {
         Ok(bytes) => bytes,
         Err(error) => {
-            finding.steps.push(Step::fail("manifest", format!("{} cannot be read: {error}", manifest.display())));
+            finding.steps.push(Step::fail(
+                "manifest",
+                format!("{} cannot be read: {error}", manifest.display()),
+            ));
             finding.outcome = Outcome::NotFound;
             return;
         }
@@ -388,12 +493,19 @@ fn read_manifest(finding: &mut Finding, manifest: &Path, origin: &str, ours: Opt
             let is_ours = ours.is_some_and(|ours| same_file(&program, ours));
             finding.steps.push(Step::pass(
                 "manifest",
-                format!("{} is valid, allows {origin}, and runs {}", manifest.display(), program.display()),
+                format!(
+                    "{} is valid, allows {origin}, and runs {}",
+                    manifest.display(),
+                    program.display()
+                ),
             ));
             finding.program = Some((program, is_ours));
         }
         Err((outcome, detail)) => {
-            finding.steps.push(Step::fail("manifest", format!("{}: {detail}", manifest.display())));
+            finding.steps.push(Step::fail(
+                "manifest",
+                format!("{}: {detail}", manifest.display()),
+            ));
             finding.outcome = outcome;
         }
     }
@@ -402,7 +514,10 @@ fn read_manifest(finding: &mut Finding, manifest: &Path, origin: &str, ours: Opt
 #[cfg(windows)]
 fn find_all(identity: &Identity, origin: &str, ours: Option<&Path>) -> Vec<Finding> {
     // Every Chrome channel reads Google\Chrome's keys; Chromium reads its own.
-    let browsers = [("Google Chrome", r"Google\Chrome"), ("Chromium", "Chromium")];
+    let browsers = [
+        ("Google Chrome", r"Google\Chrome"),
+        ("Chromium", "Chromium"),
+    ];
     let mut findings = Vec::new();
     for (browser, vendor) in browsers {
         let policy = Policy::read(vendor);
@@ -441,16 +556,25 @@ fn find_all(identity: &Identity, origin: &str, ours: Option<&Path>) -> Vec<Findi
                     } else {
                         " (HKCU skipped: the NativeMessagingUserLevelHosts policy disables per-user hosts)"
                     };
-                    finding.steps.push(Step::fail("registry", format!("no key under {vendor} in HKCU or HKLM{skipped}")));
+                    finding.steps.push(Step::fail(
+                        "registry",
+                        format!("no key under {vendor} in HKCU or HKLM{skipped}"),
+                    ));
                     finding.outcome = Outcome::NotFound;
                 }
                 Some((key, view, path)) => {
                     let manifest = PathBuf::from(&path);
                     if !manifest.is_absolute() {
-                        finding.steps.push(Step::fail("registry", format!("{key} names a relative path, {path}")));
+                        finding.steps.push(Step::fail(
+                            "registry",
+                            format!("{key} names a relative path, {path}"),
+                        ));
                         finding.outcome = Outcome::NotFound;
                     } else {
-                        finding.steps.push(Step::pass("registry", format!("{key} ({view}-bit view) → {path}")));
+                        finding.steps.push(Step::pass(
+                            "registry",
+                            format!("{key} ({view}-bit view) → {path}"),
+                        ));
                         read_manifest(&mut finding, &manifest, origin, ours);
                     }
                 }
@@ -472,11 +596,16 @@ struct Policy {
 #[cfg(windows)]
 impl Policy {
     fn read(vendor: &str) -> Self {
-        let roots = [format!(r"HKLM\SOFTWARE\Policies\{vendor}"), format!(r"HKCU\SOFTWARE\Policies\{vendor}")];
+        let roots = [
+            format!(r"HKLM\SOFTWARE\Policies\{vendor}"),
+            format!(r"HKCU\SOFTWARE\Policies\{vendor}"),
+        ];
         let user_level_hosts = !roots.iter().any(|root| {
             crate::install::registry_values(root)
                 .iter()
-                .any(|(name, data)| name.eq_ignore_ascii_case("NativeMessagingUserLevelHosts") && data == "0x0")
+                .any(|(name, data)| {
+                    name.eq_ignore_ascii_case("NativeMessagingUserLevelHosts") && data == "0x0"
+                })
         });
         let list = |name: &str| {
             roots
@@ -485,7 +614,11 @@ impl Policy {
                 .map(|(_, data)| data)
                 .collect::<Vec<_>>()
         };
-        Self { user_level_hosts, blocklist: list("NativeMessagingBlocklist"), allowlist: list("NativeMessagingAllowlist") }
+        Self {
+            user_level_hosts,
+            blocklist: list("NativeMessagingBlocklist"),
+            allowlist: list("NativeMessagingAllowlist"),
+        }
     }
 
     fn blocks(&self, host: &str) -> Option<String> {
@@ -506,13 +639,27 @@ fn find_all(identity: &Identity, origin: &str, ours: Option<&Path>) -> Vec<Findi
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
     // User-level directory first, then the system one, as Chrome looks.
     let browsers: [(&'static str, &str, &str); 2] = [
-        ("Google Chrome", "google-chrome", "/etc/opt/chrome/native-messaging-hosts"),
-        ("Chromium", "chromium", "/etc/chromium/native-messaging-hosts"),
+        (
+            "Google Chrome",
+            "google-chrome",
+            "/etc/opt/chrome/native-messaging-hosts",
+        ),
+        (
+            "Chromium",
+            "chromium",
+            "/etc/chromium/native-messaging-hosts",
+        ),
     ];
     let mut findings = Vec::new();
     for (browser, dir, system) in browsers {
-        let user_dir = config.as_ref().map(|config| config.join(dir).join("NativeMessagingHosts"));
-        if !user_dir.as_ref().is_some_and(|dir| dir.parent().is_some_and(Path::is_dir)) && !Path::new(system).is_dir() {
+        let user_dir = config
+            .as_ref()
+            .map(|config| config.join(dir).join("NativeMessagingHosts"));
+        if !user_dir
+            .as_ref()
+            .is_some_and(|dir| dir.parent().is_some_and(Path::is_dir))
+            && !Path::new(system).is_dir()
+        {
             continue;
         }
         for (index, host) in identity.native_host_names.iter().enumerate() {
@@ -524,14 +671,23 @@ fn find_all(identity: &Identity, origin: &str, ours: Option<&Path>) -> Vec<Findi
                 outcome: Outcome::Ok,
                 program: None,
             };
-            let candidates = user_dir.iter().cloned().chain([PathBuf::from(system)]).map(|dir| dir.join(format!("{host}.json")));
+            let candidates = user_dir
+                .iter()
+                .cloned()
+                .chain([PathBuf::from(system)])
+                .map(|dir| dir.join(format!("{host}.json")));
             match candidates.into_iter().find(|path| path.is_file()) {
                 None => {
-                    finding.steps.push(Step::fail("lookup", format!("no {host}.json in {dir}/NativeMessagingHosts or {system}")));
+                    finding.steps.push(Step::fail(
+                        "lookup",
+                        format!("no {host}.json in {dir}/NativeMessagingHosts or {system}"),
+                    ));
                     finding.outcome = Outcome::NotFound;
                 }
                 Some(manifest) => {
-                    finding.steps.push(Step::pass("lookup", manifest.display().to_string()));
+                    finding
+                        .steps
+                        .push(Step::pass("lookup", manifest.display().to_string()));
                     read_manifest(&mut finding, &manifest, origin, ours);
                 }
             }
@@ -551,7 +707,11 @@ fn throwaway_bridge() -> String {
     if cfg!(windows) {
         name
     } else {
-        std::env::temp_dir().join(name).join("bridge.sock").to_string_lossy().into_owned()
+        std::env::temp_dir()
+            .join(name)
+            .join("bridge.sock")
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -567,7 +727,10 @@ fn launch_like_chrome(program: &Path, origin: &str) -> Step {
         // Chrome: %COMSPEC% /d /s /c ""<path>" <origin> --parent-window=<hwnd>"
         let comspec = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
         let mut command = Command::new(comspec);
-        command.raw_arg(format!("/d /s /c \"\"{}\" {origin} --parent-window=0\"", program.display()));
+        command.raw_arg(format!(
+            "/d /s /c \"\"{}\" {origin} --parent-window=0\"",
+            program.display()
+        ));
         // No console window when this runs from a GUI embedder.
         command.creation_flags(0x0800_0000);
         command
@@ -586,7 +749,9 @@ fn launch_like_chrome(program: &Path, origin: &str) -> Step {
         .stderr(Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => return Step::fail("launch", format!("could not run the host command: {error}")),
+        Err(error) => {
+            return Step::fail("launch", format!("could not run the host command: {error}"));
+        }
     };
     // End of input: should the relay somehow connect, it stops at once.
     drop(child.stdin.take());
@@ -594,7 +759,9 @@ fn launch_like_chrome(program: &Path, origin: &str) -> Step {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < LAUNCH_TIMEOUT => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) if started.elapsed() < LAUNCH_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(25))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -606,27 +773,34 @@ fn launch_like_chrome(program: &Path, origin: &str) -> Step {
     if let Some(mut pipe) = child.stderr.take() {
         let _ = pipe.read_to_string(&mut stderr);
     }
-    if !cfg!(windows) {
-        if let Some(dir) = Path::new(&bridge).parent() {
+    if !cfg!(windows)
+        && let Some(dir) = Path::new(&bridge).parent() {
             let _ = std::fs::remove_dir_all(dir);
         }
-    }
     // cmd wraps its messages; one line reads better in a step.
     let stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     match status {
         None => Step::fail(
             "launch",
-            format!("the host neither connected nor exited within {}s", LAUNCH_TIMEOUT.as_secs()),
+            format!(
+                "the host neither connected nor exited within {}s",
+                LAUNCH_TIMEOUT.as_secs()
+            ),
         ),
         // Our relay says this when the bridge is missing: it ran, in host mode.
-        Some(_) if stderr.contains("native host stopped") => {
-            Step::pass("launch", "Chrome's command line started deskhand in native-host mode")
-        }
+        Some(_) if stderr.contains("native host stopped") => Step::pass(
+            "launch",
+            "Chrome's command line started deskhand in native-host mode",
+        ),
         Some(status) => Step::fail(
             "launch",
             format!(
                 "the host command exited ({status}) without starting the relay{}",
-                if stderr.is_empty() { String::new() } else { format!(": {stderr}") }
+                if stderr.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {stderr}")
+                }
             ),
         ),
     }
@@ -643,7 +817,8 @@ fn bridge_status(identity: &Identity) -> (String, String, bool) {
         let path = HSTRING::from(format!(r"\\.\pipe\{name}"));
         // Waits for a free instance without connecting to it, so this cannot
         // take the extension's place. Busy still means a server owns it.
-        let listening = unsafe { WaitNamedPipeW(&path, 1) }.as_bool() || unsafe { GetLastError() } == ERROR_SEM_TIMEOUT;
+        let listening = unsafe { WaitNamedPipeW(&path, 1) }.as_bool()
+            || unsafe { GetLastError() } == ERROR_SEM_TIMEOUT;
         let detail = if listening {
             format!(r"\\.\pipe\{name} — an MCP server is running and will receive the extension")
         } else {
@@ -659,7 +834,10 @@ fn bridge_status(identity: &Identity) -> (String, String, bool) {
         let path = dir.join(file);
         let listening = path.exists();
         let detail = if listening {
-            format!("{} — an MCP server is running and will receive the extension", path.display())
+            format!(
+                "{} — an MCP server is running and will receive the extension",
+                path.display()
+            )
         } else {
             format!(
                 "{} — no MCP server is running yet; the extension connects once your agent starts one",
@@ -695,11 +873,14 @@ fn ask_owner() -> OwnerReport {
         Ok(stream) => {
             let (sender, receiver) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                use std::io::{BufRead, Write};
                 use interprocess::local_socket::traits::Stream as _;
+                use std::io::{BufRead, Write};
                 let (recv, mut send) = stream.split();
                 let request = json!({ "id": 1, "command": "bridge_status", "params": { "clientId": "check-native-host" } });
-                if writeln!(send, "{request}").and_then(|()| send.flush()).is_err() {
+                if writeln!(send, "{request}")
+                    .and_then(|()| send.flush())
+                    .is_err()
+                {
                     return;
                 }
                 let mut line = String::new();
@@ -713,24 +894,42 @@ fn ask_owner() -> OwnerReport {
     let reply: Option<Value> = reply.and_then(|line| serde_json::from_str(&line).ok());
     match &reply {
         Some(value) if value.get("ok").and_then(Value::as_bool) == Some(true) => {
-            report.record = value.get("result").and_then(crate::bridge_diag::OwnerRecord::from_json);
-            report.extension_connected = report.record.as_ref().map(|record| record.extension_connected);
+            report.record = value
+                .get("result")
+                .and_then(crate::bridge_diag::OwnerRecord::from_json);
+            report.extension_connected = report
+                .record
+                .as_ref()
+                .map(|record| record.extension_connected);
         }
         Some(value) => {
             // An owner before 0.7.3. 0.7.2 names itself in `link`; any other
             // error came from the extension, which is therefore connected.
-            let error = value.get("error").and_then(Value::as_str).unwrap_or_default();
+            let error = value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let link = value.get("link");
-            report.extension_connected = Some(match link.and_then(|link| link.get("kind")).and_then(Value::as_str) {
-                Some(kind) => kind != "no_host",
-                None => error != "the extension disconnected",
-            });
+            report.extension_connected = Some(
+                match link
+                    .and_then(|link| link.get("kind"))
+                    .and_then(Value::as_str)
+                {
+                    Some(kind) => kind != "no_host",
+                    None => error != "the extension disconnected",
+                },
+            );
             report.lines.push(format!(
                 "owner: {} (a build before 0.7.3, which does not report itself)",
-                match link.and_then(|link| link.get("pid")).and_then(Value::as_u64) {
+                match link
+                    .and_then(|link| link.get("pid"))
+                    .and_then(Value::as_u64)
+                {
                     Some(pid) => format!(
                         "pid {pid}, deskhand {}",
-                        link.and_then(|link| link.get("version")).and_then(Value::as_str).unwrap_or("?")
+                        link.and_then(|link| link.get("version"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("?")
                     ),
                     None => "unknown".into(),
                 }
@@ -743,9 +942,13 @@ fn ask_owner() -> OwnerReport {
         report.record = recorded;
     }
     if let Some(record) = &report.record {
-        report.lines.insert(0, format!("owner: {}", record.describe()));
+        report
+            .lines
+            .insert(0, format!("owner: {}", record.describe()));
         if !record.peer_endpoint {
-            report.lines.push("WARN  its peer endpoint is closed, so other MCP servers cannot join it".into());
+            report.lines.push(
+                "WARN  its peer endpoint is closed, so other MCP servers cannot join it".into(),
+            );
         }
     } else if reply.is_none() {
         let servers = crate::bridge_diag::running_servers();
@@ -757,7 +960,11 @@ fn ask_owner() -> OwnerReport {
             format!(
                 "owner: did not record itself (servers before 0.7.3 do not); deskhand processes \
                  running, one of which is probably the owner: {}",
-                servers.iter().map(|server| format!("pid {} ({})", server.pid, server.exe)).collect::<Vec<_>>().join(", ")
+                servers
+                    .iter()
+                    .map(|server| format!("pid {} ({})", server.pid, server.exe))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         });
     }
@@ -767,7 +974,9 @@ fn ask_owner() -> OwnerReport {
         None => "extension: unknown (the owner could not be asked)".into(),
     });
     if let Some(error) = &report.join_error {
-        report.lines.push(format!("joining from this terminal: {error}"));
+        report
+            .lines
+            .push(format!("joining from this terminal: {error}"));
     }
     report
 }
@@ -782,7 +991,17 @@ fn presence_line(presence: &crate::bridge_diag::Presence) -> String {
     presence
         .found
         .iter()
-        .map(|installed| format!("{} ({})", installed.profile, if installed.enabled { "enabled" } else { "DISABLED" }))
+        .map(|installed| {
+            format!(
+                "{} ({})",
+                installed.profile,
+                if installed.enabled {
+                    "enabled"
+                } else {
+                    "DISABLED"
+                }
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -830,26 +1049,55 @@ mod tests {
         let (dir, program) = scratch("bad");
         let good: Value = serde_json::from_str(&manifest(&program)).unwrap();
         let path = dir.join("m.json");
-        let outcome = |value: &Value| check_manifest(value.to_string().as_bytes(), &path, HOST, ORIGIN).unwrap_err();
+        let outcome = |value: &Value| {
+            check_manifest(value.to_string().as_bytes(), &path, HOST, ORIGIN).unwrap_err()
+        };
         let with = |key: &str, value: Value| {
             let mut changed = good.clone();
             changed[key] = value;
             changed
         };
-        assert_eq!(outcome(&with("name", json!("com.other.host"))).0, Outcome::NotFound);
-        assert_eq!(outcome(&with("name", json!("dev.deskhand.computer-use"))).0, Outcome::NotFound);
+        assert_eq!(
+            outcome(&with("name", json!("com.other.host"))).0,
+            Outcome::NotFound
+        );
+        assert_eq!(
+            outcome(&with("name", json!("dev.deskhand.computer-use"))).0,
+            Outcome::NotFound
+        );
         assert_eq!(outcome(&with("type", json!("pipe"))).0, Outcome::NotFound);
         let mut no_description = good.clone();
-        no_description.as_object_mut().unwrap().remove("description");
+        no_description
+            .as_object_mut()
+            .unwrap()
+            .remove("description");
         assert!(outcome(&no_description).1.contains("description"));
-        assert!(outcome(&with("allowed_origins", json!(["chrome-extension://*/"]))).1.contains("wildcard"));
+        assert!(
+            outcome(&with("allowed_origins", json!(["chrome-extension://*/"])))
+                .1
+                .contains("wildcard")
+        );
         // UTF-16, as PowerShell 5's Out-File writes it.
-        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("{}".encode_utf16().flat_map(u16::to_le_bytes)).collect();
-        assert!(check_manifest(&utf16, &path, HOST, ORIGIN).unwrap_err().1.contains("UTF-16"));
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("{}".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        assert!(
+            check_manifest(&utf16, &path, HOST, ORIGIN)
+                .unwrap_err()
+                .1
+                .contains("UTF-16")
+        );
         // The right manifest for another extension is forbidden, not missing.
-        assert_eq!(outcome(&with("allowed_origins", json!(["chrome-extension://abc/"]))).0, Outcome::Forbidden);
+        assert_eq!(
+            outcome(&with("allowed_origins", json!(["chrome-extension://abc/"]))).0,
+            Outcome::Forbidden
+        );
         // A program that is gone fails at start, after the lookup succeeded.
-        assert_eq!(outcome(&with("path", json!(dir.join("gone").to_string_lossy()))).0, Outcome::FailedToStart);
+        assert_eq!(
+            outcome(&with("path", json!(dir.join("gone").to_string_lossy()))).0,
+            Outcome::FailedToStart
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
