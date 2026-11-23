@@ -323,7 +323,6 @@ fn ui_thread(rx: Receiver<Cmd>) {
                 .iter()
                 .flat_map(|d| d.visuals.iter().map(move |v| (d.depth, *v)))
                 .find(|(_, v)| v.visual_id == screen.root_visual)
-                .map(|(d, v)| (d, v))
                 .unwrap_or((
                     screen.root_depth,
                     Visualtype {

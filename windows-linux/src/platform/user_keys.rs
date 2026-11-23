@@ -164,7 +164,7 @@ impl Drop for Hold {
         let keys: Vec<KBDLLHOOKSTRUCT> = {
             let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             held.0 = false;
-            held.1.drain(..).collect()
+            std::mem::take(&mut held.1)
         };
         // Outside the lock, which the hook takes for each replayed key, and one
         // key at a time: replaying them under the lock or in one batch put

@@ -112,6 +112,7 @@ impl ScrollDirection {
     }
 
     /// Horizontal and vertical deltas in wheel notches for `amount` lines.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn deltas(self, amount: i32) -> (i32, i32) {
         match self {
             Self::Up => (0, amount),

@@ -464,8 +464,10 @@ mod duplication {
                     )
                 };
                 // BGRA to RGBA. The duplicated alpha is not meaningful.
-                for (to, from) in target.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
-                    to.copy_from_slice(&[from[2], from[1], from[0], 255]);
+                let (to_pixels, _) = target.as_chunks_mut::<4>();
+                let (from_pixels, _) = source.as_chunks::<4>();
+                for (to, from) in to_pixels.iter_mut().zip(from_pixels) {
+                    *to = [from[2], from[1], from[0], 255];
                 }
             }
             unsafe { self.context.Unmap(staging, 0) };

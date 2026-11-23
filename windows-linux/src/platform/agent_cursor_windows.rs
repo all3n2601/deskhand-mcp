@@ -85,6 +85,7 @@ impl AgentCursor {
     }
 
     /// Non-blocking hop for mid-drag visuals (must not sleep while a button is down).
+    #[allow(dead_code)]
     pub fn glide(&self, x: f64, y: f64) {
         if ENABLED.load(Ordering::Relaxed) {
             move_no_wait(x, y);
@@ -211,6 +212,7 @@ fn move_and_wait(x: f64, y: f64, press: bool) {
 }
 
 /// Fire-and-forget move for mid-drag hops — never blocks with the button held.
+#[allow(dead_code)]
 fn move_no_wait(x: f64, y: f64) {
     if let Ok(mut last) = LAST_POINT.lock() {
         *last = Some((x, y));
@@ -660,7 +662,7 @@ unsafe fn make_framebuf(hwnd: HWND) -> Option<Framebuf> {
             return None;
         }
 
-        let mut info = BITMAPINFO {
+        let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: SIDE,
@@ -700,8 +702,8 @@ unsafe fn destroy_framebuf(fb: Framebuf) {
 
 unsafe fn present(hwnd: HWND, fb: &Framebuf, alpha: f64) {
     unsafe {
-        let mut src = POINT { x: 0, y: 0 };
-        let mut size = SIZE { cx: SIDE, cy: SIDE };
+        let src = POINT { x: 0, y: 0 };
+        let size = SIZE { cx: SIDE, cy: SIDE };
         let mut dst = POINT { x: 0, y: 0 };
         let mut rect = RECT::default();
         let _ = GetWindowRect(hwnd, &mut rect);

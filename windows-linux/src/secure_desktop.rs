@@ -520,13 +520,10 @@ fn run_helper() -> i32 {
     };
     loop {
         // No one signed in yet (the boot-time lock screen): nobody to serve.
-        match session_user_sid(session) {
-            Some(sid) => {
-                if let Err(error) = serve_pipe(session, &sid) {
-                    eprintln!("deskhand: secure desktop pipe failed: {error}");
-                }
-            }
-            None => {}
+        if let Some(sid) = session_user_sid(session)
+            && let Err(error) = serve_pipe(session, &sid)
+        {
+            eprintln!("deskhand: secure desktop pipe failed: {error}");
         }
         std::thread::sleep(Duration::from_secs(3));
     }

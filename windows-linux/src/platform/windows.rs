@@ -575,13 +575,14 @@ impl WindowsDesktop {
             let settle = (40 + keys as u64 / 4).min(1500);
             std::thread::sleep(std::time::Duration::from_millis(settle));
         }
-        if !lent.previous.0.is_null() && unsafe { IsWindow(Some(lent.previous)) }.as_bool() {
-            if self.activate(lent.previous) {
-                // Keys that reach a window before it has handled its
-                // activation can be lost or land before its caret is restored;
-                // keep holding the user's until it has.
-                settle_activation(lent.previous, 80);
-            }
+        if !lent.previous.0.is_null()
+            && unsafe { IsWindow(Some(lent.previous)) }.as_bool()
+            && self.activate(lent.previous)
+        {
+            // Keys that reach a window before it has handled its
+            // activation can be lost or land before its caret is restored;
+            // keep holding the user's until it has.
+            settle_activation(lent.previous, 80);
         }
     }
 

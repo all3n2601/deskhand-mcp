@@ -121,9 +121,7 @@ impl LinuxDesktop {
         // click by coordinate, and a session with no X11 can still read a tree.
         // AT-SPI starts unset and is retried lazily — a bus that appears after
         // process start must not leave accessibility permanently disabled.
-        let x11 = x11rb::connect(None)
-            .ok()
-            .map(|(conn, screen)| (conn, screen));
+        let x11 = x11rb::connect(None).ok();
         Ok(Self {
             accessibility: None,
             x11,
@@ -1026,15 +1024,15 @@ fn match_application(
     query: &str,
 ) -> Result<(ElementRef, String, u32)> {
     let trimmed = query.trim();
-    if let Ok(pid) = trimmed.parse::<u32>() {
-        if pid != 0 {
-            if let Some(hit) = applications.iter().find(|(_, _, app_pid)| *app_pid == pid) {
-                return Ok(hit.clone());
-            }
-            return Err(DesktopError::new(format!(
-                "no app on the accessibility bus has pid {pid}"
-            )));
+    if let Ok(pid) = trimmed.parse::<u32>()
+        && pid != 0
+    {
+        if let Some(hit) = applications.iter().find(|(_, _, app_pid)| *app_pid == pid) {
+            return Ok(hit.clone());
         }
+        return Err(DesktopError::new(format!(
+            "no app on the accessibility bus has pid {pid}"
+        )));
     }
 
     let lowered = trimmed.to_lowercase();
@@ -1497,10 +1495,10 @@ impl Desktop for LinuxDesktop {
             if click_count <= 1 && !cell {
                 // Wait for the agent pointer to land before invoking, matching Win/Mac.
                 // Skip native Wayland — AT-SPI bounds are window-relative and would mis-fly.
-                if !crate::capture::on_wayland() || self.element_is_x11_backed(&reference) {
-                    if let Ok((x, y)) = self.center(&reference) {
-                        AgentCursor::shared().press(x, y);
-                    }
+                if (!crate::capture::on_wayland() || self.element_is_x11_backed(&reference))
+                    && let Ok((x, y)) = self.center(&reference)
+                {
+                    AgentCursor::shared().press(x, y);
                 }
                 if self.invoke(&reference).is_ok() {
                     return Ok(format!("pressed e{id}"));
@@ -1649,9 +1647,7 @@ impl Desktop for LinuxDesktop {
         // under XWayland; if the first keystroke goes missing, type it twice or
         // click the field first.
         if let Ok((connection, _)) = self.x11() {
-            let _ = connection
-                .get_input_focus()
-                .and_then(|cookie| Ok(cookie.reply()));
+            let _ = connection.get_input_focus().map(|cookie| cookie.reply());
         }
         std::thread::sleep(std::time::Duration::from_millis(60));
         for character in text.chars() {

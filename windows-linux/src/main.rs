@@ -219,7 +219,7 @@ fn main() {
         let mut params = request.get("params").cloned().unwrap_or(json!({}));
 
         #[cfg(any(windows, target_os = "linux"))]
-        let _tool_guard = (method == "tools/call").then(|| DesktopToolGuard::enter());
+        let _tool_guard = (method == "tools/call").then(DesktopToolGuard::enter);
 
         // A remote viewer's captures and input go to the secure desktop helper
         // while a UAC or lock-screen prompt has the screen.

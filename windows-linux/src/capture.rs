@@ -109,6 +109,7 @@ fn encode_image(image: RgbaImage, max_width: u32, format: CaptureFormat) -> Resu
 }
 
 /// Whether the session is Wayland, matching how `xcap` decides.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn on_wayland() -> bool {
     cfg!(target_os = "linux")
         && (std::env::var("XDG_SESSION_TYPE").is_ok_and(|value| value == "wayland")
