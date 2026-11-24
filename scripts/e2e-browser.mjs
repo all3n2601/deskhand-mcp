@@ -23,7 +23,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { parseLiteral, extract, RUST_MARKER, rustPath } from "./check-tool-parity.mjs";
+import { parseLiteral, extract, macosOnlyTools, RUST_MARKER, rustPath } from "./check-tool-parity.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -355,9 +355,15 @@ check("tools/list advertises browser_read and browser_request_credentials", asyn
   const reply = await rpc("tools/list");
   const names = reply.result.tools.map((entry) => entry.name);
   // The source's tool list (identical on both servers; check-tool-parity.mjs
-  // enforces that), so adding a tool cannot leave a stale count here.
-  const expected = parseLiteral(extract(fs.readFileSync(rustPath, "utf8"), RUST_MARKER, "Rust all_tool_defs"));
-  assert.deepEqual([...names].sort(), expected.map((tool) => tool.name).sort());
+  // enforces that), so adding a tool cannot leave a stale count here. The
+  // Rust server leaves its macOS-only tools out of the list.
+  const rustSource = fs.readFileSync(rustPath, "utf8");
+  const expected = parseLiteral(extract(rustSource, RUST_MARKER, "Rust all_tool_defs"));
+  const hidden = process.platform === "darwin" ? [] : macosOnlyTools(rustSource);
+  assert.deepEqual(
+    [...names].sort(),
+    expected.map((tool) => tool.name).filter((name) => !hidden.includes(name)).sort(),
+  );
   assert.ok(names.includes("browser_read") && names.includes("browser_request_credentials"));
 });
 
