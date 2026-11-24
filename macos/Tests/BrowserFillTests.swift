@@ -21,6 +21,11 @@ import Testing
     }
 }
 
+@Test func formSnapshotLineShowsTheFormatADateFieldTakes() {
+    let line = describeFormField(["index": 4, "name": "Start date", "type": "date", "value": "", "format": "YYYY-MM-DD"])
+    #expect(line.contains("format=YYYY-MM-DD"), "\(line)")
+}
+
 @Test func fillValidationKeepsBooleanAndMultipleValues() throws {
     let entries: [Any] = [
         ["index": 0, "value": "Ada"],

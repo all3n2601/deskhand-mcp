@@ -1374,6 +1374,13 @@ fn describe_form_field(field: &Value) -> String {
             line.push_str(&format!(" option={rendered}"));
         }
     }
+    if let Some(format) = field
+        .get("format")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    {
+        line.push_str(&format!(" format={format}"));
+    }
     if field.get("required").and_then(Value::as_bool) == Some(true) {
         line.push_str(" required");
     }
@@ -2367,6 +2374,23 @@ mod tests {
             text.contains("retained") && text.contains("storage unavailable"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn form_snapshot_text_shows_the_format_a_date_field_takes() {
+        let text = describe(
+            "form_snapshot",
+            &json!({
+                "title": "Apply",
+                "url": "https://jobs.example/form",
+                "snapshotId": "snap-1",
+                "fields": [
+                    {"index": 4, "name": "Start date", "type": "date", "value": "", "format": "YYYY-MM-DD"}
+                ]
+            }),
+            &json!({ "tab_id": 3 }),
+        );
+        assert!(text.contains("format=YYYY-MM-DD"), "{text}");
     }
 
     #[test]

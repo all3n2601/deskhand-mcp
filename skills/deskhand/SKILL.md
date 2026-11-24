@@ -36,7 +36,7 @@ For web pages, prefer available `browser_*` semantic tools and keep one stable `
 
 ## Web forms and attachments
 
-Use a stable distinct `session_id` per requisition/task. When exposed by the running version, use `browser_form_snapshot` for separate names/values, required/checked/invalid/options and a `snapshot_id`; then `browser_fill` for independent replacements and readback. Its indices are separate from general `browser_snapshot`. On stopped/unknown fill, keep applied values and inspect remaining/new fields with a fresh snapshot; do not replay the batch. Legacy `browser_type` remains focus-based.
+Use a stable distinct `session_id` per requisition/task. When exposed by the running version, use `browser_form_snapshot` for separate names/values, required/checked/invalid/options and a `snapshot_id`; then `browser_fill` for independent replacements and readback. Native date, time, month, week and datetime-local inputs are filled with the `format` the snapshot shows (for example `YYYY-MM-DD`), or an empty string to clear. Custom pickers and ARIA comboboxes are still reported unsupported. Its indices are separate from general `browser_snapshot`. On stopped/unknown fill, keep applied values and inspect remaining/new fields with a fresh snapshot; do not replay the batch. Legacy `browser_type` remains focus-based.
 
 Use `browser_frames` to select an observed same-origin frame and pass its `frame_id` to form snapshot/fill. One form snapshot per tab is active. Nested, cross-origin, opaque/sandboxed and closed-shadow frames remain unsupported; frame uploads are unsupported. Refresh handles after navigation or replacement.
 

@@ -69,6 +69,7 @@ func describeFormField(_ field: [String: Any]) -> String {
     }
     if let checked = field["checked"] as? Bool { line += " checked=\(checked ? "true" : "false")" }
     if let option = field["option"] { let rendered = formText(option); if !rendered.isEmpty { line += " option=\(rendered)" } }
+    if let format = field["format"] as? String, !format.isEmpty { line += " format=\(format)" }
     if field["required"] as? Bool == true { line += " required" }
     if field["invalid"] as? Bool == true { line += " invalid" }
     if let validation = field["validation"] as? String, !validation.isEmpty { line += " validation=\(formText(validation))" }
