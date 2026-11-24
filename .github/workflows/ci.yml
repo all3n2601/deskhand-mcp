@@ -37,9 +37,9 @@ jobs:
             libpipewire-0.3-dev libspa-0.2-dev \
             libdrm-dev libgbm-dev libegl-dev libwayland-dev \
             libxcb1-dev libxcb-randr0-dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Install the pinned Rust toolchain
+        # Version and components come from rust-toolchain.toml.
+        run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows-linux

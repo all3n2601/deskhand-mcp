@@ -1,0 +1,7 @@
+# One toolchain for local builds and CI, so clippy lints the same code the same
+# way everywhere. Bump it on purpose: change the version, then run
+# `cargo clippy --all-targets -- -D warnings` in windows-linux and fix what the
+# new release flags.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
