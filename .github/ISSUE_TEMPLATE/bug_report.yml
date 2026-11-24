@@ -1,0 +1,43 @@
+name: Bug report
+description: Something Deskhand did wrong, refused wrongly, or could not do
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you asked the agent to do, what Deskhand did, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The tool calls or page involved. A minimal HTML page is ideal for browser bugs.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [macOS, Windows, Linux]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Deskhand version
+      description: The `version` in the server's `initialize` reply, or the version of the `deskhand` npm package you run.
+    validations:
+      required: true
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser involved
+      options: [None (native app), Chrome, Zen]
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Diagnostics
+      description: On macOS, paste `deskhand doctor`. Remove anything private. Never paste passwords, codes or full page contents.
+      render: text

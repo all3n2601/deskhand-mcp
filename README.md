@@ -606,6 +606,7 @@ Look → act → verify. `get_app_state` for ids, act by id with `return_state: 
 
 Deskhand is maintained at [all3n2601/deskhand](https://github.com/all3n2601/deskhand). Issues and pull requests are welcome.
 
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) first: setup, branch and PR rules, and what CI checks. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 - Run the suites under [Tests](#tests) before sending a change; changes are made test-first.
 - Edit tool definitions with `scripts/tool-defs.mjs`, which rewrites the Swift and Rust lists together; `node scripts/check-tool-parity.mjs` must pass.
 - After changing a Chrome page reader, regenerate the Zen copy with `node scripts/build-zen-page-scripts.mjs`.
