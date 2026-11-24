@@ -2394,6 +2394,15 @@ function formEngine() {
     const auto = (el.getAttribute("autocomplete") || "").toLowerCase().trim();
     return auto.split(/\s+/).some(token => ["one-time-code", "current-password", "new-password", "cc-csc"].includes(token));
   };
+  // Native date and time inputs take one fixed text format whatever the locale
+  // shows; the browser itself decides whether a string is a real date.
+  const DATE_FORMATS = { date: "YYYY-MM-DD", time: "HH:MM", month: "YYYY-MM", week: "YYYY-Www", "datetime-local": "YYYY-MM-DDTHH:MM" };
+  const acceptsDateValue = (type, value) => {
+    const probe = document.createElement("input");
+    probe.type = type;
+    probe.value = value;
+    return probe.value === value;
+  };
   const classify = (el) => {
     if (el.tagName === "BUTTON") return { type: "submit", kind: "submit" };
     if (el.isContentEditable && el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") return { type: "contenteditable", kind: "custom" };
@@ -2408,6 +2417,7 @@ function formEngine() {
       if (type === "checkbox") return { type: "checkbox", kind: "checkbox" };
       if (type === "radio") return { type: "radio", kind: "radio" };
       if (["text", "email", "search", "tel", "url", "number"].includes(type)) return { type, kind: "text" };
+      if (DATE_FORMATS[type]) return { type, kind: "date" };
       return { type, kind: "custom" };
     }
     const role = (el.getAttribute("role") || "").toLowerCase();
@@ -2493,6 +2503,10 @@ function formEngine() {
       field.readOnly = true;
       field.unsupported = "read-only control";
     } else if (info.kind === "text") field.value = String(el.value ?? "").slice(0, 4000);
+    else if (info.kind === "date") {
+      field.value = String(el.value ?? "");
+      field.format = DATE_FORMATS[info.type];
+    }
     else if (info.kind === "select" || info.kind === "select-multiple") {
       const listed = optionsOf(el);
       field.options = listed.options;
@@ -2586,6 +2600,9 @@ function formEngine() {
             errors.push("index " + entry.index + " select values are not its options");
           }
         } else if (typeof entry.value !== "string" || !options.includes(entry.value)) errors.push("index " + entry.index + " select value is not an option");
+      } else if (info.kind === "date") {
+        if (typeof entry.value !== "string") errors.push("index " + entry.index + " needs a string");
+        else if (!acceptsDateValue(info.type, entry.value)) errors.push("index " + entry.index + " " + info.type + " input needs " + DATE_FORMATS[info.type] + " or an empty string");
       } else if (info.kind === "text") {
         if (typeof entry.value !== "string") errors.push("index " + entry.index + " needs a string");
         else if (el.maxLength > 0 && entry.value.length > el.maxLength) errors.push("index " + entry.index + " is longer than maxlength");

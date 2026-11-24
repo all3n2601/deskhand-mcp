@@ -651,6 +651,35 @@ try {
     assert.equal(await valueOf("locked"), "keep");
     console.log("PASS radio, select, multiple, and disabled plans are validated before mutation");
 
+    const startDate = field(view, "Start date");
+    assert.equal(startDate.type, "date");
+    assert.equal(startDate.value, "");
+    assert.equal(startDate.format, "YYYY-MM-DD");
+    assert.equal(field(view, "Start time").format, "HH:MM");
+    assert.equal(field(view, "Graduation month").value, "2025-05");
+    assert.equal(field(view, "Graduation month").format, "YYYY-MM");
+    assert.equal(startDate.unsupported, undefined);
+    await raw("window.formEvents={input:0,change:0,submit:0,keydown:0}; true");
+    for (const [name, value] of [["Start date", "12/01/2026"], ["Start date", "2026-02-30"], ["Start time", "9:30pm"], ["Graduation month", "2026-13"], ["Start date", 20261201]]) {
+      await assert.rejects(() => formApi.fillFormFields(1, view.snapshotId, [{ index: field(view, name).index, value }], transport), /needs|unsupported value/, `${name}=${value}`);
+    }
+    assert.deepEqual(await raw("window.formEvents"), { input: 0, change: 0, submit: 0, keydown: 0 });
+    assert.equal(await valueOf("start-date"), "");
+    result = await formApi.fillFormFields(1, view.snapshotId, [
+      { index: startDate.index, value: "2026-12-01" },
+      { index: field(view, "Start time").index, value: "09:30" },
+      { index: field(view, "Graduation month").index, value: "2026-06" },
+    ], transport);
+    assert.equal(result.status, "filled");
+    assert.equal(await valueOf("start-date"), "2026-12-01");
+    assert.equal(await valueOf("start-time"), "09:30");
+    assert.equal(await valueOf("grad-month"), "2026-06");
+    assert.deepEqual(await raw("window.formEvents"), { input: 3, change: 3, submit: 0, keydown: 0 });
+    result = await formApi.fillFormFields(1, view.snapshotId, [{ index: startDate.index, value: "" }], transport);
+    assert.equal(result.status, "filled");
+    assert.equal(await valueOf("start-date"), "");
+    console.log("PASS date, time and month inputs are format-checked, filled, read back and clearable");
+
     await raw("window.formEvents={input:0,change:0,submit:0,keydown:0}; true");
     result = await formApi.fillFormFields(1, view.snapshotId, [
       { index: field(view, "Visa needed").index, value: true },
