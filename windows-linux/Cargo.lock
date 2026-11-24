@@ -462,6 +462,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61803da095bee82a81bb1a452ecc25d3b2f1416d1897eb86430c6159ef717c17"
 
 [[package]]
+name = "deskhand-native"
+version = "0.10.0"
+dependencies = [
+ "arboard",
+ "atspi",
+ "base64",
+ "futures-lite",
+ "image",
+ "interprocess",
+ "libc",
+ "serde_json",
+ "uiautomation",
+ "windows",
+ "windows-service",
+ "x11rb 0.14.0",
+ "xcap",
+ "zbus",
+]
+
+[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1173,27 +1193,6 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "deskhand-native"
-version = "0.10.0"
-dependencies = [
- "arboard",
- "atspi",
- "base64",
- "futures-lite",
- "image",
- "interprocess",
- "libc",
- "serde",
- "serde_json",
- "uiautomation",
- "windows",
- "windows-service",
- "x11rb 0.14.0",
- "xcap",
- "zbus",
 ]
 
 [[package]]
