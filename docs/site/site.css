@@ -773,24 +773,27 @@ main > section > h3 + .cards { margin-top: 1rem; }
 
 /* ---------- motion ---------- */
 
-/* Content is hidden for a reveal only when script runs and motion is wanted;
-   without JavaScript, or with reduced motion, everything is visible. */
+/* A reveal is hidden only under html.reveal-ready, a class site.js adds after it
+   has marked everything already in view as visible. The earlier "js" class (set by
+   the head script) must never hide content on its own: if site.js fails to load or
+   throws, the page has to stay fully visible. Without JavaScript, or with reduced
+   motion, everything is visible. */
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
 
-  html.js .reveal {
+  html.reveal-ready .reveal {
     opacity: 0;
     transform: translateY(18px);
     transition: opacity 0.7s var(--ease-out), transform 0.7s var(--ease-out);
   }
-  html.js .reveal.is-visible {
+  html.reveal-ready .reveal.is-visible {
     opacity: 1;
     transform: none;
   }
-  html.js .cards > .reveal:nth-child(3n + 2),
-  html.js .stats > .reveal:nth-child(3n + 2) { transition-delay: 0.08s; }
-  html.js .cards > .reveal:nth-child(3n),
-  html.js .stats > .reveal:nth-child(3n) { transition-delay: 0.16s; }
+  html.reveal-ready .cards > .reveal:nth-child(3n + 2),
+  html.reveal-ready .stats > .reveal:nth-child(3n + 2) { transition-delay: 0.08s; }
+  html.reveal-ready .cards > .reveal:nth-child(3n),
+  html.reveal-ready .stats > .reveal:nth-child(3n) { transition-delay: 0.16s; }
 }
 
 .is-visible { opacity: 1; }
@@ -803,8 +806,7 @@ main > section > h3 + .cards { margin-top: 1rem; }
     transition: none !important;
     scroll-behavior: auto !important;
   }
-  .reveal,
-  html.js .reveal {
+  .reveal {
     opacity: 1 !important;
     transform: none !important;
   }

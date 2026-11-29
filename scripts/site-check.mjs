@@ -50,12 +50,19 @@ const OPTIONAL_FILES = [
       ['prefers-reduced-motion', /prefers-reduced-motion/],
       ['prefers-color-scheme: dark', /prefers-color-scheme:\s*dark/],
       ['[data-theme="dark"]', /\[data-theme=["']?dark["']?\]/],
+      ['a "html.reveal-ready .reveal" rule (reveals hide only once site.js marks the page ready)', /html\.reveal-ready\s+\.reveal\b/],
     ],
-    forbid: [...NO_EXTERNAL, ['@import', /@import\b/i]],
+    forbid: [
+      ...NO_EXTERNAL,
+      ['@import', /@import\b/i],
+      // Blank-page trap: `.reveal` must never be hidden by the `js` class alone, which
+      // the head script sets before site.js has run (or if it never runs).
+      ['a rule selecting "html.js .reveal" (hide under html.reveal-ready instead)', /html\.js\s+[^{]*\.reveal\b/],
+    ],
   },
   {
     file: 'site.js',
-    mustExist: false, // Task 3 sets this to true
+    mustExist: true, // required since Task 3
     syntax: true,
     forbid: [...NO_EXTERNAL, ['a dynamic import()', /\bimport\s*\(/], ['importScripts', /\bimportScripts\b/]],
   },
