@@ -1,0 +1,380 @@
+#!/usr/bin/env node
+// Checks that docs/site/ meets the rules the Pages site was designed under:
+// honest content (README wording, no npm/npx install claims), no external
+// requests, the hooks the CSS and JS rely on, and a small total size.
+// Node built-ins only. Exits 0 when everything passes, 1 with one line per failure.
+
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const siteDir = join(root, 'docs', 'site');
+const indexPath = join(siteDir, 'index.html');
+const readmePath = join(root, 'README.md');
+
+const HEADLINE = 'Your agent uses the computer. You keep using it.';
+const INSTALL_CMD = 'claude mcp add deskhand -- /path/to/deskhand';
+const NUMBERS = ['0.008', '0.041', '0.132'];
+const AREAS = ['See', 'Act', 'Clipboard', 'Browser', 'File picker'];
+const MAX_BYTES = 150_000;
+const SECTION_IDS = ['top', 'two-cursors', 'live', 'why', 'tools', 'measurements', 'install', 'limits', 'credits'];
+const HOOK_IDS = ['hero-scene', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'theme-toggle'];
+const TERMINAL_LINES = [
+  'get_app_state',
+  'edit_text',
+  'appended to e3 via accessibility; verified: value is now "hello  world"',
+  'error: foreground_required: background-only mode refused to activate an app',
+];
+
+// Files later tasks add. While `mustExist` is false a missing file is skipped;
+// a task that creates the file flips it to true (one-line change) so it is
+// required from then on. `contains` are rules for the file's text; `syntax`
+// runs `node --check` on it.
+const OPTIONAL_FILES = [
+  {
+    file: 'site.css',
+    mustExist: false, // Task 2 sets this to true
+    contains: [
+      ['prefers-reduced-motion', /prefers-reduced-motion/],
+      ['prefers-color-scheme: dark', /prefers-color-scheme:\s*dark/],
+      ['[data-theme="dark"]', /\[data-theme=["']?dark["']?\]/],
+    ],
+  },
+  {
+    file: 'site.js',
+    mustExist: false, // Task 3 sets this to true
+    syntax: true,
+  },
+];
+
+const failures = [];
+let passed = 0;
+function check(ok, message) {
+  if (ok) passed += 1;
+  else failures.push(message);
+}
+function finish() {
+  if (failures.length) {
+    for (const f of failures) console.error(`FAIL: ${f}`);
+    console.error(`site-check: ${failures.length} failed, ${passed} passed`);
+    process.exit(1);
+  }
+  console.log(`site-check: ${passed} checks passed`);
+}
+
+// ---- small HTML helpers (the page is hand-written, so regexes are enough) ----
+
+function decode(s) {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+function textOf(html) {
+  return decode(
+    html
+      .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, '')
+      .replace(/<[^>]*>/g, ''),
+  );
+}
+const collapse = (s) => s.replace(/\s+/g, ' ').trim();
+
+function parseAttrs(tag) {
+  const attrs = {};
+  const body = tag.replace(/^<[^\s>/]+/, '').replace(/\/?>$/, '');
+  for (const m of body.matchAll(/([^\s=/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+    attrs[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? '';
+  }
+  return attrs;
+}
+function openTags(html, name) {
+  const re = new RegExp(`<${name}\\b[^>]*>`, 'gi');
+  return [...html.matchAll(re)].map((m) => ({ raw: m[0], attrs: parseAttrs(m[0]), index: m.index }));
+}
+function elementById(html, id) {
+  const open = new RegExp(`<([a-zA-Z0-9]+)\\b[^>]*\\bid="${id}"[^>]*>`).exec(html);
+  if (!open) return null;
+  const tag = open[1].toLowerCase();
+  const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi');
+  const start = open.index + open[0].length;
+  re.lastIndex = start;
+  let depth = 1;
+  let m;
+  while ((m = re.exec(html))) {
+    depth += m[1] ? -1 : 1;
+    if (depth === 0) return { attrs: parseAttrs(open[0]), inner: html.slice(start, m.index) };
+  }
+  return null;
+}
+function elementsWithAttr(html, attr) {
+  // Returns {tag, attrs, inner} for elements carrying `attr`; inner is up to the matching close.
+  const out = [];
+  const re = new RegExp(`<([a-zA-Z0-9]+)\\b[^>]*\\b${attr}\\b[^>]*>`, 'g');
+  for (const open of html.matchAll(re)) {
+    const tag = open[1].toLowerCase();
+    const start = open.index + open[0].length;
+    const closeRe = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi');
+    closeRe.lastIndex = start;
+    let depth = 1;
+    let m;
+    let inner = '';
+    while ((m = closeRe.exec(html))) {
+      depth += m[1] ? -1 : 1;
+      if (depth === 0) {
+        inner = html.slice(start, m.index);
+        break;
+      }
+    }
+    out.push({ tag, attrs: parseAttrs(open[0]), inner });
+  }
+  return out;
+}
+function dirSize(dir) {
+  let total = 0;
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    const s = statSync(p);
+    total += s.isDirectory() ? dirSize(p) : s.size;
+  }
+  return total;
+}
+const isExternal = (u) => /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(u.trim()) && !/^data:/i.test(u.trim());
+
+// ---- the README is the source of truth for the tool names ----
+
+function readmeTools(readme) {
+  const afterHeading = readme.split(/^## Tools \(50\)[ \t]*$/m)[1];
+  if (!afterHeading) return null;
+  const section = afterHeading.split(/^## /m)[0];
+  const tools = [];
+  for (const line of section.split('\n')) {
+    if (!line.startsWith('|')) continue;
+    const cells = line.split('|').slice(1, -1).map((c) => c.trim());
+    if (cells.length < 2) continue;
+    const area = cells[0].replace(/\s*\(macOS\)\s*$/, '');
+    for (const m of cells[1].matchAll(/`([^`]+)`/g)) tools.push({ area, name: m[1] });
+  }
+  return tools;
+}
+
+// ---- run ----
+
+if (!existsSync(indexPath)) {
+  failures.push('docs/site/index.html is missing');
+  finish();
+}
+const raw = readFileSync(indexPath, 'utf8');
+const html = raw.replace(/<!--[\s\S]*?-->/g, '');
+const readme = readFileSync(readmePath, 'utf8');
+const pageText = collapse(textOf(html));
+
+// headline
+{
+  const h1 = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)];
+  check(h1.length === 1, `expected exactly one <h1>, found ${h1.length}`);
+  check(h1.length === 1 && collapse(textOf(h1[0][1])) === HEADLINE, `<h1> text must be "${HEADLINE}"`);
+}
+
+// honesty: no npm / npx install path, no release binaries, no old charts
+{
+  check(!/\bnpx\b/i.test(raw), 'the page must not contain "npx"');
+  check(!/\bnpm\s+(i|install|add)\b|\byarn\s+add\b|\bpnpm\s+(add|dlx)\b/i.test(raw), 'the page must not give an npm/yarn/pnpm install command');
+  check(/build from source/i.test(pageText), 'install copy must say "build from source"');
+  check(/no release binaries/i.test(pageText), 'the page must say there are no release binaries yet');
+  check(/nothing (is )?(published )?(on|to) npm/i.test(pageText), 'the page must say nothing is on npm yet');
+  check(!/\.github\/resources|resources\//i.test(raw), 'the old charts in .github/resources must not be referenced');
+}
+
+// numbers
+{
+  for (const n of NUMBERS) {
+    check(pageText.includes(n), `the number ${n} must appear on the page`);
+    check(
+      elementsWithAttr(html, 'data-count').some((e) => e.attrs['data-count'] === n),
+      `the number ${n} must be in a data-count element`,
+    );
+  }
+  check(/28 November 2026/.test(pageText), 'measurements must be dated 28 November 2026');
+  for (const e of elementsWithAttr(html, 'data-count')) {
+    check(collapse(textOf(e.inner)) === e.attrs['data-count'], `data-count="${e.attrs['data-count']}" element must contain its final number as text`);
+  }
+}
+
+// no external requests; asset URLs relative without a leading slash
+{
+  const bad = [];
+  for (const t of openTags(html, 'script')) {
+    const src = t.attrs.src;
+    if (src === undefined) continue;
+    if (isExternal(src) || src.startsWith('/')) bad.push(`<script src="${src}">`);
+  }
+  for (const t of openTags(html, 'link')) {
+    const href = t.attrs.href;
+    if (href === undefined) continue;
+    if (isExternal(href) || href.startsWith('/')) bad.push(`<link href="${href}">`);
+  }
+  for (const tag of ['img', 'source', 'iframe', 'video', 'audio', 'embed', 'object', 'track', 'input']) {
+    for (const t of openTags(html, tag)) {
+      for (const a of ['src', 'srcset', 'data', 'poster']) {
+        const v = t.attrs[a];
+        if (v !== undefined && (isExternal(v) || v.trim().startsWith('/'))) bad.push(`<${tag} ${a}="${v}">`);
+      }
+    }
+  }
+  for (const m of html.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) {
+    if (isExternal(m[2]) || m[2].startsWith('/')) bad.push(`url(${m[2]})`);
+  }
+  check(bad.length === 0, `external or root-relative asset references: ${bad.join(', ')}`);
+
+  const badAnchors = openTags(html, 'a')
+    .map((t) => t.attrs.href)
+    .filter((h) => h !== undefined && !/^(?:https?:\/\/|mailto:|#)/i.test(h) && (h.startsWith('/') || isExternal(h)));
+  check(badAnchors.length === 0, `<a href> must be http(s), mailto, an #anchor or relative without a leading slash: ${badAnchors.join(', ')}`);
+
+  const links = openTags(html, 'link').map((t) => t.attrs.href);
+  const scripts = openTags(html, 'script');
+  check(links.includes('site.css'), 'index.html must link site.css by relative path');
+  check(links.includes('favicon.svg'), 'index.html must link favicon.svg by relative path');
+  const siteJs = scripts.find((t) => t.attrs.src === 'site.js');
+  check(!!siteJs, 'index.html must load site.js by relative path');
+  check(!!siteJs && 'defer' in siteJs.attrs, 'the site.js script tag must have defer');
+  check(existsSync(join(siteDir, 'favicon.svg')), 'docs/site/favicon.svg must exist');
+}
+
+// structure: sections in order, hooks present, ids unique
+{
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  const dupes = ids.filter((id, i) => ids.indexOf(id) !== i);
+  check(dupes.length === 0, `duplicate ids: ${[...new Set(dupes)].join(', ')}`);
+  const positions = SECTION_IDS.map((id) => ids.indexOf(id));
+  check(positions.every((p) => p >= 0), `missing section ids: ${SECTION_IDS.filter((id, i) => positions[i] < 0).join(', ')}`);
+  check(positions.every((p, i) => i === 0 || p > positions[i - 1]), `section ids must appear in this order: ${SECTION_IDS.join(', ')}`);
+  for (const id of HOOK_IDS) check(ids.includes(id), `missing hook #${id}`);
+  check(openTags(html, 'html')[0]?.attrs.lang === 'en', '<html> needs lang="en"');
+  check(openTags(html, 'meta').some((t) => t.attrs.name === 'viewport'), 'missing viewport meta');
+}
+
+// buttons: text or aria-label; copy buttons have visible "Copy" and an aria-label
+{
+  const buttons = [...html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/gi)].map((m) => ({
+    attrs: parseAttrs(m[0].slice(0, m[0].indexOf('>') + 1)),
+    text: collapse(textOf(m[1])),
+  }));
+  check(buttons.length > 0, 'no <button> elements found');
+  buttons.forEach((b, i) => {
+    check(b.text !== '' || (b.attrs['aria-label'] ?? '').trim() !== '', `button #${i + 1} has neither text nor aria-label`);
+  });
+  const copyButtons = buttons.filter((b) => 'data-copy' in b.attrs);
+  check(copyButtons.length >= 2, `expected at least 2 [data-copy] buttons, found ${copyButtons.length}`);
+  for (const b of copyButtons) {
+    check(b.text === 'Copy', `[data-copy="${b.attrs['data-copy']}"] button must have visible text "Copy"`);
+    check((b.attrs['aria-label'] ?? '').trim() !== '', `[data-copy="${b.attrs['data-copy']}"] button needs an aria-label`);
+    const target = b.attrs['data-copy'].replace(/^#/, '');
+    check(b.attrs['data-copy'].startsWith('#') && !!elementById(html, target), `[data-copy="${b.attrs['data-copy']}"] must point at an existing #id`);
+  }
+}
+
+// hero install command
+{
+  check(pageText.includes(INSTALL_CMD), `the page must contain "${INSTALL_CMD}"`);
+  const hero = elementById(html, 'top');
+  const heroCmd = hero && collapse(textOf(hero.inner)).includes(INSTALL_CMD);
+  check(!!heroCmd, 'the hero section must show the install command');
+  check(!!hero && /data-copy=/.test(hero.inner), 'the hero section must have a [data-copy] button');
+}
+
+// terminal: full static sequence, using the README's strings
+{
+  const term = elementById(html, 'terminal');
+  const text = term ? textOf(term.inner) : '';
+  for (const line of TERMINAL_LINES) {
+    check(text.includes(line), `#terminal must contain: ${line}`);
+    check(readme.includes(line), `README no longer contains the terminal string: ${line}`);
+  }
+}
+
+// hero scene fallback text
+{
+  const scene = elementById(html, 'hero-scene');
+  check(!!scene && collapse(textOf(scene.inner)).length >= 40, '#hero-scene must contain a text description as a fallback');
+}
+
+// tool filter and grid
+{
+  const filter = elementById(html, 'tool-filter');
+  const buttons = filter ? [...filter.inner.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/gi)].map((m) => ({
+    attrs: parseAttrs(m[0].slice(0, m[0].indexOf('>') + 1)),
+    text: collapse(textOf(m[0])),
+  })) : [];
+  const want = ['All', ...AREAS];
+  check(
+    JSON.stringify(buttons.map((b) => b.attrs['data-area'])) === JSON.stringify(want),
+    `#tool-filter buttons must have data-area ${want.join(', ')} in order (found ${buttons.map((b) => b.attrs['data-area']).join(', ')})`,
+  );
+  check(buttons.every((b) => b.text === b.attrs['data-area']), '#tool-filter button text must equal its data-area');
+
+  const grid = elementById(html, 'tool-grid');
+  const chips = grid
+    ? [...grid.inner.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map((m) => ({
+        attrs: parseAttrs(m[0].slice(0, m[0].indexOf('>') + 1)),
+        name: collapse(textOf(m[1])),
+      }))
+    : [];
+  check(chips.length === 50, `#tool-grid must hold exactly 50 chips, found ${chips.length}`);
+  check(chips.every((c) => /\bchip\b/.test(c.attrs.class ?? '')), 'every #tool-grid <li> needs class "chip"');
+  check(chips.every((c) => AREAS.includes(c.attrs['data-area'])), `every chip needs data-area in ${AREAS.join('|')}`);
+
+  const expected = readmeTools(readme);
+  check(expected !== null && expected.length === 50, `README's "## Tools (50)" table must list 50 tools (found ${expected?.length ?? 'no table'})`);
+  if (expected) {
+    const got = chips.map((c) => `${c.attrs['data-area']}:${c.name}`);
+    const want2 = expected.map((t) => `${t.area}:${t.name}`);
+    check(
+      JSON.stringify(got) === JSON.stringify(want2),
+      `chips differ from the README tools table (missing: ${want2.filter((x) => !got.includes(x)).join(', ') || 'none'}; extra: ${got.filter((x) => !want2.includes(x)).join(', ') || 'none'}; or order differs)`,
+    );
+  }
+}
+
+// install tabs: ARIA tabs with three panels, each a <pre> with the README registration
+{
+  const tabs = elementById(html, 'install-tabs');
+  const inner = tabs ? tabs.inner : '';
+  check(!!tabs, '#install-tabs is missing');
+  check(/role="tablist"/.test(inner), '#install-tabs needs role="tablist"');
+  const tabButtons = [...inner.matchAll(/<button\b[^>]*role="tab"[^>]*>([\s\S]*?)<\/button>/gi)].map((m) => collapse(textOf(m[1])));
+  check(JSON.stringify(tabButtons) === JSON.stringify(['Claude Code', 'Codex', 'Cursor']), `#install-tabs needs role="tab" buttons Claude Code, Codex, Cursor (found ${tabButtons.join(', ')})`);
+  const panels = [...inner.matchAll(/<div\b[^>]*role="tabpanel"[^>]*>/g)];
+  check(panels.length === 3, `#install-tabs needs 3 role="tabpanel" panels, found ${panels.length}`);
+  const pres = [...inner.matchAll(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi)].map((m) => textOf(m[1]));
+  check(pres.length === 3, `#install-tabs needs 3 <pre> blocks, found ${pres.length}`);
+  check(pres[0]?.includes(INSTALL_CMD), 'Claude Code panel must hold the claude mcp add command');
+  check(/\[mcp_servers\.deskhand\][\s\S]*command = "\/path\/to\/deskhand"/.test(pres[1] ?? ''), 'Codex panel must hold the [mcp_servers.deskhand] snippet');
+  check(/"mcpServers"[\s\S]*"deskhand"[\s\S]*"command": "\/path\/to\/deskhand"/.test(pres[2] ?? ''), 'Cursor panel must hold the mcpServers snippet');
+}
+
+// size, and the files later tasks add
+{
+  const size = dirSize(siteDir);
+  check(size < MAX_BYTES, `docs/site is ${size} bytes; must stay under ${MAX_BYTES}`);
+  for (const spec of OPTIONAL_FILES) {
+    const p = join(siteDir, spec.file);
+    if (!existsSync(p)) {
+      check(!spec.mustExist, `docs/site/${spec.file} is required but missing`);
+      continue;
+    }
+    const text = readFileSync(p, 'utf8');
+    for (const [label, re] of spec.contains ?? []) check(re.test(text), `${spec.file} must contain ${label}`);
+    if (spec.syntax) {
+      const r = spawnSync(process.execPath, ['--check', p], { encoding: 'utf8' });
+      check(r.status === 0, `node --check ${spec.file} failed: ${(r.stderr || '').split('\n')[0]}`);
+    }
+  }
+}
+
+finish();
