@@ -23,6 +23,7 @@
   --header-bg: rgb(245 246 251 / 0.82);
   --glow-opacity: 0.32;
   --shadow: 0 1px 2px rgb(21 19 46 / 0.06), 0 12px 32px -18px rgb(37 99 235 / 0.35);
+  --shadow-tab: 0 1px 2px rgb(21 19 46 / 0.12);
 
   --area-see: #2563eb;
   --area-act: #7c3aed;
@@ -58,6 +59,7 @@
     --header-bg: rgb(13 12 31 / 0.78);
     --glow-opacity: 0.45;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -20px rgb(124 58 237 / 0.5);
+    --shadow-tab: 0 1px 3px rgb(0 0 0 / 0.55), inset 0 0 0 1px var(--line-strong);
     --area-see: #6b9bff;
     --area-act: #a98bff;
     --area-clipboard: #38bdd8;
@@ -83,6 +85,7 @@
   --header-bg: rgb(13 12 31 / 0.78);
   --glow-opacity: 0.45;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -20px rgb(124 58 237 / 0.5);
+  --shadow-tab: 0 1px 3px rgb(0 0 0 / 0.55), inset 0 0 0 1px var(--line-strong);
   --area-see: #6b9bff;
   --area-act: #a98bff;
   --area-clipboard: #38bdd8;
@@ -230,6 +233,10 @@ button {
 }
 .nav-links li:first-child a { margin-left: -0.6rem; }
 .nav-links a:hover { color: var(--fg); background: var(--bg-raised); }
+/* the nav and the tablist scroll sideways, which clips anything outside them,
+   so their focus rings sit inside the item */
+.nav-links a:focus-visible,
+[role="tablist"] [role="tab"]:focus-visible { outline-offset: -2px; }
 
 #theme-toggle {
   grid-area: toggle;
@@ -443,15 +450,20 @@ main li::marker { color: var(--accent-b); }
   display: grid;
   place-items: center;
   margin-top: 2rem;
-  aspect-ratio: 4 / 3; /* no min-height: through the ratio it would force a min-width */
-  padding: 1.5rem;
+  /* 4:3 on phones, 16:10 from 760px. The ratio is a preferred size: with
+     overflow clip (not hidden) the box is not a scroll container, so it still
+     grows to fit taller content such as the text fallback. No min-height:
+     through the ratio it would force a min-width. */
+  aspect-ratio: 4 / 3;
+  padding: 1.25rem;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
   background:
     radial-gradient(circle at 1px 1px, var(--line-strong) 1px, transparent 1.5px) 0 0 / 22px 22px,
     color-mix(in srgb, var(--bg-raised) 88%, transparent);
   box-shadow: var(--shadow);
-  overflow: hidden;
+  overflow: hidden; /* older browsers */
+  overflow: clip;
 }
 .hero-scene::after {
   /* thin brand line along the top edge, like a focused window */
@@ -729,7 +741,7 @@ main > section > h3 + .cards { margin-top: 1rem; }
 .tab[aria-selected="true"] {
   background: var(--card);
   color: var(--fg);
-  box-shadow: 0 1px 2px rgb(21 19 46 / 0.12), inset 0 -2px 0 var(--accent-b);
+  box-shadow: var(--shadow-tab), inset 0 -2px 0 var(--accent-b);
 }
 
 [role="tabpanel"] > * + * { margin-top: 0.75rem; }
