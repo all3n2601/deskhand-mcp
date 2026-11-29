@@ -18,9 +18,9 @@ const HEADLINE = 'Your agent uses the computer. You keep using it.';
 const INSTALL_CMD = 'claude mcp add deskhand -- /path/to/deskhand';
 const NUMBERS = ['0.008', '0.041', '0.132'];
 const AREAS = ['See', 'Act', 'Clipboard', 'Browser', 'File picker'];
-const MAX_BYTES = 150_000;
-const SECTION_IDS = ['top', 'two-cursors', 'live', 'why', 'tools', 'measurements', 'install', 'limits', 'credits'];
-const HOOK_IDS = ['hero-scene', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'theme-toggle'];
+const MAX_BYTES = 400_000;
+const SECTION_IDS = ['top', 'how', 'live', 'why', 'tools', 'measurements', 'install', 'faq', 'limits', 'try', 'credits'];
+const HOOK_IDS = ['hero-shots', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'theme-toggle'];
 const TERMINAL_LINES = [
   'get_app_state',
   'edit_text',
@@ -339,35 +339,30 @@ const pageText = collapse(textOf(html));
   }
 }
 
-// hero scene: a decorative graphic plus a text description outside it
+// real captures: every <img> is a local file with alt text and a size, and the page says they are real
 {
-  const scene = elementById(html, 'hero-scene');
-  const inner = scene ? scene.inner : '';
-  check(!!scene && collapse(textOf(inner)).length >= 40, '#hero-scene must contain a text description as a fallback');
-  const hiddenParts = elementsWithAttr(inner, 'aria-hidden').filter((e) => e.attrs['aria-hidden'] === 'true');
-  const graphic = hiddenParts.find((e) => /<svg\b|class="[^"]*\bwin\b/.test(e.inner));
-  check(!!graphic, '#hero-scene must contain an aria-hidden="true" graphic (the scene)');
-  let visibleText = inner;
-  for (const e of hiddenParts) visibleText = visibleText.replace(e.inner, '');
-  check(/Illustration:/.test(collapse(textOf(visibleText))), '#hero-scene must keep its "Illustration:" description outside the aria-hidden graphic');
-  const graphicText = graphic ? collapse(textOf(graphic.inner)) : '';
-  for (const label of ['e3', 'e7', 'e12', 'e15']) {
-    check(!!graphic && new RegExp(`>\\s*${label}\\s*<`).test(graphic.inner), `the hero scene must label a form field ${label}`);
+  const imgs = openTags(html, 'img');
+  check(imgs.length >= 3, `expected the hero and feature captures, found ${imgs.length} <img>`);
+  for (const t of imgs) {
+    const src = t.attrs.src ?? '';
+    check(existsSync(join(siteDir, src)), `<img src="${src}"> must exist in docs/site`);
+    check((t.attrs.alt ?? '').trim().length >= 20, `<img src="${src}"> needs a descriptive alt`);
+    check(/^\d+$/.test(t.attrs.width ?? '') && /^\d+$/.test(t.attrs.height ?? ''), `<img src="${src}"> needs width and height (no layout shift)`);
   }
-  check(graphicText.includes('pointer: yours · focus: yours'), 'the hero scene must show the readout "pointer: yours · focus: yours"');
-  check(!!graphic && !/<(a|button|input|select|textarea)\b|tabindex=/i.test(graphic.inner), 'the decorative hero scene must not contain focusable elements');
+  check(/Real captures, not illustrations/.test(pageText), 'the hero must say its pictures are real captures');
+  check(/29 November 2026/.test(pageText), 'the captures must be dated 29 November 2026');
+  check(!/hero-scene|two cursors|Illustration:/i.test(raw), 'the old cursor illustration must stay removed');
 }
 
-// hero scene and terminal scripts
+// terminal script
 {
   const p = join(siteDir, 'site.js');
   const js = existsSync(p) ? readFileSync(p, 'utf8') : '';
-  for (const name of ['initHeroScene', 'initTerminal']) {
+  for (const name of ['initTerminal']) {
     check(new RegExp(`function\\s+${name}\\s*\\(`).test(js), `site.js must define function ${name}`);
     check(new RegExp(`steps\\s*=\\s*\\[[^\\]]*\\b${name}\\b`).test(js), `site.js bootstrap must call ${name}`);
   }
-  check(/IntersectionObserver/.test(js), 'site.js must use IntersectionObserver (pause the scene off screen)');
-  check(/document\.hidden|visibilitychange/.test(js), 'site.js must pause the scene when document.hidden');
+  check(/IntersectionObserver/.test(js), 'site.js must use IntersectionObserver (reveals, counters and the terminal start on screen)');
   check(/prefers-reduced-motion/.test(js), 'site.js must respect prefers-reduced-motion');
 }
 

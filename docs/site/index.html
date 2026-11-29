@@ -63,63 +63,11 @@
         <button type="button" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
       </div>
       <p class="fineprint">Replace <code>/path/to/deskhand</code> with the absolute path of the binary you built. Build from source first: there are no release binaries yet and nothing is on npm. <a href="#install">Install steps</a>.</p>
-    </section>
-
-    <!-- 2. The animation: two cursors -->
-    <section id="two-cursors" class="reveal" aria-labelledby="two-cursors-title">
-      <h2 id="two-cursors-title">Two cursors, one desktop</h2>
-      <div id="hero-scene" class="hero-scene has-desk">
-        <p class="visually-hidden">Illustration: you type in an editor with your own pointer. A second pointer, labelled agent, fills in a form in another window one field at a time, by element id (labels like e12), and leaves it unsubmitted. Your pointer never leaves the editor. Pointer: yours. Focus: yours.</p>
-        <!-- Decorative. This markup is the final frame; site.js replays it in a loop. -->
-        <div class="desk" aria-hidden="true">
-          <svg class="desk-defs" width="0" height="0" focusable="false">
-            <defs>
-              <linearGradient id="agent-grad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0" stop-color="#2563eb"/>
-                <stop offset="1" stop-color="#7c3aed"/>
-              </linearGradient>
-              <path id="ptr" d="M2 1.5v16.2l4.3-4.1 2.9 6.6 2.9-1.3-2.9-6.4h6z" stroke-linejoin="round"/>
-            </defs>
-          </svg>
-          <div class="desk-bar">
-            <span class="desk-app">Editor</span>
-            <span class="desk-menu">File</span><span class="desk-menu">Edit</span><span class="desk-menu">View</span>
-            <span class="desk-readout"><i></i>pointer: yours · focus: yours</span>
-          </div>
-          <div class="win win-editor">
-            <div class="win-title"><span class="lights"><i></i><i></i><i></i></span><span class="win-name">cart.js</span></div>
-            <div class="win-body editor-body">
-              <span class="gutter"><i>1</i><i>2</i><i>3</i><i>4</i><i>5</i><i>6</i><i>7</i><i>8</i></span>
-              <pre class="code"><code><b class="kw">function</b> <b class="fn">total</b>(items) {
-  <b class="kw">return</b> items.<b class="fn">reduce</b>(
-    (sum, x) =&gt; sum + x.price,
-    <b class="num">0</b>,
-  );
-}
-
-<b class="kw">const</b> <b class="fn">tax</b> = (n) =&gt; n * <b class="num">0.2</b>;<span class="caret"></span></code></pre>
-              <span class="user-ptr"><svg viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg><span class="ptr-label">you</span></span>
-            </div>
-          </div>
-          <div class="win win-form">
-            <div class="win-title"><span class="lights"><i></i><i></i><i></i></span><span class="win-name">New contact</span></div>
-            <div class="win-body form-body">
-              <div class="field is-done"><span class="field-label">Name</span><span class="field-box"><span class="field-value">Ada Park</span><span class="field-tag">e3</span><svg class="field-ok" viewBox="0 0 16 16" focusable="false"><path d="M3.5 8.5l3 3 6-7"/></svg></span></div>
-              <div class="field is-done"><span class="field-label">Email</span><span class="field-box"><span class="field-value">ada@example.com</span><span class="field-tag">e7</span><svg class="field-ok" viewBox="0 0 16 16" focusable="false"><path d="M3.5 8.5l3 3 6-7"/></svg></span></div>
-              <div class="field is-done"><span class="field-label">Team</span><span class="field-box"><span class="field-value">Platform</span><span class="field-tag">e12</span><svg class="field-ok" viewBox="0 0 16 16" focusable="false"><path d="M3.5 8.5l3 3 6-7"/></svg></span></div>
-              <div class="field is-done"><span class="field-label">Note</span><span class="field-box"><span class="field-value">Call back Tuesday</span><span class="field-tag">e15</span><svg class="field-ok" viewBox="0 0 16 16" focusable="false"><path d="M3.5 8.5l3 3 6-7"/></svg></span></div>
-              <div class="form-foot"><span class="form-submit">Submit</span><span class="form-status is-shown">4 fields filled, not submitted</span></div>
-              <span class="agent">
-                <svg class="agent-ghost" viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg>
-                <svg class="agent-ghost" viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg>
-                <svg class="agent-ghost" viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg>
-                <span class="agent-cursor"><span class="agent-glow"></span><span class="agent-ring"></span><svg viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg><span class="ptr-label">agent</span></span>
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-      <p class="note">An illustration of the behavior checked on macOS: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
+      <figure class="shots" id="hero-shots">
+        <img class="shot shot-wide" src="img/capture-textedit.png" width="1172" height="420" alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." fetchpriority="high">
+        <img class="shot shot-tall" src="img/capture-calculator.png" width="460" height="816" alt="The macOS Calculator window with 12×34 on the last-expression line and 408 on the display." fetchpriority="high">
+        <figcaption>Real captures, not illustrations. On 29 November 2026 Deskhand wrote the line into a new TextEdit document and worked out 12×34 in Calculator by pressing its buttons by element id. Both apps were opened in the background, and a list of running apps taken afterwards still showed T3 Code in front.</figcaption>
+      </figure>
     </section>
 
     <!-- 2b. How it works -->
@@ -167,42 +115,47 @@
       <div class="features">
         <article class="feature reveal">
           <div class="feature-copy">
-            <h3>Background by design (macOS)</h3>
+            <h3>Works in windows you aren't looking at (macOS)</h3>
             <p>Actions go through accessibility or events addressed to one app's window. Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
+            <p class="proof">Re-run on 29 November 2026: <code>edit_text</code> returned <code>appended to e3 via accessibility; verified: value is now "Deskhand wrote this line into a window you were not looking at."</code> and a list of running apps taken afterwards still showed T3 Code in front.</p>
           </div>
-          <div class="feature-vis fx-bg" aria-hidden="true">
-            <div class="ba"><span class="ba-head">Checked</span><span class="ba-head">Before vs after</span></div>
-            <div class="ba"><span class="ba-row">mouse position</span><span class="ba-row same">identical</span></div>
-            <div class="ba"><span class="ba-row">frontmost app</span><span class="ba-row same">identical</span></div>
-            <div class="ba-act"><span class="ba-badge">agent</span> clicked an element and appended text in a background window</div>
+          <figure class="feature-vis">
+            <img src="img/capture-textedit.png" width="1172" height="420" alt="The TextEdit window the agent wrote into, holding the appended line." loading="lazy">
+            <figcaption>The TextEdit window the agent wrote into. Window-only capture.</figcaption>
+          </figure>
+        </article>
+        <article class="feature reveal">
+          <div class="feature-copy">
+            <h3>Acts by element id, not by pixel</h3>
+            <p><code>get_app_state</code> reads an app's accessibility tree and gives every control an id. <code>run_steps</code> runs a list of known actions in one call and stops at the first failure.</p>
+            <p class="proof">Calculator, 29 November 2026: seven steps, pressed by id with <code>AXPress</code> (<code>AC</code>, <code>1</code>, <code>2</code>, <code>×</code>, <code>3</code>, <code>4</code>, <code>=</code>). The display read back <code>408</code>.</p>
           </div>
+          <figure class="feature-vis feature-vis-tall">
+            <img src="img/capture-calculator.png" width="460" height="816" alt="The Calculator window after the agent pressed its buttons: 12×34 above 408." loading="lazy">
+            <figcaption>Calculator after the run. It was opened and driven in the background.</figcaption>
+          </figure>
         </article>
         <article class="feature reveal">
           <div class="feature-copy">
             <h3>Policy you control</h3>
             <p>A <code>policy.json</code> can block apps and sites. Checked live: a blocked app made <code>get_app_state</code>, <code>screenshot</code> and <code>activate_app</code> all return <code>policy_blocked</code>, and an invalid policy file blocked everything instead of being ignored.</p>
+            <p class="proof">It is a guard rail for an agent that follows its instructions, not a sandbox.</p>
           </div>
-          <div class="feature-vis fx-policy" aria-hidden="true">
-            <div class="pol-head">blocked app</div>
+          <div class="feature-vis fx-policy" role="group" aria-label="Results quoted from the README for a blocked app">
+            <div class="pol-head">blocked app · quoted from the README</div>
             <div class="pol-row"><code>get_app_state</code><i>policy_blocked</i></div>
             <div class="pol-row"><code>screenshot</code><i>policy_blocked</i></div>
             <div class="pol-row"><code>activate_app</code><i>policy_blocked</i></div>
-          </div>
-        </article>
-        <article class="feature reveal">
-          <div class="feature-copy">
-            <h3>Zen as well as Chrome</h3>
-            <p>The same <code>browser_*</code> tools drive Zen on macOS through a Zen add-on. <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.10.0.</p>
-          </div>
-          <div class="feature-vis fx-tabs" aria-hidden="true">
-            <div class="tabrow"><span class="tabpill">Chrome</span><span class="tabpill">Zen</span></div>
-            <div class="tabbody"><span class="tabtag you">your tab</span><span class="tabtag bot">agent tab</span><code>browser_read</code></div>
           </div>
         </article>
       </div>
 
       <h3>And more</h3>
       <ul class="cards">
+        <li class="card reveal">
+          <h3>Zen as well as Chrome</h3>
+          <p>The same <code>browser_*</code> tools drive Zen on macOS through a Zen add-on. <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.10.0 (28 November 2026).</p>
+        </li>
         <li class="card reveal">
           <h3>Strict background-only mode</h3>
           <p>With <code>COMPUTER_USE_BACKGROUND_ONLY=1</code> the server refuses foreground handoffs. Checked live: <code>activate_app</code> returned <code>error: foreground_required: background-only mode refused to activate an app…</code>.</p>
