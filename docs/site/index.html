@@ -23,14 +23,16 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
+  <p class="announce"><span class="announce-tag">Status</span> Build from source today: no release binaries yet, and nothing is on npm. <a href="#install">Install steps</a></p>
+
   <header class="site-header">
     <a class="brand" href="#top">Deskhand MCP</a>
     <nav aria-label="Sections">
       <ul class="nav-links">
         <li><a href="#why">Why</a></li>
         <li><a href="#tools">Tools</a></li>
-        <li><a href="#measurements">Measurements</a></li>
         <li><a href="#install">Install</a></li>
+        <li><a href="#faq">FAQ</a></li>
         <li><a href="#limits">Limits</a></li>
       </ul>
     </nav>
@@ -44,6 +46,18 @@
       <p class="eyebrow">Deskhand MCP</p>
       <h1 id="hero-title">Your agent uses the computer. <span class="grad">You keep using it.</span></h1>
       <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server for coding agents (Claude Code, Codex, T3 Code, Cursor, or any MCP client over stdio). The agent reads apps through their accessibility trees, acts by element id, and works in tabs of your signed-in <strong>Chrome</strong> and <strong>Zen</strong> browsers. On macOS it does this without moving your pointer or taking focus.</p>
+      <div class="pills">
+        <ul aria-label="At a glance">
+          <li>MCP over stdio</li>
+          <li>macOS: your pointer and focus stay yours</li>
+          <li>Chrome and Zen</li>
+          <li>Apache-2.0</li>
+        </ul>
+      </div>
+      <div class="actions">
+        <a class="btn btn-primary" href="#install">Build from source</a>
+        <a class="btn" href="https://github.com/all3n2601/deskhand-mcp">View on GitHub</a>
+      </div>
       <div class="command">
         <pre id="hero-cmd"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
         <button type="button" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
@@ -108,6 +122,32 @@
       <p class="note">An illustration of the behavior checked on macOS: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
     </section>
 
+    <!-- 2b. How it works -->
+    <section id="how" class="reveal" aria-labelledby="how-title">
+      <h2 id="how-title">Look. Act. Verify.</h2>
+      <p>Three steps, repeated for every action. On macOS, none of them needs your pointer.</p>
+      <ol class="steps">
+        <li class="step reveal">
+          <span class="step-n" aria-hidden="true">1</span>
+          <h3>Look</h3>
+          <p><code>get_app_state</code> reads an app through its accessibility tree, and the agent works from element ids instead of screen coordinates.</p>
+          <div class="step-vis" aria-hidden="true"><span class="eid">e3</span><span class="eid">e7</span><span class="eid is-hot">e12</span><span class="eid">e15</span></div>
+        </li>
+        <li class="step reveal">
+          <span class="step-n" aria-hidden="true">2</span>
+          <h3>Act</h3>
+          <p>Click, type or set a value by element id. On macOS the event goes to one app's window, so your pointer and frontmost app stay put.</p>
+          <div class="step-vis" aria-hidden="true"><code>click <b>e12</b></code></div>
+        </li>
+        <li class="step reveal">
+          <span class="step-n" aria-hidden="true">3</span>
+          <h3>Verify</h3>
+          <p><code>edit_text</code> reads the value back before it reports success, and a failure comes back with an <code>error_code</code> the agent can branch on.</p>
+          <div class="step-vis" aria-hidden="true"><code class="ok">verified: value is now …</code></div>
+        </li>
+      </ol>
+    </section>
+
     <!-- 3. A tool call, live -->
     <section id="live" class="reveal" aria-labelledby="live-title">
       <h2 id="live-title">Tool results, quoted from the README</h2>
@@ -124,18 +164,48 @@
     <section id="why" class="reveal" aria-labelledby="why-title">
       <h2 id="why-title">What sets it apart</h2>
       <p>These are properties of Deskhand that were checked in this repository and on this Mac (see <a href="#limits">the limits</a>). No other computer-use server was built or run, so there are no head-to-head claims against any of them.</p>
+      <div class="features">
+        <article class="feature reveal">
+          <div class="feature-copy">
+            <h3>Background by design (macOS)</h3>
+            <p>Actions go through accessibility or events addressed to one app's window. Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
+          </div>
+          <div class="feature-vis fx-bg" aria-hidden="true">
+            <div class="ba"><span class="ba-head">Checked</span><span class="ba-head">Before vs after</span></div>
+            <div class="ba"><span class="ba-row">mouse position</span><span class="ba-row same">identical</span></div>
+            <div class="ba"><span class="ba-row">frontmost app</span><span class="ba-row same">identical</span></div>
+            <div class="ba-act"><span class="ba-badge">agent</span> clicked an element and appended text in a background window</div>
+          </div>
+        </article>
+        <article class="feature reveal">
+          <div class="feature-copy">
+            <h3>Policy you control</h3>
+            <p>A <code>policy.json</code> can block apps and sites. Checked live: a blocked app made <code>get_app_state</code>, <code>screenshot</code> and <code>activate_app</code> all return <code>policy_blocked</code>, and an invalid policy file blocked everything instead of being ignored.</p>
+          </div>
+          <div class="feature-vis fx-policy" aria-hidden="true">
+            <div class="pol-head">blocked app</div>
+            <div class="pol-row"><code>get_app_state</code><i>policy_blocked</i></div>
+            <div class="pol-row"><code>screenshot</code><i>policy_blocked</i></div>
+            <div class="pol-row"><code>activate_app</code><i>policy_blocked</i></div>
+          </div>
+        </article>
+        <article class="feature reveal">
+          <div class="feature-copy">
+            <h3>Zen as well as Chrome</h3>
+            <p>The same <code>browser_*</code> tools drive Zen on macOS through a Zen add-on. <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.10.0.</p>
+          </div>
+          <div class="feature-vis fx-tabs" aria-hidden="true">
+            <div class="tabrow"><span class="tabpill">Chrome</span><span class="tabpill">Zen</span></div>
+            <div class="tabbody"><span class="tabtag you">your tab</span><span class="tabtag bot">agent tab</span><code>browser_read</code></div>
+          </div>
+        </article>
+      </div>
+
+      <h3>And more</h3>
       <ul class="cards">
-        <li class="card reveal">
-          <h3>Background by design (macOS)</h3>
-          <p>Actions go through accessibility or events addressed to one app's window. Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
-        </li>
         <li class="card reveal">
           <h3>Strict background-only mode</h3>
           <p>With <code>COMPUTER_USE_BACKGROUND_ONLY=1</code> the server refuses foreground handoffs. Checked live: <code>activate_app</code> returned <code>error: foreground_required: background-only mode refused to activate an app…</code>.</p>
-        </li>
-        <li class="card reveal">
-          <h3>Policy you control</h3>
-          <p>A <code>policy.json</code> can block apps and sites. Checked live: a blocked app made <code>get_app_state</code>, <code>screenshot</code> and <code>activate_app</code> all return <code>policy_blocked</code>, and an invalid policy file blocked everything instead of being ignored.</p>
         </li>
         <li class="card reveal">
           <h3>Machine-readable errors</h3>
@@ -148,10 +218,6 @@
         <li class="card reveal">
           <h3>One shared runtime for many sessions</h3>
           <p>A per-user broker multiplexes every agent session onto one worker and one browser bridge. The broker test suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation and idle shutdown.</p>
-        </li>
-        <li class="card reveal">
-          <h3>Zen as well as Chrome</h3>
-          <p>The same <code>browser_*</code> tools drive Zen on macOS through a Zen add-on. <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.10.0.</p>
         </li>
         <li class="card reveal">
           <h3>Identical tool surface per platform</h3>
@@ -330,6 +396,41 @@ command = "/path/to/deskhand"</code></pre>
       <p class="note">The browser install steps were not re-run from scratch for the README; both extensions were already installed and connected. <a href="https://github.com/all3n2601/deskhand-mcp/blob/main/docs/browser-tools.md">More detail</a>.</p>
     </section>
 
+    <!-- 7b. FAQ -->
+    <section id="faq" class="reveal" aria-labelledby="faq-title">
+      <h2 id="faq-title">Questions before you build it</h2>
+      <div class="faq">
+        <div class="qa reveal">
+          <h3>Is there a download?</h3>
+          <p>Not yet. There are no release binaries and nothing is on npm, so you build from a checkout. The <code>deskhand</code> package on npm is an unrelated project.</p>
+        </div>
+        <div class="qa reveal">
+          <h3>What does it need permission for?</h3>
+          <p>On macOS, Accessibility and Screen Recording. <code>deskhand request-permissions</code> asks for them and <code>deskhand doctor</code> reports what is missing, as JSON.</p>
+        </div>
+        <div class="qa reveal">
+          <h3>Which agents can use it?</h3>
+          <p>Any MCP client over stdio. The README names Claude Code, Codex, T3 Code and Cursor, and the install section shows registrations for Claude Code, Codex and Cursor.</p>
+        </div>
+        <div class="qa reveal">
+          <h3>Will it move my mouse?</h3>
+          <p>On macOS, not in the checks run here: the pointer and frontmost app were identical before and after. A coordinate click without <code>app</code> lands on the window under that point. The source says Linux pointer input moves the real pointer.</p>
+        </div>
+        <div class="qa reveal">
+          <h3>Does it work on Windows and Linux?</h3>
+          <p>The Rust server builds and its 196 unit tests pass on a Mac. It was not run on a real Windows or Linux desktop, so that is unverified. It lists 46 tools; four are macOS only.</p>
+        </div>
+        <div class="qa reveal">
+          <h3>Can I keep it away from some apps?</h3>
+          <p>Yes: a <code>policy.json</code> can block apps and sites. It is a guard rail for an agent that follows its instructions, not a sandbox.</p>
+        </div>
+        <div class="qa reveal">
+          <h3>What about passwords?</h3>
+          <p><code>browser_request_credentials</code> exists so a password never passes through the conversation.</p>
+        </div>
+      </div>
+    </section>
+
     <!-- 8. Honest limits -->
     <section id="limits" class="reveal" aria-labelledby="limits-title">
       <h2 id="limits-title">Honest limits</h2>
@@ -363,6 +464,20 @@ command = "/path/to/deskhand"</code></pre>
         <li><code>cargo clippy -D warnings</code> fails on the Mac used here with dead-code errors in platform-gated code. CI runs clippy on Ubuntu and Windows only.</li>
         <li>The policy is a guard rail for an agent that follows its instructions, not a sandbox: a coordinate click lands wherever it points, and a whole-display screenshot shows every window.</li>
       </ul>
+    </section>
+
+    <!-- 8b. Closing call to action -->
+    <section id="try" class="cta reveal" aria-labelledby="try-title">
+      <h2 id="try-title">Try it on your own desk.</h2>
+      <p>Build it from source, register it with your agent, then give it a task in a window you are not using.</p>
+      <div class="command">
+        <pre id="cmd-cta" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
+        <button type="button" data-copy="#cmd-cta" aria-label="Copy the claude mcp add command">Copy</button>
+      </div>
+      <div class="actions">
+        <a class="btn btn-primary" href="#install">Build from source</a>
+        <a class="btn" href="https://github.com/all3n2601/deskhand-mcp#readme">Read the README</a>
+      </div>
     </section>
 
   </main>
