@@ -48,7 +48,7 @@
         <pre id="hero-cmd"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
         <button type="button" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
       </div>
-      <p class="fineprint">Build from source first: there are no release binaries yet and nothing is on npm. <a href="#install">Install steps</a>.</p>
+      <p class="fineprint">Replace <code>/path/to/deskhand</code> with the absolute path of the binary you built. Build from source first: there are no release binaries yet and nothing is on npm. <a href="#install">Install steps</a>.</p>
     </section>
 
     <!-- 2. The animation: two cursors -->
@@ -110,9 +110,9 @@
 
     <!-- 3. A tool call, live -->
     <section id="live" class="reveal" aria-labelledby="live-title">
-      <h2 id="live-title">A tool call, as it came back</h2>
+      <h2 id="live-title">Tool results, quoted from the README</h2>
       <p>The result lines below are quoted from the README, where they were recorded from the built server on 28 November 2026. The prompt lines only name the tools that produced them.</p>
-      <pre id="terminal" class="terminal" aria-label="Example tool calls and results"><span class="line"><span class="prompt">&gt;</span> get_app_state</span>
+      <pre id="terminal" class="terminal" tabindex="0" role="group" aria-label="Terminal output: example tool calls and results, scrollable"><span class="line"><span class="prompt">&gt;</span> get_app_state</span>
 <span class="line"><span class="prompt">&gt;</span> edit_text</span>
 <span class="line out">appended to e3 via accessibility; verified: value is now "hello  world"</span>
 <span class="line dim"># with COMPUTER_USE_BACKGROUND_ONLY=1</span>
@@ -266,23 +266,23 @@
     <!-- 7. Install -->
     <section id="install" class="reveal" aria-labelledby="install-title">
       <h2 id="install-title">Install: build from source</h2>
-      <p class="callout">There are no release binaries yet, and nothing is on npm yet: there is no one-line install. Build from a checkout.</p>
+      <p class="callout">There are no release binaries yet, and nothing is on npm yet: there is no one-line install. The <code>deskhand</code> package on npm is an unrelated project, so do not install it from there. Build from a checkout.</p>
 
       <h3>1. Build</h3>
       <div class="command">
-        <pre id="cmd-build-macos"><code># macOS (macOS 14+; Swift 5.9 or newer)
-cd macos &amp;&amp; swift build -c release</code></pre>
+        <pre id="cmd-build-macos" tabindex="0" role="group" aria-label="Command: macOS build, scrollable"><code># macOS (macOS 14+; Swift 5.9 or newer)
+(cd macos &amp;&amp; swift build -c release)</code></pre>
         <button type="button" data-copy="#cmd-build-macos" aria-label="Copy the macOS build commands">Copy</button>
       </div>
       <div class="command">
-        <pre id="cmd-build-rust"><code># Windows / Linux (Rust 1.100, pinned in rust-toolchain.toml)
-cd windows-linux &amp;&amp; cargo build --release</code></pre>
+        <pre id="cmd-build-rust" tabindex="0" role="group" aria-label="Command: Windows and Linux build, scrollable"><code># Windows / Linux (Rust 1.100, pinned in rust-toolchain.toml)
+(cd windows-linux &amp;&amp; cargo build --release)</code></pre>
         <button type="button" data-copy="#cmd-build-rust" aria-label="Copy the Windows and Linux build commands">Copy</button>
       </div>
 
       <h3>2. Grant permissions and check the setup (macOS)</h3>
       <div class="command">
-        <pre id="cmd-permissions"><code>macos/.build/release/deskhand request-permissions   # Accessibility and Screen Recording
+        <pre id="cmd-permissions" tabindex="0" role="group" aria-label="Command: permissions and doctor, scrollable"><code>macos/.build/release/deskhand request-permissions   # Accessibility and Screen Recording
 macos/.build/release/deskhand doctor                # JSON report: permissions, bridges, extensions</code></pre>
         <button type="button" data-copy="#cmd-permissions" aria-label="Copy the permission and doctor commands">Copy</button>
       </div>
@@ -290,30 +290,33 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
       <h3>3. Register the binary with your agent</h3>
       <p>Use its absolute path.</p>
       <div id="install-tabs" class="tabs">
-        <div role="tablist" aria-label="Agent to register with">
-          <button type="button" role="tab" id="tab-claude" aria-controls="panel-claude" aria-selected="true">Claude Code</button>
-          <button type="button" role="tab" id="tab-codex" aria-controls="panel-codex" aria-selected="false" tabindex="-1">Codex</button>
-          <button type="button" role="tab" id="tab-cursor" aria-controls="panel-cursor" aria-selected="false" tabindex="-1">Cursor</button>
+        <div class="tab-list" data-label="Agent to register with">
+          <button type="button" class="tab" id="tab-claude" data-panel="panel-claude">Claude Code</button>
+          <button type="button" class="tab" id="tab-codex" data-panel="panel-codex">Codex</button>
+          <button type="button" class="tab" id="tab-cursor" data-panel="panel-cursor">Cursor</button>
         </div>
-        <div role="tabpanel" id="panel-claude" aria-labelledby="tab-claude" tabindex="0">
+        <div class="tab-panel" id="panel-claude">
+          <h4 class="tab-panel-title">Claude Code</h4>
           <p>Add <code>--scope user</code> to register it for every project.</p>
           <div class="command">
-            <pre id="cmd-claude"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
+            <pre id="cmd-claude" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
             <button type="button" data-copy="#cmd-claude" aria-label="Copy the Claude Code registration">Copy</button>
           </div>
         </div>
-        <div role="tabpanel" id="panel-codex" aria-labelledby="tab-codex" tabindex="0">
+        <div class="tab-panel" id="panel-codex">
+          <h4 class="tab-panel-title">Codex</h4>
           <p>In <code>~/.codex/config.toml</code>:</p>
           <div class="command">
-            <pre id="cmd-codex"><code>[mcp_servers.deskhand]
+            <pre id="cmd-codex" tabindex="0" role="group" aria-label="Config: Codex registration, scrollable"><code>[mcp_servers.deskhand]
 command = "/path/to/deskhand"</code></pre>
             <button type="button" data-copy="#cmd-codex" aria-label="Copy the Codex registration">Copy</button>
           </div>
         </div>
-        <div role="tabpanel" id="panel-cursor" aria-labelledby="tab-cursor" tabindex="0">
+        <div class="tab-panel" id="panel-cursor">
+          <h4 class="tab-panel-title">Cursor</h4>
           <p>In <code>~/.cursor/mcp.json</code>:</p>
           <div class="command">
-            <pre id="cmd-cursor"><code>{ "mcpServers": { "deskhand": { "command": "/path/to/deskhand" } } }</code></pre>
+            <pre id="cmd-cursor" tabindex="0" role="group" aria-label="Config: Cursor registration, scrollable"><code>{ "mcpServers": { "deskhand": { "command": "/path/to/deskhand" } } }</code></pre>
             <button type="button" data-copy="#cmd-cursor" aria-label="Copy the Cursor registration">Copy</button>
           </div>
         </div>
@@ -354,7 +357,7 @@ command = "/path/to/deskhand"</code></pre>
 
       <h3>Not verified</h3>
       <ul>
-        <li><strong>Windows and Linux on real desktops: not run.</strong> The Rust server builds and its 196 unit tests pass on a Mac, but how well it works alongside you there is unverified.</li>
+        <li><strong>Windows and Linux on real desktops: not run.</strong> The Rust server builds and its 196 unit tests pass on a Mac, but how well it works alongside you there is unverified. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer.</li>
         <li><strong>Install steps for Chrome and Zen from scratch: not run.</strong></li>
         <li><code>ask</code> and the site rules in <code>policy.json</code> exist in the source and are documented in the policy header; they were not exercised in this verification run.</li>
         <li><code>cargo clippy -D warnings</code> fails on the Mac used here with dead-code errors in platform-gated code. CI runs clippy on Ubuntu and Windows only.</li>

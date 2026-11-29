@@ -24,6 +24,7 @@
   --glow-opacity: 0.32;
   --shadow: 0 1px 2px rgb(21 19 46 / 0.06), 0 12px 32px -18px rgb(37 99 235 / 0.35);
   --shadow-tab: 0 1px 2px rgb(21 19 46 / 0.12);
+  --scroll-shadow: rgb(21 19 46 / 0.2);
 
   --area-see: #2563eb;
   --area-act: #7c3aed;
@@ -60,6 +61,7 @@
     --glow-opacity: 0.45;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -20px rgb(124 58 237 / 0.5);
     --shadow-tab: 0 1px 3px rgb(0 0 0 / 0.55), inset 0 0 0 1px var(--line-strong);
+    --scroll-shadow: rgb(164 163 196 / 0.3);
     --area-see: #6b9bff;
     --area-act: #a98bff;
     --area-clipboard: #38bdd8;
@@ -86,6 +88,7 @@
   --glow-opacity: 0.45;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -20px rgb(124 58 237 / 0.5);
   --shadow-tab: 0 1px 3px rgb(0 0 0 / 0.55), inset 0 0 0 1px var(--line-strong);
+  --scroll-shadow: rgb(164 163 196 / 0.3);
   --area-see: #6b9bff;
   --area-act: #a98bff;
   --area-clipboard: #38bdd8;
@@ -118,7 +121,7 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-h1, h2, h3, p, ul, pre { margin: 0; }
+h1, h2, h3, h4, p, ul, pre { margin: 0; }
 ul { padding: 0; }
 
 a { color: var(--link); text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
@@ -236,7 +239,7 @@ button {
 /* the nav and the tablist scroll sideways, which clips anything outside them,
    so their focus rings sit inside the item */
 .nav-links a:focus-visible,
-[role="tablist"] [role="tab"]:focus-visible { outline-offset: -2px; }
+.tab-list .tab:focus-visible { outline-offset: -2px; }
 
 #theme-toggle {
   grid-area: toggle;
@@ -416,7 +419,17 @@ main li::marker { color: var(--accent-b); }
   line-height: 1.6;
   color: var(--fg);
   scrollbar-width: thin;
+  /* Scroll cue with no script: edge shadows (attachment scroll) are covered by
+     patches in the block's own color (attachment local) while the content is at that
+     end, so a shadow shows only on a side that has more to scroll to. */
+  --cover: var(--card);
+  background:
+    linear-gradient(90deg, var(--cover) 35%, transparent) 0 0 / 1.5rem 100% no-repeat local,
+    linear-gradient(270deg, var(--cover) 35%, transparent) 100% 0 / 1.5rem 100% no-repeat local,
+    linear-gradient(90deg, var(--scroll-shadow), transparent) 0 0 / 0.9rem 100% no-repeat scroll,
+    linear-gradient(270deg, var(--scroll-shadow), transparent) 100% 0 / 0.9rem 100% no-repeat scroll;
 }
+.command pre:focus-visible { outline-offset: -2px; }
 .command pre code { font-size: 1em; }
 .command + .command { margin-top: 0.75rem; }
 
@@ -898,14 +911,21 @@ main li::marker { color: var(--accent-b); }
   padding: 3rem 1.25rem 1.4rem;
   border: 1px solid #2c2a55;
   border-radius: var(--radius-lg);
-  background: #100e26;
   color: #e6e4f7;
   font-size: clamp(0.8125rem, 0.78rem + 0.2vw, 0.9375rem);
   line-height: 1.75;
   box-shadow: var(--shadow);
   scrollbar-width: thin;
   scrollbar-color: #3a3870 transparent;
+  /* same overflow-only scroll cue as .command pre, in the terminal's own colors */
+  background:
+    linear-gradient(90deg, #100e26 35%, transparent) 0 0 / 1.5rem 100% no-repeat local,
+    linear-gradient(270deg, #100e26 35%, transparent) 100% 0 / 1.5rem 100% no-repeat local,
+    linear-gradient(90deg, rgb(182 155 255 / 0.3), transparent) 0 0 / 0.9rem 100% no-repeat scroll,
+    linear-gradient(270deg, rgb(182 155 255 / 0.3), transparent) 100% 0 / 0.9rem 100% no-repeat scroll,
+    #100e26;
 }
+.terminal:focus-visible { outline-offset: 3px; }
 .terminal::before {
   content: "";
   position: absolute;
@@ -1112,7 +1132,7 @@ main > section > h3 + .cards { margin-top: 1rem; }
 
 .tabs > * + * { margin-top: 1rem; }
 
-[role="tablist"] {
+.tab-list {
   display: inline-flex;
   max-width: 100%;
   overflow-x: auto;
@@ -1123,7 +1143,11 @@ main > section > h3 + .cards { margin-top: 1rem; }
   background: var(--bg-raised);
   scrollbar-width: none;
 }
-[role="tab"],
+/* Without script the buttons do nothing: hide them and show the three panels, each
+   under its own heading. site.js adds .is-enhanced once the tab semantics are in. */
+.tabs:not(.is-enhanced) .tab-list { display: none; }
+.tabs.is-enhanced .tab-panel-title { display: none; }
+.tabs:not(.is-enhanced) > .tab-panel + .tab-panel { margin-top: 1.75rem; }
 .tab {
   flex: none;
   padding: 0.45rem 0.85rem;
@@ -1135,17 +1159,17 @@ main > section > h3 + .cards { margin-top: 1rem; }
   font-weight: 600;
   white-space: nowrap;
 }
-[role="tab"]:hover { color: var(--fg); }
-[role="tab"][aria-selected="true"],
+.tab:hover { color: var(--fg); }
 .tab[aria-selected="true"] {
   background: var(--card);
   color: var(--fg);
   box-shadow: var(--shadow-tab), inset 0 -2px 0 var(--accent-b);
 }
 
-[role="tabpanel"] > * + * { margin-top: 0.75rem; }
-[role="tabpanel"] > p { color: var(--muted); }
-[role="tabpanel"]:focus-visible { outline-offset: 6px; }
+.tab-panel > * + * { margin-top: 0.75rem; }
+.tab-panel > p { color: var(--muted); }
+.tab-panel-title { font-size: 1rem; font-weight: 680; line-height: 1.3; }
+.tab-panel:focus-visible { outline-offset: 6px; }
 
 /* ---------- footer ---------- */
 
@@ -1209,4 +1233,29 @@ main > section > h3 + .cards { margin-top: 1rem; }
     opacity: 1 !important;
     transform: none !important;
   }
+}
+
+/* ---------- print ---------- */
+
+/* Everything on the page is printed: no hidden reveals, every install panel with its
+   heading, every tool chip, no header or buttons, and gradient text in plain ink
+   (backgrounds are not printed, so transparent text would vanish). */
+@media print {
+  .reveal { opacity: 1 !important; transform: none !important; transition: none !important; }
+  .site-header, [data-copy], .skip-link, .tab-list { display: none !important; }
+  .tabs .tab-panel[hidden] { display: block !important; }
+  .tabs.is-enhanced .tab-panel-title { display: block; }
+  .tabs > .tab-panel + .tab-panel { margin-top: 1.25rem; }
+  .chip[hidden] { display: inline-flex !important; }
+  .grad,
+  .stat-value span {
+    background: none;
+    color: #000;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+  }
+  .command pre, .terminal { overflow: visible; white-space: pre-wrap; background: none; }
+  .terminal { color: #000; border-color: #888; }
+  .terminal .prompt, .terminal .out, .terminal .err, .terminal .dim { color: inherit; }
+  .card, .stat, .command { break-inside: avoid; }
 }

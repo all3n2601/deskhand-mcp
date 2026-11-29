@@ -51,20 +51,42 @@ const OPTIONAL_FILES = [
       ['prefers-color-scheme: dark', /prefers-color-scheme:\s*dark/],
       ['[data-theme="dark"]', /\[data-theme=["']?dark["']?\]/],
       ['a "html.reveal-ready .reveal" rule (reveals hide only once site.js marks the page ready)', /html\.reveal-ready\s+\.reveal\b/],
+      ['the HIDE rule under "html.reveal-ready .reveal" (opacity: 0), not only the .is-visible rule', /html\.reveal-ready\s+\.reveal\s*\{[^}]*\bopacity:\s*0\s*[;}]/],
+      ['the "html.reveal-ready .reveal.is-visible" rule that shows a revealed block (opacity: 1)', /html\.reveal-ready\s+\.reveal\.is-visible\s*\{[^}]*\bopacity:\s*1\s*[;}]/],
+      ['a @media print block that shows every .reveal', /@media\s+print\b[^]*?\.reveal\s*\{[^}]*opacity:\s*1/],
+      ['an overflow scroll cue (background-attachment local, via "local" in a background layer)', /no-repeat\s+local\b/],
     ],
     forbid: [
       ...NO_EXTERNAL,
       ['@import', /@import\b/i],
+      ['a rule keyed on [role=tab], [role=tablist] or [role=tabpanel] (style the static classes .tab-list, .tab, .tab-panel so the look is the same before and after script)', /\[role=["']?tab(?:list|panel)?["']?\]/],
+    ],
+    // Tested with comments removed.
+    forbidCode: [
       // Blank-page trap: `.reveal` must never be hidden by the `js` class alone, which
-      // the head script sets before site.js has run (or if it never runs).
-      ['a rule selecting "html.js .reveal" (hide under html.reveal-ready instead)', /html\.js\s+[^{]*\.reveal\b/],
+      // the head script sets before site.js has run (or if it never runs). Catches
+      // `.js .reveal`, `html.js .reveal`, `body.js .reveal` and `:root.js .reveal`.
+      ['a rule selecting ".js ... .reveal" (hide under html.reveal-ready instead)', /(?:^|[\s,>+~}]|html|body|:root)\.js(?![\w-])[^{}]*\.reveal(?![\w-])/],
     ],
   },
   {
     file: 'site.js',
     mustExist: true, // required since Task 3
     syntax: true,
-    forbid: [...NO_EXTERNAL, ['a dynamic import()', /\bimport\s*\(/], ['importScripts', /\bimportScripts\b/]],
+    forbid: [
+      ...NO_EXTERNAL,
+      ['a dynamic import()', /\bimport\s*\(/],
+      ['importScripts', /\bimportScripts\b/],
+      ['aria-busy (no live region to pair it with)', /aria-busy/],
+    ],
+    contains: [
+      ['the tab semantics added at init: role "tablist"', /setAttribute\('role',\s*'tablist'\)/],
+      ['the tab semantics added at init: role "tab" with aria-controls', /setAttribute\('role',\s*'tab'\)[\s\S]*setAttribute\('aria-controls'/],
+      ['the tab semantics added at init: role "tabpanel" with aria-labelledby', /setAttribute\('role',\s*'tabpanel'\)[\s\S]*setAttribute\('aria-labelledby'/],
+      ['the tab semantics added at init: aria-selected and a roving tabindex', /setAttribute\('aria-selected'[\s\S]*\.tabIndex\s*=/],
+      ['a clamped counter progress (Math.max(0, ...)) so it can never print -0', /Math\.max\(0,\s*Math\.min\(/],
+      ['a reveal-ready class added only inside a try with a catch that shows every reveal', /try\s*\{[\s\S]*observe\([\s\S]*classList\.add\('reveal-ready'\)[\s\S]*\}\s*catch[\s\S]*classList\.remove\('reveal-ready'\)/],
+    ],
   },
 ];
 
@@ -386,21 +408,126 @@ const pageText = collapse(textOf(html));
   }
 }
 
-// install tabs: ARIA tabs with three panels, each a <pre> with the README registration
+// install tabs: plain buttons and stacked panels in the static HTML (the tab
+// semantics are added by site.js), each panel a <pre> with the README registration
 {
   const tabs = elementById(html, 'install-tabs');
   const inner = tabs ? tabs.inner : '';
   check(!!tabs, '#install-tabs is missing');
-  check(/role="tablist"/.test(inner), '#install-tabs needs role="tablist"');
-  const tabButtons = [...inner.matchAll(/<button\b[^>]*role="tab"[^>]*>([\s\S]*?)<\/button>/gi)].map((m) => collapse(textOf(m[1])));
-  check(JSON.stringify(tabButtons) === JSON.stringify(['Claude Code', 'Codex', 'Cursor']), `#install-tabs needs role="tab" buttons Claude Code, Codex, Cursor (found ${tabButtons.join(', ')})`);
-  const panels = [...inner.matchAll(/<div\b[^>]*role="tabpanel"[^>]*>/g)];
-  check(panels.length === 3, `#install-tabs needs 3 role="tabpanel" panels, found ${panels.length}`);
+  const staticTabs = inner.replace(/<pre\b[^>]*>/g, '<pre>'); // the <pre> scroll regions legitimately carry role="group"
+  check(!/\b(role|aria-selected|aria-controls|aria-labelledby)=|tabindex=["']?-1/.test(staticTabs), '#install-tabs static HTML must not carry role, aria-selected, aria-controls, aria-labelledby or tabindex="-1" (the buttons do nothing without script; site.js adds them)');
+  check(/class="tab-list"/.test(inner), '#install-tabs needs a .tab-list container');
+  const tabButtons = [...inner.matchAll(/<button\b[^>]*type="button"[^>]*>([\s\S]*?)<\/button>/gi)]
+    .filter((m) => !/data-copy=/.test(m[0]))
+    .map((m) => collapse(textOf(m[1])));
+  check(JSON.stringify(tabButtons) === JSON.stringify(['Claude Code', 'Codex', 'Cursor']), `#install-tabs needs plain tab buttons Claude Code, Codex, Cursor (found ${tabButtons.join(', ')})`);
+  const panels = [...inner.matchAll(/<div\b[^>]*class="tab-panel"[^>]*>/g)];
+  check(panels.length === 3, `#install-tabs needs 3 .tab-panel panels, found ${panels.length}`);
+  check(panels.every((m) => !/\shidden\b/.test(m[0])), '#install-tabs panels must not be hidden in the static HTML (all three show without script)');
+  check(/data-panel="panel-claude"/.test(inner) && /data-panel="panel-codex"/.test(inner) && /data-panel="panel-cursor"/.test(inner), 'each tab button needs a data-panel naming its panel');
   const pres = [...inner.matchAll(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi)].map((m) => textOf(m[1]));
   check(pres.length === 3, `#install-tabs needs 3 <pre> blocks, found ${pres.length}`);
   check(pres[0]?.includes(INSTALL_CMD), 'Claude Code panel must hold the claude mcp add command');
   check(/\[mcp_servers\.deskhand\][\s\S]*command = "\/path\/to\/deskhand"/.test(pres[1] ?? ''), 'Codex panel must hold the [mcp_servers.deskhand] snippet');
   check(/"mcpServers"[\s\S]*"deskhand"[\s\S]*"command": "\/path\/to\/deskhand"/.test(pres[2] ?? ''), 'Cursor panel must hold the mcpServers snippet');
+}
+
+// install snippets: pasted in sequence they must work from the repo root
+{
+  const pre = (id) => {
+    const el = elementById(html, id);
+    return el ? textOf(el.inner) : '';
+  };
+  check(pre('cmd-build-macos').includes('(cd macos && swift build -c release)'), 'the macOS build must run in a subshell: (cd macos && swift build -c release)');
+  check(pre('cmd-build-rust').includes('(cd windows-linux && cargo build --release)'), 'the Rust build must run in a subshell: (cd windows-linux && cargo build --release)');
+  check(!/^cd\s/m.test(pre('cmd-build-macos') + pre('cmd-build-rust')), 'build snippets must not change the shell directory (use a subshell)');
+  check(pre('cmd-permissions').includes('macos/.build/release/deskhand doctor'), 'the permissions snippet must use macos/.build/release/deskhand paths from the repo root');
+  check(readme.includes('cd macos && swift build -c release') && readme.includes('cd windows-linux && cargo build --release'), 'README no longer has the build commands this page wraps in subshells');
+}
+
+// keyboard-reachable, labelled scroll regions: the terminal and every command block that can scroll
+{
+  const scrollers = [...html.matchAll(/<pre\b[^>]*>/g)]
+    .map((m) => parseAttrs(m[0]))
+    .filter((a) => a.id === 'terminal' || (a.id ?? '').startsWith('cmd-'));
+  check(scrollers.length >= 7, `expected #terminal and 6 cmd-* blocks, found ${scrollers.length}`);
+  for (const a of scrollers) {
+    check(a.tabindex === '0' && a.role === 'group' && /scrollable/.test(a['aria-label'] ?? ''), `<pre id="${a.id}"> must have tabindex="0", role="group" and an aria-label that says "scrollable"`);
+  }
+  check(!/aria-live|aria-busy/.test(elementById(html, 'terminal')?.inner ?? '') && !/<pre\b[^>]*id="terminal"[^>]*(aria-live|aria-busy)/.test(html), '#terminal must not be a live region (the replay must not re-announce)');
+}
+
+// the honest limits: the page's wording is pinned, and so is the README's
+{
+  const flat = (t) => collapse(t.replace(/`/g, '').replace(/\*\*/g, ''));
+  const limits = elementById(html, 'limits');
+  const limitsText = limits ? collapse(textOf(limits.inner)) : '';
+  check(!!limits, '#limits is missing');
+  const known = readme.split(/^## Known problems[ \t]*$/m)[1];
+  check(!!known, 'README has no "## Known problems" section');
+  const knownText = known ? flat(known.split(/^## /m)[0]) : '';
+  // Each known problem: its heading as the page shows it, plus a phrase from its body.
+  const PROBLEMS = [
+    ['Zen page content through desktop tools', "Whether this is a fault in Deskhand or a limit of Zen's accessibility tree when it is not the active app was not determined"],
+    ['Flaky TextEdit check', 'passed on one run and failed on the next'],
+    ['Chrome end-to-end test', 'The cause was not found'],
+    ['Coordinate clicks without app', null],
+  ];
+  for (const [heading, phrase] of PROBLEMS) {
+    check(limitsText.includes(heading), `#limits must show the known problem "${heading}"`);
+    check(knownText.includes(heading), `README "Known problems" no longer has "${heading}"`);
+    if (phrase) {
+      check(limitsText.includes(phrase), `#limits must say: ${phrase}`);
+      check(knownText.includes(phrase), `README "Known problems" no longer says: ${phrase}`);
+    }
+  }
+  for (const phrase of ['Not verified', 'Windows and Linux', 'Honest limits']) {
+    check(limitsText.includes(phrase), `#limits must contain "${phrase}"`);
+  }
+  // The Windows/Linux limit, with the README's own qualifiers and nothing stronger.
+  const WL = [
+    'how well it works alongside you there is unverified',
+    'Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer',
+  ];
+  const readmeFlat = flat(readme);
+  for (const phrase of WL) {
+    check(limitsText.includes(phrase), `#limits must say: ${phrase}`);
+    check(readmeFlat.includes(phrase), `README no longer says: ${phrase}`);
+  }
+
+  // measurements: exactly the three numbers, and the list of what was not measured
+  const counts = elementsWithAttr(html, 'data-count').map((e) => e.attrs['data-count']);
+  check(JSON.stringify([...counts].sort()) === JSON.stringify([...NUMBERS].sort()), `the data-count values must be exactly ${NUMBERS.join(', ')} (found ${counts.join(', ') || 'none'})`);
+  const nm = /<div class="not-measured">([\s\S]*?)<\/div>/.exec(html);
+  const nmText = nm ? collapse(textOf(nm[1])) : '';
+  check(!!nm && /<h3>\s*Not measured\s*<\/h3>/.test(nm[1]), 'the "Not measured" list is missing');
+  check((nm?.[1].match(/<li\b/g) ?? []).length >= 5, 'the "Not measured" list must keep its five entries');
+  for (const phrase of ['Chrome browser tools', 'Windows', 'Linux', 'Finder benchmark']) {
+    check(nmText.includes(phrase), `the "Not measured" list must mention ${phrase}`);
+  }
+
+  // credits: who this is built on and under what license
+  const credits = elementById(html, 'credits');
+  const creditsHtml = credits ? credits.inner : '';
+  const creditsText = collapse(textOf(creditsHtml));
+  check(/href="[^"]*munim-computer-use"/.test(creditsHtml), 'the footer must link to munim-computer-use');
+  check(creditsText.includes('Apache'), 'the footer must name the Apache license');
+  check(creditsText.includes('arc-cua'), 'the footer must credit arc-cua');
+
+  // links to this project's repository use the real repo name
+  const mine = openTags(html, 'a').map((t) => t.attrs.href).filter((h) => h && h.includes('github.com/all3n2601/'));
+  check(mine.length > 0, 'expected links to github.com/all3n2601/deskhand-mcp');
+  const wrong = mine.filter((h) => !/^https:\/\/github\.com\/all3n2601\/deskhand-mcp(?:[/#?]|$)/.test(h));
+  check(wrong.length === 0, `repository links must use deskhand-mcp, not: ${wrong.join(', ')}`);
+
+  // the npm warning, the placeholder note and the quoted-results heading
+  check(/package on npm is an unrelated project/i.test(pageText), 'the install copy must say the deskhand package on npm is an unrelated project');
+  check(!/deskhand-mcp[^.]{0,40}\b(is|are) (now )?(published|available) (on|to|from) npm/i.test(pageText), 'the page must not claim deskhand-mcp is published');
+  const hero = elementById(html, 'top');
+  check(!!hero && collapse(textOf(hero.inner)).includes('Replace /path/to/deskhand with the absolute path of the binary you built'), 'the hero must say to replace /path/to/deskhand with the absolute path of the built binary');
+  const live = elementById(html, 'live');
+  const liveH2 = live ? /<h2\b[^>]*>([\s\S]*?)<\/h2>/.exec(live.inner) : null;
+  check(!!liveH2 && collapse(textOf(liveH2[1])) === 'Tool results, quoted from the README', 'the #live heading must read "Tool results, quoted from the README"');
 }
 
 // size, and the files later tasks add
@@ -417,6 +544,8 @@ const pageText = collapse(textOf(html));
     for (const [label, re] of spec.contains ?? []) check(re.test(text), `${spec.file} must contain ${label}`);
     const scrubbed = text.replace(SVG_NAMESPACE, '');
     for (const [label, re] of spec.forbid ?? []) check(!re.test(scrubbed), `${spec.file} must not contain ${label}`);
+    const code = scrubbed.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const [label, re] of spec.forbidCode ?? []) check(!re.test(code), `${spec.file} must not contain ${label}`);
     if (spec.syntax) {
       const r = spawnSync(process.execPath, ['--check', p], { encoding: 'utf8' });
       check(r.status === 0, `node --check ${spec.file} failed: ${(r.stderr || '').split('\n')[0]}`);

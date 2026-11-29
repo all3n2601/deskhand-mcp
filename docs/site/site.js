@@ -82,26 +82,43 @@ function initCopyButtons(root) {
 }
 
 // ---- install tabs (ARIA tabs pattern) ----
+// The static HTML is plain buttons and three stacked panels, each with its own
+// heading, so it is honest without script. This adds the tab semantics, shows one
+// panel at a time and hides the panel headings (the buttons name the panels then).
 
 function initTabs(root) {
-  const tabs = Array.from(root.querySelectorAll('#install-tabs [role="tab"]'));
-  if (!tabs.length) return;
-  const panelOf = (tab) => root.querySelector('#' + tab.getAttribute('aria-controls'));
+  const container = root.querySelector('#install-tabs');
+  const list = container && container.querySelector('.tab-list');
+  if (!container || !list) return;
+  const tabs = Array.from(list.querySelectorAll('button[data-panel]'));
+  const panelOf = (tab) => root.getElementById(tab.getAttribute('data-panel'));
+  if (!tabs.length || tabs.some((t) => !panelOf(t))) return;
+
+  list.setAttribute('role', 'tablist');
+  const label = list.getAttribute('data-label');
+  if (label) list.setAttribute('aria-label', label);
+  tabs.forEach((tab) => {
+    const panel = panelOf(tab);
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', panel.id);
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', tab.id);
+    panel.tabIndex = 0;
+  });
 
   function select(tab, focus) {
     tabs.forEach((t) => {
       const on = t === tab;
       t.setAttribute('aria-selected', on ? 'true' : 'false');
       t.tabIndex = on ? 0 : -1;
-      const panel = panelOf(t);
-      if (panel) panel.hidden = !on;
+      panelOf(t).hidden = !on;
     });
     if (focus) tab.focus();
   }
 
   const saved = safeStorage.get('deskhand-tab');
-  const initial = tabs.find((t) => t.id === saved) || tabs.find((t) => t.getAttribute('aria-selected') === 'true') || tabs[0];
-  select(initial, false);
+  select(tabs.find((t) => t.id === saved) || tabs[0], false);
+  container.classList.add('is-enhanced');
 
   tabs.forEach((tab, i) => {
     tab.addEventListener('click', () => {
@@ -169,9 +186,10 @@ function initTheme(root) {
 }
 
 // ---- scroll reveals ----
-// CSS hides .reveal only under html.reveal-ready. That class is added here, after
-// everything already in or above the viewport has been marked visible, so a page
-// whose script never runs (or throws earlier) is never blank.
+// CSS hides .reveal only under html.reveal-ready. That class is added here, last:
+// after everything already in or above the viewport has been marked visible and the
+// observer is watching the rest. If anything throws, every reveal is shown and the
+// class is removed, so the page is never left blank.
 
 function initReveals(root) {
   const items = Array.from(root.querySelectorAll('.reveal'));
@@ -180,22 +198,31 @@ function initReveals(root) {
     items.forEach((el) => el.classList.add('is-visible'));
     return;
   }
-  const limit = window.innerHeight || document.documentElement.clientHeight;
-  const waiting = [];
-  items.forEach((el) => {
-    if (el.getBoundingClientRect().top <= limit) el.classList.add('is-visible');
-    else waiting.push(el);
-  });
-  document.documentElement.classList.add('reveal-ready');
-  if (!waiting.length) return;
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach((entry) => {
-      if (!entry.isIntersecting) return;
-      entry.target.classList.add('is-visible');
-      observer.unobserve(entry.target);
+  const html = root.documentElement;
+  let observer = null;
+  try {
+    const limit = window.innerHeight || html.clientHeight;
+    const waiting = [];
+    items.forEach((el) => {
+      if (el.getBoundingClientRect().top <= limit) el.classList.add('is-visible');
+      else waiting.push(el);
     });
-  }, { rootMargin: '0px 0px -8% 0px' });
-  waiting.forEach((el) => observer.observe(el));
+    if (waiting.length) {
+      observer = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
+        });
+      }, { rootMargin: '0px 0px -8% 0px' });
+      waiting.forEach((el) => observer.observe(el));
+    }
+    html.classList.add('reveal-ready');
+  } catch (e) {
+    if (observer) observer.disconnect();
+    html.classList.remove('reveal-ready');
+    items.forEach((el) => el.classList.add('is-visible'));
+  }
 }
 
 // ---- counters ----
@@ -222,7 +249,7 @@ function initCounters(root) {
     const start = performance.now();
     const frame = (now) => {
       if (finished) return;
-      const t = Math.min((now - start) / DURATION, 1);
+      const t = Math.max(0, Math.min((now - start) / DURATION, 1));
       if (t >= 1) { finish(); return; }
       const eased = 1 - Math.pow(1 - t, 3);
       el.textContent = (value * eased).toFixed(decimals);
@@ -458,7 +485,6 @@ function initTerminal(root) {
 
   async function replay() {
     term.style.minHeight = term.offsetHeight + 'px'; // no layout shift while it fills
-    term.setAttribute('aria-busy', 'true');
     const caret = document.createElement('span');
     caret.className = 'term-caret';
     term.textContent = '';
@@ -493,7 +519,6 @@ function initTerminal(root) {
       term.textContent = '';
       original.forEach((n) => term.appendChild(n));
       term.style.removeProperty('min-height');
-      term.removeAttribute('aria-busy');
     }
   }
 
