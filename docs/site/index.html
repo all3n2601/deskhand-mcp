@@ -54,8 +54,56 @@
     <!-- 2. The animation: two cursors -->
     <section id="two-cursors" class="reveal" aria-labelledby="two-cursors-title">
       <h2 id="two-cursors-title">Two cursors, one desktop</h2>
-      <div id="hero-scene" class="hero-scene">
-        <p>Illustration: you type in an editor with your own pointer. A second pointer, labelled agent, fills in a form in another window one field at a time, by element id (labels like e12). Your pointer never leaves the editor. Pointer: yours. Focus: yours.</p>
+      <div id="hero-scene" class="hero-scene has-desk">
+        <p class="visually-hidden">Illustration: you type in an editor with your own pointer. A second pointer, labelled agent, fills in a form in another window one field at a time, by element id (labels like e12), and leaves it unsubmitted. Your pointer never leaves the editor. Pointer: yours. Focus: yours.</p>
+        <!-- Decorative. This markup is the final frame; site.js replays it in a loop. -->
+        <div class="desk" aria-hidden="true">
+          <svg class="desk-defs" width="0" height="0" focusable="false">
+            <defs>
+              <linearGradient id="agent-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#2563eb"/>
+                <stop offset="1" stop-color="#7c3aed"/>
+              </linearGradient>
+              <path id="ptr" d="M2 1.5v16.2l4.3-4.1 2.9 6.6 2.9-1.3-2.9-6.4h6z" stroke-linejoin="round"/>
+            </defs>
+          </svg>
+          <div class="desk-bar">
+            <span class="desk-app">Editor</span>
+            <span class="desk-menu">File</span><span class="desk-menu">Edit</span><span class="desk-menu">View</span>
+            <span class="desk-readout"><i></i>pointer: yours · focus: yours</span>
+          </div>
+          <div class="win win-editor">
+            <div class="win-title"><span class="lights"><i></i><i></i><i></i></span><span class="win-name">cart.js</span></div>
+            <div class="win-body editor-body">
+              <span class="gutter"><i>1</i><i>2</i><i>3</i><i>4</i><i>5</i><i>6</i><i>7</i><i>8</i></span>
+              <pre class="code"><code><b class="kw">function</b> <b class="fn">total</b>(items) {
+  <b class="kw">return</b> items.<b class="fn">reduce</b>(
+    (sum, x) =&gt; sum + x.price,
+    <b class="num">0</b>,
+  );
+}
+
+<b class="kw">const</b> <b class="fn">tax</b> = (n) =&gt; n * <b class="num">0.2</b>;<span class="caret"></span></code></pre>
+              <span class="user-ptr"><svg viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg><span class="ptr-label">you</span></span>
+            </div>
+          </div>
+          <div class="win win-form">
+            <div class="win-title"><span class="lights"><i></i><i></i><i></i></span><span class="win-name">New contact</span></div>
+            <div class="win-body form-body">
+              <div class="field is-done"><span class="field-label">Name</span><span class="field-box"><span class="field-value">Ada Park</span><span class="field-tag">e3</span><svg class="field-ok" viewBox="0 0 16 16" focusable="false"><path d="M3.5 8.5l3 3 6-7"/></svg></span></div>
+              <div class="field is-done"><span class="field-label">Email</span><span class="field-box"><span class="field-value">ada@example.com</span><span class="field-tag">e7</span><svg class="field-ok" viewBox="0 0 16 16" focusable="false"><path d="M3.5 8.5l3 3 6-7"/></svg></span></div>
+              <div class="field is-done"><span class="field-label">Team</span><span class="field-box"><span class="field-value">Platform</span><span class="field-tag">e12</span><svg class="field-ok" viewBox="0 0 16 16" focusable="false"><path d="M3.5 8.5l3 3 6-7"/></svg></span></div>
+              <div class="field is-done"><span class="field-label">Note</span><span class="field-box"><span class="field-value">Call back Tuesday</span><span class="field-tag">e15</span><svg class="field-ok" viewBox="0 0 16 16" focusable="false"><path d="M3.5 8.5l3 3 6-7"/></svg></span></div>
+              <div class="form-foot"><span class="form-submit">Submit</span><span class="form-status is-shown">4 fields filled, not submitted</span></div>
+              <span class="agent">
+                <svg class="agent-ghost" viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg>
+                <svg class="agent-ghost" viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg>
+                <svg class="agent-ghost" viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg>
+                <span class="agent-cursor"><span class="agent-glow"></span><span class="agent-ring"></span><svg viewBox="0 0 20 22" focusable="false"><use href="#ptr"/></svg><span class="ptr-label">agent</span></span>
+              </span>
+            </div>
+          </div>
+        </div>
       </div>
       <p class="note">An illustration of the behavior checked on macOS: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
     </section>

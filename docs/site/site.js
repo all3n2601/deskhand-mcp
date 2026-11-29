@@ -242,12 +242,275 @@ function initCounters(root) {
   counters.forEach((el) => observer.observe(el));
 }
 
+// ---- hero scene: two cursors ----
+// The markup in #hero-scene is the final frame. When the scene is on screen this
+// replays it: the user types in the editor while the agent pointer fills the four
+// form fields (e3, e7, e12, e15) and stops short of submitting. The readout never
+// changes. It pauses off screen and in hidden tabs; under reduced motion, or if
+// anything throws, the final frame is put back and left still.
+
+const motionQuery = () => (window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null);
+const onQueryChange = (query, fn) => {
+  if (!query) return;
+  if (query.addEventListener) query.addEventListener('change', fn);
+  else if (query.addListener) query.addListener(fn);
+};
+
+function initHeroScene(root) {
+  const scene = root.querySelector('#hero-scene');
+  const desk = scene && scene.querySelector('.desk');
+  if (!desk) return;
+  const code = desk.querySelector('.code code');
+  const caret = desk.querySelector('.caret');
+  const gutter = Array.from(desk.querySelectorAll('.gutter i'));
+  const user = desk.querySelector('.user-ptr');
+  const formBody = desk.querySelector('.form-body');
+  const agent = desk.querySelector('.agent');
+  const status = desk.querySelector('.form-status');
+  const fields = Array.from(desk.querySelectorAll('.field')).map((el) => {
+    const value = el.querySelector('.field-value');
+    return { el, value, box: el.querySelector('.field-box'), text: value ? value.textContent : '' };
+  });
+  if (!code || !caret || !formBody || !agent || !status || !fields.length || fields.some((f) => !f.value || !f.box)) return;
+  if (!('IntersectionObserver' in window)) return; // cannot pause off screen: keep the still frame
+
+  // The editor's text nodes in order, so typing keeps the syntax colors.
+  const typed = [];
+  const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) typed.push({ node: walker.currentNode, text: walker.currentNode.nodeValue });
+
+  const STOP = {};
+  let gen = 0;
+  let running = false;
+  let broken = false; // a real error happened: stay on the still frame for good
+  let visible = false;
+  let waiters = [];
+  const playing = () => visible && !document.hidden;
+
+  function showFinal() {
+    desk.classList.remove('is-live', 'is-paused');
+    typed.forEach((t) => { t.node.nodeValue = t.text; });
+    code.appendChild(caret);
+    gutter.forEach((g) => g.classList.add('on'));
+    fields.forEach((f) => {
+      f.value.textContent = f.text;
+      f.el.classList.remove('is-target');
+      f.el.classList.add('is-done');
+    });
+    status.classList.add('is-shown');
+    agent.classList.remove('is-hidden', 'is-click');
+    ['--ax', '--ay'].forEach((p) => agent.style.removeProperty(p));
+    if (user) ['--ux', '--uy'].forEach((p) => user.style.removeProperty(p));
+  }
+
+  function sync() {
+    desk.classList.toggle('is-paused', running && !playing());
+    if (!playing()) return;
+    const ready = waiters;
+    waiters = [];
+    ready.forEach((resolve) => resolve());
+  }
+
+  // wait(ms): sleeps, then holds while paused, then stops a cancelled run.
+  const makeWait = (mine) => (ms) => new Promise((resolve) => window.setTimeout(resolve, ms))
+    .then(() => (playing() ? null : new Promise((resolve) => waiters.push(resolve))))
+    .then(() => { if (mine !== gen) throw STOP; });
+
+  function point(x, y) {
+    agent.style.setProperty('--ax', Math.round(x) + 'px');
+    agent.style.setProperty('--ay', Math.round(y) + 'px');
+  }
+  function aimAt(el, fx, fy) {
+    const b = formBody.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    point(r.left - b.left + r.width * fx, r.top - b.top + r.height * fy);
+  }
+  function click() {
+    agent.classList.remove('is-click');
+    void agent.offsetWidth; // restart the ring animation
+    agent.classList.add('is-click');
+  }
+
+  async function typeEditor(wait) {
+    let line = 0;
+    gutter.forEach((g, i) => g.classList.toggle('on', i === 0));
+    for (const t of typed) {
+      t.node.parentNode.insertBefore(caret, t.node.nextSibling);
+      for (const ch of t.text) {
+        t.node.nodeValue += ch;
+        if (ch === '\n') {
+          line += 1;
+          if (gutter[line]) gutter[line].classList.add('on');
+        }
+        await wait(ch === '\n' ? 300 : ch === ' ' ? 70 : 34 + Math.random() * 52);
+      }
+    }
+  }
+
+  async function fillForm(wait) {
+    const b = () => formBody.getBoundingClientRect();
+    point(b().width * 0.78, b().height * 0.04);
+    await wait(1100); // the trail settles while the pointer is invisible
+    agent.classList.remove('is-hidden');
+    await wait(600);
+    for (const f of fields) {
+      aimAt(f.box, 0.62, 0.62);
+      await wait(900);
+      f.el.classList.add('is-target');
+      click();
+      await wait(380);
+      for (const ch of f.text) {
+        f.value.textContent += ch;
+        await wait(38 + Math.random() * 34);
+      }
+      await wait(220);
+      f.el.classList.add('is-done');
+      await wait(420);
+      f.el.classList.remove('is-target');
+    }
+    // step back from the form and leave it unsubmitted
+    const foot = (formBody.querySelector('.form-foot') || fields[fields.length - 1].box).getBoundingClientRect();
+    point(b().width * 0.56, foot.bottom - b().top + 12);
+    await wait(700);
+    status.classList.add('is-shown');
+  }
+
+  async function drift(wait) {
+    if (!user) return;
+    const spots = [[0, 0], [7, -4], [3, 5], [-5, 2]];
+    for (let i = 1; ; i += 1) {
+      await wait(2600);
+      user.style.setProperty('--ux', spots[i % spots.length][0] + 'px');
+      user.style.setProperty('--uy', spots[i % spots.length][1] + 'px');
+    }
+  }
+
+  async function cycle(wait) {
+    agent.classList.add('is-hidden');
+    await wait(450);
+    status.classList.remove('is-shown');
+    fields.forEach((f) => {
+      f.el.classList.remove('is-done', 'is-target');
+      f.value.textContent = '';
+    });
+    typed.forEach((t) => { t.node.nodeValue = ''; });
+    await Promise.all([typeEditor(wait), fillForm(wait)]);
+    await wait(2600);
+  }
+
+  function start() {
+    if (broken) return;
+    gen += 1;
+    const mine = gen;
+    const wait = makeWait(mine);
+    running = true;
+    agent.classList.add('is-hidden');
+    desk.classList.add('is-live');
+    sync();
+    const fail = (e) => {
+      if (e === STOP || mine !== gen) return;
+      broken = true;
+      stop(); // put the final frame back and stay still
+    };
+    (async () => { for (;;) await cycle(wait); })().catch(fail);
+    drift(wait).catch(fail);
+  }
+
+  function stop() {
+    gen += 1;
+    running = false;
+    waiters = [];
+    showFinal();
+  }
+
+  const query = motionQuery();
+  const reduce = () => !!(query && query.matches);
+
+  const observer = new IntersectionObserver((entries) => {
+    visible = entries[entries.length - 1].isIntersecting;
+    if (visible && !running && !reduce()) start();
+    sync();
+  }, { threshold: 0.2 });
+  observer.observe(scene);
+  document.addEventListener('visibilitychange', sync);
+  onQueryChange(query, () => {
+    if (reduce()) stop();
+    else if (visible && !running) start();
+  });
+}
+
+// ---- terminal: replay the tool calls once ----
+// The static lines stay in the HTML. When the terminal first scrolls into view
+// they are cleared and replayed: prompt lines typed, results printed after a
+// beat. The original markup is always put back at the end, or on any error.
+
+function initTerminal(root) {
+  const term = root.querySelector('#terminal');
+  if (!term) return;
+  const query = motionQuery();
+  const reduce = () => !!(query && query.matches);
+  if (reduce() || !('IntersectionObserver' in window)) return;
+  const original = Array.from(term.childNodes, (n) => n.cloneNode(true));
+  const lines = Array.from(term.querySelectorAll('.line'));
+  if (!lines.length) return;
+
+  const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+  async function replay() {
+    term.style.minHeight = term.offsetHeight + 'px'; // no layout shift while it fills
+    term.setAttribute('aria-busy', 'true');
+    const caret = document.createElement('span');
+    caret.className = 'term-caret';
+    term.textContent = '';
+    try {
+      for (let i = 0; i < lines.length; i += 1) {
+        if (reduce()) break;
+        const src = lines[i];
+        if (i > 0) term.appendChild(document.createTextNode('\n'));
+        const line = src.cloneNode(false);
+        term.appendChild(line);
+        const prompt = src.querySelector('.prompt');
+        if (prompt) {
+          line.appendChild(prompt.cloneNode(true));
+          const text = document.createTextNode('');
+          line.appendChild(text);
+          line.appendChild(caret);
+          await sleep(420);
+          for (const ch of src.textContent.slice(prompt.textContent.length)) {
+            if (reduce()) break;
+            text.nodeValue += ch;
+            await sleep(40 + Math.random() * 45);
+          }
+          await sleep(380);
+        } else {
+          line.appendChild(caret);
+          await sleep(src.classList.contains('dim') ? 200 : 520);
+          line.insertBefore(document.createTextNode(src.textContent), caret);
+          await sleep(500);
+        }
+      }
+    } finally {
+      term.textContent = '';
+      original.forEach((n) => term.appendChild(n));
+      term.style.removeProperty('min-height');
+      term.removeAttribute('aria-busy');
+    }
+  }
+
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some((e) => e.isIntersecting)) return;
+    observer.disconnect();
+    replay().catch(() => { /* finally already restored the full text */ });
+  }, { threshold: 0.5 });
+  observer.observe(term);
+}
+
 // ---- bootstrap ----
 // Later tasks add their own init* functions above and one call each below.
 
 function init() {
   const root = document.documentElement;
-  const steps = [initTheme, initCopyButtons, initTabs, initToolFilter, initReveals, initCounters];
+  const steps = [initTheme, initCopyButtons, initTabs, initToolFilter, initReveals, initCounters, initHeroScene, initTerminal];
   steps.forEach((step) => {
     try { step(step === initTheme ? root : document); } catch (e) { /* one feature failing must not stop the rest */ }
   });

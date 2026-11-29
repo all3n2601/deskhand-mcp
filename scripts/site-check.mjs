@@ -317,10 +317,36 @@ const pageText = collapse(textOf(html));
   }
 }
 
-// hero scene fallback text
+// hero scene: a decorative graphic plus a text description outside it
 {
   const scene = elementById(html, 'hero-scene');
-  check(!!scene && collapse(textOf(scene.inner)).length >= 40, '#hero-scene must contain a text description as a fallback');
+  const inner = scene ? scene.inner : '';
+  check(!!scene && collapse(textOf(inner)).length >= 40, '#hero-scene must contain a text description as a fallback');
+  const hiddenParts = elementsWithAttr(inner, 'aria-hidden').filter((e) => e.attrs['aria-hidden'] === 'true');
+  const graphic = hiddenParts.find((e) => /<svg\b|class="[^"]*\bwin\b/.test(e.inner));
+  check(!!graphic, '#hero-scene must contain an aria-hidden="true" graphic (the scene)');
+  let visibleText = inner;
+  for (const e of hiddenParts) visibleText = visibleText.replace(e.inner, '');
+  check(/Illustration:/.test(collapse(textOf(visibleText))), '#hero-scene must keep its "Illustration:" description outside the aria-hidden graphic');
+  const graphicText = graphic ? collapse(textOf(graphic.inner)) : '';
+  for (const label of ['e3', 'e7', 'e12', 'e15']) {
+    check(!!graphic && new RegExp(`>\\s*${label}\\s*<`).test(graphic.inner), `the hero scene must label a form field ${label}`);
+  }
+  check(graphicText.includes('pointer: yours · focus: yours'), 'the hero scene must show the readout "pointer: yours · focus: yours"');
+  check(!!graphic && !/<(a|button|input|select|textarea)\b|tabindex=/i.test(graphic.inner), 'the decorative hero scene must not contain focusable elements');
+}
+
+// hero scene and terminal scripts
+{
+  const p = join(siteDir, 'site.js');
+  const js = existsSync(p) ? readFileSync(p, 'utf8') : '';
+  for (const name of ['initHeroScene', 'initTerminal']) {
+    check(new RegExp(`function\\s+${name}\\s*\\(`).test(js), `site.js must define function ${name}`);
+    check(new RegExp(`steps\\s*=\\s*\\[[^\\]]*\\b${name}\\b`).test(js), `site.js bootstrap must call ${name}`);
+  }
+  check(/IntersectionObserver/.test(js), 'site.js must use IntersectionObserver (pause the scene off screen)');
+  check(/document\.hidden|visibilitychange/.test(js), 'site.js must pause the scene when document.hidden');
+  check(/prefers-reduced-motion/.test(js), 'site.js must respect prefers-reduced-motion');
 }
 
 // tool filter and grid
