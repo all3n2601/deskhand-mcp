@@ -14,7 +14,7 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 
 const pkg = require("../package.json");
-const REPO = "all3n2601/deskhand";
+const REPO = "all3n2601/deskhand-mcp";
 const VERSION = pkg.version;
 
 function assetFor(platform, arch) {

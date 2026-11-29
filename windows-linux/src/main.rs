@@ -52,7 +52,7 @@ const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
 const FALLBACK_PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "mt-desktop";
 const SERVER_TITLE: &str = "Deskhand";
-const SERVER_WEBSITE: &str = "https://github.com/all3n2601/deskhand";
+const SERVER_WEBSITE: &str = "https://github.com/all3n2601/deskhand-mcp";
 const SERVER_VERSION: &str = "0.10.0";
 
 /// Keeps the agent pointer up for the duration of a `tools/call`, then

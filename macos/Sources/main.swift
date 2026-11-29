@@ -207,7 +207,7 @@ while let line = readLine(strippingNewline: true) {
                 "name": "mt-desktop",
                 "title": "Deskhand",
                 "version": serverVersion,
-                "websiteUrl": "https://github.com/all3n2601/deskhand",
+                "websiteUrl": "https://github.com/all3n2601/deskhand-mcp",
             ],
             "instructions": serverInstructions,
         ])

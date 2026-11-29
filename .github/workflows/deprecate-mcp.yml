@@ -24,7 +24,7 @@ on:
       message:
         description: "Message shown to clients"
         required: false
-        default: "Renamed to io.github.all3n2601/deskhand"
+        default: "Renamed to io.github.all3n2601/deskhand-mcp"
 
 jobs:
   deprecate:
