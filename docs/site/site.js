@@ -81,22 +81,25 @@ function initCopyButtons(root) {
   });
 }
 
-// ---- install tabs (ARIA tabs pattern) ----
-// The static HTML is plain buttons and three stacked panels, each with its own
-// heading, so it is honest without script. This adds the tab semantics, shows one
-// panel at a time and hides the panel headings (the buttons name the panels then).
+// ---- tabs (ARIA tabs pattern) ----
+// The static HTML is plain buttons and stacked panels, each with its own heading,
+// so it is honest without script (CSS keeps the inert buttons out of sight until
+// the widget is enhanced). This adds the tab semantics, shows one panel at a time
+// and lets CSS hide the panel headings (the buttons name the panels then).
+// Used by the install tabs (#install-tabs) and the feature explorer (#feature-tabs).
 
-function initTabs(root) {
-  const container = root.querySelector('#install-tabs');
+function setupTabs(root, container, storageKey) {
   const list = container && container.querySelector('.tab-list');
   if (!container || !list) return;
   const tabs = Array.from(list.querySelectorAll('button[data-panel]'));
   const panelOf = (tab) => root.getElementById(tab.getAttribute('data-panel'));
   if (!tabs.length || tabs.some((t) => !panelOf(t))) return;
+  const vertical = list.getAttribute('data-orientation') === 'vertical';
 
   list.setAttribute('role', 'tablist');
   const label = list.getAttribute('data-label');
   if (label) list.setAttribute('aria-label', label);
+  if (vertical) list.setAttribute('aria-orientation', 'vertical');
   tabs.forEach((tab) => {
     const panel = panelOf(tab);
     tab.setAttribute('role', 'tab');
@@ -115,29 +118,40 @@ function initTabs(root) {
     });
     if (focus) tab.focus();
   }
+  const remember = (tab) => { if (storageKey) safeStorage.set(storageKey, tab.id); };
 
-  const saved = safeStorage.get('deskhand-tab');
+  const saved = storageKey ? safeStorage.get(storageKey) : null;
   select(tabs.find((t) => t.id === saved) || tabs[0], false);
   container.classList.add('is-enhanced');
 
   tabs.forEach((tab, i) => {
     tab.addEventListener('click', () => {
       select(tab, false);
-      safeStorage.set('deskhand-tab', tab.id);
+      remember(tab);
     });
     tab.addEventListener('keydown', (event) => {
       const last = tabs.length - 1;
+      const forward = vertical ? ['ArrowDown', 'ArrowRight'] : ['ArrowRight'];
+      const back = vertical ? ['ArrowUp', 'ArrowLeft'] : ['ArrowLeft'];
       let next = -1;
-      if (event.key === 'ArrowRight') next = i === last ? 0 : i + 1;
-      else if (event.key === 'ArrowLeft') next = i === 0 ? last : i - 1;
+      if (forward.includes(event.key)) next = i === last ? 0 : i + 1;
+      else if (back.includes(event.key)) next = i === 0 ? last : i - 1;
       else if (event.key === 'Home') next = 0;
       else if (event.key === 'End') next = last;
       if (next < 0) return;
       event.preventDefault();
       select(tabs[next], true);
-      safeStorage.set('deskhand-tab', tabs[next].id);
+      remember(tabs[next]);
     });
   });
+}
+
+function initTabs(root) {
+  setupTabs(root, root.querySelector('#install-tabs'), 'deskhand-tab');
+}
+
+function initFeatureTabs(root) {
+  setupTabs(root, root.querySelector('#feature-tabs'), null);
 }
 
 // ---- tool filter ----
@@ -342,12 +356,28 @@ function initTerminal(root) {
   observer.observe(term);
 }
 
+// ---- print ----
+// Closed <details> do not print their content in every browser, so open them all
+// for printing and put them back afterwards.
+
+function initPrint(root) {
+  let opened = [];
+  window.addEventListener('beforeprint', () => {
+    opened = Array.from(root.querySelectorAll('details:not([open])'));
+    opened.forEach((d) => { d.open = true; });
+  });
+  window.addEventListener('afterprint', () => {
+    opened.forEach((d) => { d.open = false; });
+    opened = [];
+  });
+}
+
 // ---- bootstrap ----
 // Later tasks add their own init* functions above and one call each below.
 
 function init() {
   const root = document.documentElement;
-  const steps = [initTheme, initCopyButtons, initTabs, initToolFilter, initReveals, initCounters, initTerminal];
+  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initToolFilter, initReveals, initCounters, initTerminal, initPrint];
   steps.forEach((step) => {
     try { step(step === initTheme ? root : document); } catch (e) { /* one feature failing must not stop the rest */ }
   });

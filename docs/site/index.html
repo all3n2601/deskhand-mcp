@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark light">
   <title>Deskhand MCP</title>
   <meta name="description" content="Deskhand MCP is an MCP server that lets an AI agent use your computer while you keep using it. Build from source; nothing is published to npm yet.">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -23,179 +23,288 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
-  <p class="announce"><span class="announce-tag">Status</span> Build from source today: no release binaries yet, and nothing is on npm. <a href="#install">Install steps</a></p>
-
   <header class="site-header">
-    <a class="brand" href="#top">Deskhand MCP</a>
-    <nav aria-label="Sections">
-      <ul class="nav-links">
-        <li><a href="#why">Why</a></li>
-        <li><a href="#tools">Tools</a></li>
-        <li><a href="#install">Install</a></li>
-        <li><a href="#faq">FAQ</a></li>
-        <li><a href="#limits">Limits</a></li>
-      </ul>
-    </nav>
-    <button type="button" id="theme-toggle" aria-label="Toggle light and dark theme">Theme</button>
+    <div class="nav-pill">
+      <a class="brand" href="#top">
+        <svg class="brand-mark" viewBox="0 0 128 128" width="22" height="22" aria-hidden="true" focusable="false"><defs><linearGradient id="bm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#7c3aed"/></linearGradient></defs><rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bm)"/><path d="M47 24 L47 82 L60 70 L69 90 L78 86 L69 66 L86 66 Z" fill="#fff"/><rect x="30" y="96" width="68" height="9" rx="4.5" fill="#fff" fill-opacity="0.9"/></svg>
+        <span>Deskhand</span>
+      </a>
+      <nav aria-label="Sections">
+        <ul class="nav-links">
+          <li><a href="#why">Why</a></li>
+          <li><a href="#tools">Tools</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li><a href="#limits">Limits</a></li>
+        </ul>
+      </nav>
+      <button type="button" id="theme-toggle" class="icon-btn" aria-label="Toggle light and dark theme">
+        <svg class="i-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <svg class="i-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <a class="nav-cta" href="https://github.com/all3n2601/deskhand-mcp">GitHub</a>
+    </div>
   </header>
 
   <main id="main">
 
-    <!-- 1. Hero -->
+    <!-- Hero -->
     <section id="top" class="hero reveal" aria-labelledby="hero-title">
-      <p class="eyebrow">Deskhand MCP</p>
-      <h1 id="hero-title">Your agent uses the computer. <span class="grad">You keep using it.</span></h1>
-      <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server for coding agents (Claude Code, Codex, T3 Code, Cursor, or any MCP client over stdio). The agent reads apps through their accessibility trees, acts by element id, and works in tabs of your signed-in <strong>Chrome</strong> and <strong>Zen</strong> browsers. On macOS it does this without moving your pointer or taking focus.</p>
-      <div class="pills">
-        <ul aria-label="At a glance">
-          <li>MCP over stdio</li>
-          <li>macOS: your pointer and focus stay yours</li>
-          <li>Chrome and Zen</li>
-          <li>Apache-2.0</li>
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="hero-copy">
+        <a class="status-pill" href="#install"><span class="status-dot" aria-hidden="true"></span><span class="status-tag">Status</span> Build from source today: no release binaries yet, and nothing is on npm.</a>
+        <h1 id="hero-title"><span class="h1-line">Your agent uses the computer.</span> <span class="h1-line">You keep using it.</span></h1>
+        <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server for coding agents. It reads apps through their accessibility trees, acts by element id, and works in your signed-in Chrome and Zen.</p>
+        <ul class="keys" aria-label="At a glance">
+          <li><kbd>stdio</kbd> MCP over stdio</li>
+          <li><kbd>macOS</kbd> your pointer and focus stay yours</li>
+          <li><kbd>Chrome</kbd><kbd>Zen</kbd> browsers</li>
+          <li><kbd>Apache-2.0</kbd></li>
         </ul>
+        <div class="actions">
+          <a class="btn btn-primary" href="#install">Build from source</a>
+          <a class="btn btn-ghost" href="https://github.com/all3n2601/deskhand-mcp">View on GitHub</a>
+        </div>
+        <div class="command command-hero">
+          <span class="cmd-sign" aria-hidden="true">$</span>
+          <pre id="hero-cmd"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
+          <button type="button" class="copy" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
+        </div>
+        <p class="fineprint">Replace <code>/path/to/deskhand</code> with the absolute path of the binary you built. No release binaries yet; nothing is on npm.</p>
       </div>
-      <div class="actions">
-        <a class="btn btn-primary" href="#install">Build from source</a>
-        <a class="btn" href="https://github.com/all3n2601/deskhand-mcp">View on GitHub</a>
-      </div>
-      <div class="command">
-        <pre id="hero-cmd"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
-        <button type="button" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
-      </div>
-      <p class="fineprint">Replace <code>/path/to/deskhand</code> with the absolute path of the binary you built. Build from source first: there are no release binaries yet and nothing is on npm. <a href="#install">Install steps</a>.</p>
-      <figure class="shots" id="hero-shots">
-        <img class="shot shot-wide" src="img/capture-textedit.png" width="1172" height="420" alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." fetchpriority="high">
-        <img class="shot shot-tall" src="img/capture-calculator.png" width="460" height="816" alt="The macOS Calculator window with 12×34 on the last-expression line and 408 on the display." fetchpriority="high">
-        <figcaption>Real captures, not illustrations. On 29 November 2026 Deskhand wrote the line into a new TextEdit document and worked out 12×34 in Calculator by pressing its buttons by element id. Both apps were opened in the background, and a list of running apps taken afterwards still showed T3 Code in front.</figcaption>
+
+      <figure class="product" id="hero-shots">
+        <div class="window">
+          <div class="window-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="window-title">desktop, 29 November 2026</span><span class="window-tag">background</span></div>
+          <div class="stage">
+            <div class="stage-shot stage-textedit">
+              <img src="img/capture-textedit.png" width="1172" height="420" alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." fetchpriority="high">
+              <span class="float-chip chip-ok" aria-hidden="true"><b>edit_text</b> verified</span>
+            </div>
+            <div class="stage-shot stage-calc">
+              <img src="img/capture-calculator.png" width="460" height="816" alt="The macOS Calculator window with 12×34 on the last-expression line and 408 on the display." fetchpriority="high">
+              <span class="float-chip chip-act" aria-hidden="true"><b>click e23</b> AXPress</span>
+            </div>
+          </div>
+        </div>
+        <figcaption class="fig"><span class="fig-n">fig. 1</span> Real captures, not illustrations. On 29 November 2026 both apps were opened in the background; a list of running apps taken afterwards still showed T3 Code in front.</figcaption>
       </figure>
     </section>
 
-    <!-- 2b. How it works -->
-    <section id="how" class="reveal" aria-labelledby="how-title">
-      <h2 id="how-title">Look. Act. Verify.</h2>
-      <p>Three steps, repeated for every action. On macOS, none of them needs your pointer.</p>
-      <ol class="steps">
-        <li class="step reveal">
-          <span class="step-n" aria-hidden="true">1</span>
-          <h3>Look</h3>
-          <p><code>get_app_state</code> reads an app through its accessibility tree, and the agent works from element ids instead of screen coordinates.</p>
-          <div class="step-vis" aria-hidden="true"><span class="eid">e3</span><span class="eid">e7</span><span class="eid is-hot">e12</span><span class="eid">e15</span></div>
+    <!-- How it works -->
+    <section id="how" class="section reveal" aria-labelledby="how-title">
+      <div class="section-head">
+        <p class="label">How it works</p>
+        <h2 id="how-title">Look. Act. Verify.</h2>
+        <p class="sub">Repeated for every action. On macOS, none of it needs your pointer.</p>
+      </div>
+      <ol class="loop">
+        <li>
+          <span class="loop-n">01 look</span>
+          <kbd class="tool-key">get_app_state</kbd>
+          <p>Reads the app's accessibility tree. Every control gets an element id.</p>
         </li>
-        <li class="step reveal">
-          <span class="step-n" aria-hidden="true">2</span>
-          <h3>Act</h3>
-          <p>Click, type or set a value by element id. On macOS the event goes to one app's window, so your pointer and frontmost app stay put.</p>
-          <div class="step-vis" aria-hidden="true"><code>click <b>e12</b></code></div>
+        <li>
+          <span class="loop-n">02 act</span>
+          <kbd class="tool-key">click e12</kbd>
+          <p>Acts by id. On macOS your pointer and frontmost app stay put.</p>
         </li>
-        <li class="step reveal">
-          <span class="step-n" aria-hidden="true">3</span>
-          <h3>Verify</h3>
-          <p><code>edit_text</code> reads the value back before it reports success, and a failure comes back with an <code>error_code</code> the agent can branch on.</p>
-          <div class="step-vis" aria-hidden="true"><code class="ok">verified: value is now …</code></div>
+        <li>
+          <span class="loop-n">03 verify</span>
+          <kbd class="tool-key">edit_text</kbd>
+          <p>Reads the value back before it reports success.</p>
         </li>
       </ol>
     </section>
 
-    <!-- 3. A tool call, live -->
-    <section id="live" class="reveal" aria-labelledby="live-title">
-      <h2 id="live-title">Tool results, quoted from the README</h2>
-      <p>The result lines below are quoted from the README, where they were recorded from the built server on 28 November 2026. The prompt lines only name the tools that produced them.</p>
-      <pre id="terminal" class="terminal" tabindex="0" role="group" aria-label="Terminal output: example tool calls and results, scrollable"><span class="line"><span class="prompt">&gt;</span> get_app_state</span>
+    <!-- Tool results -->
+    <section id="live" class="section reveal" aria-labelledby="live-title">
+      <div class="section-head">
+        <p class="label">Transcript</p>
+        <h2 id="live-title">Tool results, quoted from the README</h2>
+        <p class="sub">Recorded from the built server on 28 November 2026. The prompt lines only name the tools.</p>
+      </div>
+      <div class="term-window">
+        <div class="window-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="window-title">deskhand, stdio</span><span class="window-tag">README</span></div>
+        <pre id="terminal" class="terminal" tabindex="0" role="group" aria-label="Terminal output: example tool calls and results, scrollable"><span class="line"><span class="prompt">&gt;</span> get_app_state</span>
 <span class="line"><span class="prompt">&gt;</span> edit_text</span>
 <span class="line out">appended to e3 via accessibility; verified: value is now "hello  world"</span>
 <span class="line dim"># with COMPUTER_USE_BACKGROUND_ONLY=1</span>
 <span class="line"><span class="prompt">&gt;</span> activate_app</span>
 <span class="line out err">error: foreground_required: background-only mode refused to activate an app…</span></pre>
+      </div>
     </section>
 
-    <!-- 4. Why it is different -->
-    <section id="why" class="reveal" aria-labelledby="why-title">
-      <h2 id="why-title">What sets it apart</h2>
-      <p>These are properties of Deskhand that were checked in this repository and on this Mac (see <a href="#limits">the limits</a>). No other computer-use server was built or run, so there are no head-to-head claims against any of them.</p>
-      <div class="features">
-        <article class="feature reveal">
-          <div class="feature-copy">
-            <h3>Works in windows you aren't looking at (macOS)</h3>
-            <p>Actions go through accessibility or events addressed to one app's window. Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
-            <p class="proof">Re-run on 29 November 2026: <code>edit_text</code> returned <code>appended to e3 via accessibility; verified: value is now "Deskhand wrote this line into a window you were not looking at."</code> and a list of running apps taken afterwards still showed T3 Code in front.</p>
-          </div>
-          <figure class="feature-vis">
-            <img src="img/capture-textedit.png" width="1172" height="420" alt="The TextEdit window the agent wrote into, holding the appended line." loading="lazy">
-            <figcaption>The TextEdit window the agent wrote into. Window-only capture.</figcaption>
-          </figure>
-        </article>
-        <article class="feature reveal">
-          <div class="feature-copy">
-            <h3>Acts by element id, not by pixel</h3>
-            <p><code>get_app_state</code> reads an app's accessibility tree and gives every control an id. <code>run_steps</code> runs a list of known actions in one call and stops at the first failure.</p>
-            <p class="proof">Calculator, 29 November 2026: seven steps, pressed by id with <code>AXPress</code> (<code>AC</code>, <code>1</code>, <code>2</code>, <code>×</code>, <code>3</code>, <code>4</code>, <code>=</code>). The display read back <code>408</code>.</p>
-          </div>
-          <figure class="feature-vis feature-vis-tall">
-            <img src="img/capture-calculator.png" width="460" height="816" alt="The Calculator window after the agent pressed its buttons: 12×34 above 408." loading="lazy">
-            <figcaption>Calculator after the run. It was opened and driven in the background.</figcaption>
-          </figure>
-        </article>
-        <article class="feature reveal">
-          <div class="feature-copy">
-            <h3>Policy you control</h3>
-            <p>A <code>policy.json</code> can block apps and sites. Checked live: a blocked app made <code>get_app_state</code>, <code>screenshot</code> and <code>activate_app</code> all return <code>policy_blocked</code>, and an invalid policy file blocked everything instead of being ignored.</p>
-            <p class="proof">It is a guard rail for an agent that follows its instructions, not a sandbox.</p>
-          </div>
-          <div class="feature-vis fx-policy" role="group" aria-label="Results quoted from the README for a blocked app">
-            <div class="pol-head">blocked app · quoted from the README</div>
-            <div class="pol-row"><code>get_app_state</code><i>policy_blocked</i></div>
-            <div class="pol-row"><code>screenshot</code><i>policy_blocked</i></div>
-            <div class="pol-row"><code>activate_app</code><i>policy_blocked</i></div>
-          </div>
-        </article>
+    <!-- Why it is different -->
+    <section id="why" class="section reveal" aria-labelledby="why-title">
+      <div class="section-head">
+        <p class="label">Why Deskhand</p>
+        <h2 id="why-title">What sets it apart</h2>
+        <p class="sub">Checked in this repository, on this Mac. No other computer-use server was run, so no head-to-head claims.</p>
       </div>
 
-      <h3>And more</h3>
-      <ul class="cards">
-        <li class="card reveal">
-          <h3>Zen as well as Chrome</h3>
-          <p>The same <code>browser_*</code> tools drive Zen on macOS through a Zen add-on. <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.10.0 (28 November 2026).</p>
+      <div id="feature-tabs" class="explorer">
+        <div class="ex-side">
+          <div class="tab-list" data-label="Features" data-orientation="vertical">
+            <button type="button" class="tab ex-tab" id="ftab-bg" data-panel="fpanel-bg"><span class="ex-title">Works in windows you aren't looking at <span class="tag">macOS</span></span><span class="ex-desc" aria-hidden="true">Actions go through accessibility or events addressed to one app's window.</span></button>
+            <button type="button" class="tab ex-tab" id="ftab-id" data-panel="fpanel-id"><span class="ex-title">Acts by element id, not by pixel</span><span class="ex-desc" aria-hidden="true">Every control gets an id; <code>run_steps</code> runs known actions in one call and stops at the first failure.</span></button>
+            <button type="button" class="tab ex-tab" id="ftab-policy" data-panel="fpanel-policy"><span class="ex-title">Policy you control</span><span class="ex-desc" aria-hidden="true">A <code>policy.json</code> can block apps and sites.</span></button>
+          </div>
+          <p class="ex-keys" aria-hidden="true"><kbd>&uarr;</kbd><kbd>&darr;</kbd> to switch</p>
+        </div>
+        <div class="ex-panels">
+          <div class="tab-panel ex-panel" id="fpanel-bg">
+            <h3 class="ex-panel-title">Works in windows you aren't looking at (macOS)</h3>
+            <p class="ex-panel-desc">Actions go through accessibility or events addressed to one app's window.</p>
+            <figure class="ex-vis">
+              <div class="ex-stage">
+                <div class="ex-shot ex-shot-wide">
+                  <img src="img/capture-textedit.png" width="1172" height="420" alt="The TextEdit window the agent wrote into, holding the appended line." loading="lazy">
+                  <span class="float-chip chip-ok" aria-hidden="true"><b>edit_text</b> verified</span>
+                </div>
+              </div>
+              <figcaption class="fig"><span class="fig-n">fig. 2</span> The TextEdit window the agent wrote into. Window-only capture.</figcaption>
+            </figure>
+            <details class="evidence">
+              <summary>Evidence</summary>
+              <p>Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
+              <p>Re-run on 29 November 2026: <code>edit_text</code> returned <code>appended to e3 via accessibility; verified: value is now "Deskhand wrote this line into a window you were not looking at."</code> and a list of running apps taken afterwards still showed T3 Code in front.</p>
+            </details>
+          </div>
+          <div class="tab-panel ex-panel" id="fpanel-id">
+            <h3 class="ex-panel-title">Acts by element id, not by pixel</h3>
+            <p class="ex-panel-desc"><code>get_app_state</code> gives every control an id; <code>run_steps</code> runs known actions in one call and stops at the first failure.</p>
+            <figure class="ex-vis">
+              <div class="ex-stage">
+                <div class="ex-shot ex-shot-tall">
+                  <img src="img/capture-calculator.png" width="460" height="816" alt="The Calculator window after the agent pressed its buttons: 12×34 above 408." loading="lazy">
+                  <span class="float-chip chip-act" aria-hidden="true"><b>click e23</b> AXPress</span>
+                  <span class="float-chip chip-ok chip-low" aria-hidden="true"><b>read back</b> 408</span>
+                </div>
+              </div>
+              <figcaption class="fig"><span class="fig-n">fig. 3</span> Calculator after the run. It was opened and driven in the background.</figcaption>
+            </figure>
+            <details class="evidence">
+              <summary>Evidence</summary>
+              <p>Calculator, 29 November 2026: seven steps, pressed by id with <code>AXPress</code> (<code>AC</code>, <code>1</code>, <code>2</code>, <code>×</code>, <code>3</code>, <code>4</code>, <code>=</code>). The display read back <code>408</code>.</p>
+            </details>
+          </div>
+          <div class="tab-panel ex-panel" id="fpanel-policy">
+            <h3 class="ex-panel-title">Policy you control</h3>
+            <p class="ex-panel-desc">A <code>policy.json</code> can block apps and sites.</p>
+            <figure class="ex-vis">
+              <div class="ex-stage">
+                <div class="policy" role="group" aria-label="Results quoted from the README for a blocked app">
+                  <div class="policy-head"><span>blocked app</span><span>quoted from the README</span></div>
+                  <div class="policy-row"><code>get_app_state</code><i>policy_blocked</i></div>
+                  <div class="policy-row"><code>screenshot</code><i>policy_blocked</i></div>
+                  <div class="policy-row"><code>activate_app</code><i>policy_blocked</i></div>
+                </div>
+              </div>
+              <figcaption class="fig"><span class="fig-n">fig. 4</span> A guard rail for an agent that follows its instructions, not a sandbox.</figcaption>
+            </figure>
+            <details class="evidence">
+              <summary>Evidence</summary>
+              <p>Checked live: a blocked app made <code>get_app_state</code>, <code>screenshot</code> and <code>activate_app</code> all return <code>policy_blocked</code>, and an invalid policy file blocked everything instead of being ignored.</p>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <h3 class="bento-title">And more</h3>
+      <ul class="bento">
+        <li class="card card-wide">
+          <h4>Zen as well as Chrome</h4>
+          <p>The same <code>browser_*</code> tools drive Zen on macOS through a Zen add-on.</p>
+          <div class="mini-table" aria-hidden="true">
+            <span class="mini-date">deskhand doctor · 28 Nov 2026</span>
+            <span><b>chrome</b><i>connected</i>0.10.0</span>
+            <span><b>zen</b><i>connected</i>0.10.0</span>
+          </div>
+          <details class="evidence">
+            <summary>Evidence</summary>
+            <p><code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.10.0 (28 November 2026).</p>
+          </details>
         </li>
-        <li class="card reveal">
-          <h3>Strict background-only mode</h3>
-          <p>With <code>COMPUTER_USE_BACKGROUND_ONLY=1</code> the server refuses foreground handoffs. Checked live: <code>activate_app</code> returned <code>error: foreground_required: background-only mode refused to activate an app…</code>.</p>
+        <li class="card">
+          <h4>Strict background-only mode</h4>
+          <p>The server refuses foreground handoffs.</p>
+          <code class="card-code">COMPUTER_USE_BACKGROUND_ONLY=1</code>
+          <details class="evidence">
+            <summary>Evidence</summary>
+            <p>Checked live: <code>activate_app</code> returned <code>error: foreground_required: background-only mode refused to activate an app…</code>.</p>
+          </details>
         </li>
-        <li class="card reveal">
-          <h3>Machine-readable errors</h3>
-          <p>Results carry <code>structuredContent</code> with an <code>error_code</code> (seen live: <code>policy_blocked</code>, <code>foreground_required</code>, <code>not_found</code>), so an agent can branch without parsing prose.</p>
+        <li class="card">
+          <h4>Machine-readable errors</h4>
+          <p>Results carry <code>structuredContent</code> with an <code>error_code</code>, so an agent can branch without parsing prose.</p>
+          <p class="card-codes"><span class="mono-dim">seen live</span> <code>policy_blocked</code> <code>foreground_required</code> <code>not_found</code></p>
         </li>
-        <li class="card reveal">
-          <h3>Verified edits</h3>
-          <p><code>edit_text</code> reads the value back. Checked live: <code>appended to e3 via accessibility; verified: value is now "hello  world"</code>.</p>
+        <li class="card">
+          <h4>Verified edits</h4>
+          <p><code>edit_text</code> reads the value back before it reports success.</p>
+          <details class="evidence">
+            <summary>Evidence</summary>
+            <p>Checked live: <code>appended to e3 via accessibility; verified: value is now "hello  world"</code>.</p>
+          </details>
         </li>
-        <li class="card reveal">
-          <h3>One shared runtime for many sessions</h3>
-          <p>A per-user broker multiplexes every agent session onto one worker and one browser bridge. The broker test suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation and idle shutdown.</p>
+        <li class="card">
+          <h4>One shared runtime</h4>
+          <p>A per-user broker multiplexes every agent session onto one worker and one browser bridge.</p>
+          <details class="evidence">
+            <summary>Evidence</summary>
+            <p>The broker test suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation and idle shutdown.</p>
+          </details>
         </li>
-        <li class="card reveal">
-          <h3>Identical tool surface per platform</h3>
-          <p><code>scripts/check-tool-parity.mjs</code> passes: 50 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
+        <li class="card card-wide">
+          <h4>Identical tool surface per platform</h4>
+          <p>Same order, text and schema. The 4 macOS-only tools are left out of Windows and Linux.</p>
+          <div class="parity" aria-hidden="true">
+            <span class="parity-row"><b>macOS</b><span class="bar" style="--n:50"></span><i>50</i></span>
+            <span class="parity-row"><b>Win / Linux</b><span class="bar" style="--n:46"></span><i>46</i></span>
+          </div>
+          <details class="evidence">
+            <summary>Evidence</summary>
+            <p><code>scripts/check-tool-parity.mjs</code> passes: 50 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
+          </details>
         </li>
-        <li class="card reveal">
-          <h3>A health check that names the fault</h3>
-          <p><code>deskhand doctor</code> prints permissions, bridge state, extension capabilities and versions, and native hosts as JSON.</p>
+        <li class="card">
+          <h4>A health check that names the fault</h4>
+          <p>Permissions, bridge state, extension capabilities and versions, and native hosts, as JSON.</p>
+          <code class="card-code">deskhand doctor</code>
         </li>
       </ul>
     </section>
 
-    <!-- 5. Tools -->
-    <section id="tools" class="reveal" aria-labelledby="tools-title">
-      <h2 id="tools-title">Tools (50)</h2>
-      <p>macOS lists 50 tools. The Rust server lists 46: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code> and <code>file_picker_choose</code> are macOS only. Both lists were read from <code>tools/list</code> of the built binaries.</p>
-      <div id="tool-filter" class="tool-filter" role="group" aria-label="Filter tools by area">
-        <button type="button" data-area="All" aria-pressed="true">All</button>
-        <button type="button" data-area="See" aria-pressed="false">See</button>
-        <button type="button" data-area="Act" aria-pressed="false">Act</button>
-        <button type="button" data-area="Clipboard" aria-pressed="false">Clipboard</button>
-        <button type="button" data-area="Browser" aria-pressed="false">Browser</button>
-        <button type="button" data-area="File picker" aria-pressed="false">File picker</button>
+    <!-- Tools -->
+    <section id="tools" class="section reveal" aria-labelledby="tools-title">
+      <div class="section-head">
+        <p class="label">Tools</p>
+        <h2 id="tools-title">Tools (50)</h2>
+        <p class="sub">Read from <code>tools/list</code> of the built binaries. The Rust server lists 46.</p>
       </div>
-      <ul id="tool-grid" class="tool-grid">
+      <div class="tools-panel">
+        <div class="tools-summary">
+          <p class="big-n" aria-hidden="true">50</p>
+          <p class="big-n-label">tools on macOS</p>
+          <ul class="area-counts" aria-label="Tools per area">
+            <li style="--n:9" data-area="See"><span>See</span><b>9</b></li>
+            <li style="--n:18" data-area="Act"><span>Act</span><b>18</b></li>
+            <li style="--n:2" data-area="Clipboard"><span>Clipboard</span><b>2</b></li>
+            <li style="--n:19" data-area="Browser"><span>Browser</span><b>19</b></li>
+            <li style="--n:2" data-area="File picker"><span>File picker</span><b>2</b></li>
+          </ul>
+        </div>
+        <div class="tools-main">
+          <div id="tool-filter" class="tool-filter" role="group" aria-label="Filter tools by area">
+            <button type="button" data-area="All" aria-pressed="true">All</button>
+            <button type="button" data-area="See" aria-pressed="false">See</button>
+            <button type="button" data-area="Act" aria-pressed="false">Act</button>
+            <button type="button" data-area="Clipboard" aria-pressed="false">Clipboard</button>
+            <button type="button" data-area="Browser" aria-pressed="false">Browser</button>
+            <button type="button" data-area="File picker" aria-pressed="false">File picker</button>
+          </div>
+          <ul id="tool-grid" class="tool-grid">
             <li class="chip" data-area="See">list_apps</li>
             <li class="chip" data-area="See">get_app_state</li>
             <li class="chip" data-area="See">observe_app</li>
@@ -217,9 +326,9 @@
             <li class="chip" data-area="Act">edit_text</li>
             <li class="chip" data-area="Act">select_text</li>
             <li class="chip" data-area="Act">press_key</li>
-            <li class="chip" data-area="Act">manage_window</li>
+            <li class="chip" data-area="Act" data-macos>manage_window</li>
             <li class="chip" data-area="Act">media_control</li>
-            <li class="chip" data-area="Act">menu_action</li>
+            <li class="chip" data-area="Act" data-macos>menu_action</li>
             <li class="chip" data-area="Act">activate_app</li>
             <li class="chip" data-area="Act">wait</li>
             <li class="chip" data-area="Act">run_steps</li>
@@ -244,211 +353,283 @@
             <li class="chip" data-area="Browser">browser_press_key</li>
             <li class="chip" data-area="Browser">browser_frames</li>
             <li class="chip" data-area="Browser">browser_request_credentials</li>
-            <li class="chip" data-area="File picker">file_picker_state</li>
-            <li class="chip" data-area="File picker">file_picker_choose</li>
-      </ul>
-      <p class="note">Every result carries <code>structuredContent</code>. <code>run_steps</code> runs a list of known actions in one call and stops at the first failure; its test passes.</p>
+            <li class="chip" data-area="File picker" data-macos>file_picker_state</li>
+            <li class="chip" data-area="File picker" data-macos>file_picker_choose</li>
+          </ul>
+          <p class="note"><span class="mac-key" aria-hidden="true">mac</span> macOS only: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code>, <code>file_picker_choose</code>. Every result carries <code>structuredContent</code>.</p>
+        </div>
+      </div>
     </section>
 
-    <!-- 6. Measurements -->
-    <section id="measurements" class="reveal" aria-labelledby="measurements-title">
-      <h2 id="measurements-title">Measurements</h2>
-      <p>Measured on 28 November 2026: MacBook Pro (Apple M4 Pro, 24 GB), macOS 27.0.1, release build of commit <code>8206eef</code>, called over stdio with the repository's own MCP client (<code>scripts/mcp-client.mjs</code>), directly to the binary and not through the broker. One warm-up call dropped, then 10 timed calls, median reported. Tokens are characters divided by 4.</p>
+    <!-- Measurements -->
+    <section id="measurements" class="section reveal" aria-labelledby="measurements-title">
+      <div class="section-head">
+        <p class="label">Measurements</p>
+        <h2 id="measurements-title">Three numbers, measured</h2>
+        <p class="sub">Median of 10 calls, Zen reads, 28 November 2026. Includes the round trip through the Zen extension and its native host.</p>
+      </div>
       <ul class="stats">
-        <li class="stat reveal">
-          <p class="stat-value"><span data-count="0.008">0.008</span> s</p>
-          <p class="stat-label"><code>browser_list_tabs</code>, <code>browser: "zen"</code>, <code>all: true</code>, 32 tabs. About 1.3K tokens.</p>
+        <li class="stat">
+          <p class="stat-value"><span data-count="0.008">0.008</span><small>s</small></p>
+          <p class="stat-tool"><code>browser_list_tabs</code></p>
+          <p class="stat-label"><code>browser: "zen"</code>, <code>all: true</code>, 32 tabs. About 1.3K tokens.</p>
         </li>
-        <li class="stat reveal">
-          <p class="stat-value"><span data-count="0.041">0.041</span> s</p>
-          <p class="stat-label"><code>browser_read</code>, Zen, the GitHub page of this repository in a background tab. About 5.1K tokens.</p>
+        <li class="stat">
+          <p class="stat-value"><span data-count="0.041">0.041</span><small>s</small></p>
+          <p class="stat-tool"><code>browser_read</code></p>
+          <p class="stat-label">Zen, the GitHub page of this repository in a background tab. About 5.1K tokens.</p>
         </li>
-        <li class="stat reveal">
-          <p class="stat-value"><span data-count="0.132">0.132</span> s</p>
-          <p class="stat-label"><code>browser_snapshot</code>, same tab. About 2.6K tokens.</p>
+        <li class="stat">
+          <p class="stat-value"><span data-count="0.132">0.132</span><small>s</small></p>
+          <p class="stat-tool"><code>browser_snapshot</code></p>
+          <p class="stat-label">Same tab. About 2.6K tokens.</p>
         </li>
       </ul>
-      <p class="note">Median of 10 calls, Zen reads, 28 November 2026. These include the round trip through the Zen extension and its native host.</p>
+      <details class="evidence method">
+        <summary>How it was measured</summary>
+        <p>Measured on 28 November 2026: MacBook Pro (Apple M4 Pro, 24 GB), macOS 27.0.1, release build of commit <code>8206eef</code>, called over stdio with the repository's own MCP client (<code>scripts/mcp-client.mjs</code>), directly to the binary and not through the broker. One warm-up call dropped, then 10 timed calls, median reported. Tokens are characters divided by 4.</p>
+      </details>
       <div class="not-measured">
         <h3>Not measured</h3>
-        <ul>
+        <ul class="warn-list">
           <li>Chrome browser tools (no Chrome window was open).</li>
           <li>Windows.</li>
           <li>Linux.</li>
           <li>Desktop reads of a large file list.</li>
-          <li>A Finder benchmark was attempted and abandoned: the Finder window opened on a different Space from the agent's window, so it was not reachable, and moving your Spaces to force it was not worth it.</li>
+          <li>A Finder benchmark: attempted and abandoned. The Finder window opened on a different Space from the agent's window, so it was not reachable, and moving your Spaces to force it was not worth it.</li>
         </ul>
-        <p>Earlier versions of the README had numbers for those cases and for other servers; they came from a different codebase and machine and have been removed.</p>
+        <p class="note">Earlier README numbers for these cases and for other servers came from a different codebase and machine, and were removed.</p>
       </div>
     </section>
 
-    <!-- 7. Install -->
-    <section id="install" class="reveal" aria-labelledby="install-title">
-      <h2 id="install-title">Install: build from source</h2>
-      <p class="callout">There are no release binaries yet, and nothing is on npm yet: there is no one-line install. The <code>deskhand</code> package on npm is an unrelated project, so do not install it from there. Build from a checkout.</p>
+    <!-- Install -->
+    <section id="install" class="section reveal" aria-labelledby="install-title">
+      <div class="section-head">
+        <p class="label">Install</p>
+        <h2 id="install-title">Install: build from source</h2>
+        <p class="callout">No release binaries yet, and nothing is on npm yet, so there is no one-line install. The <code>deskhand</code> package on npm is an unrelated project: do not install it from there.</p>
+      </div>
 
-      <h3>1. Build</h3>
-      <div class="command">
-        <pre id="cmd-build-macos" tabindex="0" role="group" aria-label="Command: macOS build, scrollable"><code># macOS (macOS 14+; Swift 5.9 or newer)
+      <ol class="stepper">
+        <li class="stepper-step">
+          <div class="stepper-head"><h3>Build</h3></div>
+          <div class="command">
+            <pre id="cmd-build-macos" tabindex="0" role="group" aria-label="Command: macOS build, scrollable"><code># macOS (macOS 14+; Swift 5.9 or newer)
 (cd macos &amp;&amp; swift build -c release)</code></pre>
-        <button type="button" data-copy="#cmd-build-macos" aria-label="Copy the macOS build commands">Copy</button>
-      </div>
-      <div class="command">
-        <pre id="cmd-build-rust" tabindex="0" role="group" aria-label="Command: Windows and Linux build, scrollable"><code># Windows / Linux (Rust 1.100, pinned in rust-toolchain.toml)
+            <button type="button" class="copy" data-copy="#cmd-build-macos" aria-label="Copy the macOS build commands">Copy</button>
+          </div>
+          <div class="command">
+            <pre id="cmd-build-rust" tabindex="0" role="group" aria-label="Command: Windows and Linux build, scrollable"><code># Windows / Linux (Rust 1.100, pinned in rust-toolchain.toml)
 (cd windows-linux &amp;&amp; cargo build --release)</code></pre>
-        <button type="button" data-copy="#cmd-build-rust" aria-label="Copy the Windows and Linux build commands">Copy</button>
-      </div>
-
-      <h3>2. Grant permissions and check the setup (macOS)</h3>
-      <div class="command">
-        <pre id="cmd-permissions" tabindex="0" role="group" aria-label="Command: permissions and doctor, scrollable"><code>macos/.build/release/deskhand request-permissions   # Accessibility and Screen Recording
+            <button type="button" class="copy" data-copy="#cmd-build-rust" aria-label="Copy the Windows and Linux build commands">Copy</button>
+          </div>
+        </li>
+        <li class="stepper-step">
+          <div class="stepper-head"><h3>Grant permissions and check the setup</h3><span class="tag">macOS</span></div>
+          <div class="command">
+            <pre id="cmd-permissions" tabindex="0" role="group" aria-label="Command: permissions and doctor, scrollable"><code>macos/.build/release/deskhand request-permissions   # Accessibility and Screen Recording
 macos/.build/release/deskhand doctor                # JSON report: permissions, bridges, extensions</code></pre>
-        <button type="button" data-copy="#cmd-permissions" aria-label="Copy the permission and doctor commands">Copy</button>
-      </div>
-
-      <h3>3. Register the binary with your agent</h3>
-      <p>Use its absolute path.</p>
-      <div id="install-tabs" class="tabs">
-        <div class="tab-list" data-label="Agent to register with">
-          <button type="button" class="tab" id="tab-claude" data-panel="panel-claude">Claude Code</button>
-          <button type="button" class="tab" id="tab-codex" data-panel="panel-codex">Codex</button>
-          <button type="button" class="tab" id="tab-cursor" data-panel="panel-cursor">Cursor</button>
-        </div>
-        <div class="tab-panel" id="panel-claude">
-          <h4 class="tab-panel-title">Claude Code</h4>
-          <p>Add <code>--scope user</code> to register it for every project.</p>
-          <div class="command">
-            <pre id="cmd-claude" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
-            <button type="button" data-copy="#cmd-claude" aria-label="Copy the Claude Code registration">Copy</button>
+            <button type="button" class="copy" data-copy="#cmd-permissions" aria-label="Copy the permission and doctor commands">Copy</button>
           </div>
-        </div>
-        <div class="tab-panel" id="panel-codex">
-          <h4 class="tab-panel-title">Codex</h4>
-          <p>In <code>~/.codex/config.toml</code>:</p>
-          <div class="command">
-            <pre id="cmd-codex" tabindex="0" role="group" aria-label="Config: Codex registration, scrollable"><code>[mcp_servers.deskhand]
+        </li>
+        <li class="stepper-step">
+          <div class="stepper-head"><h3>Register the binary with your agent</h3><span class="hint">use its absolute path</span></div>
+          <div id="install-tabs" class="tabs">
+            <div class="tab-list" data-label="Agent to register with">
+              <button type="button" class="tab" id="tab-claude" data-panel="panel-claude">Claude Code</button>
+              <button type="button" class="tab" id="tab-codex" data-panel="panel-codex">Codex</button>
+              <button type="button" class="tab" id="tab-cursor" data-panel="panel-cursor">Cursor</button>
+            </div>
+            <div class="tab-panel" id="panel-claude">
+              <h4 class="tab-panel-title">Claude Code</h4>
+              <p>Add <code>--scope user</code> to register it for every project.</p>
+              <div class="command">
+                <pre id="cmd-claude" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
+                <button type="button" class="copy" data-copy="#cmd-claude" aria-label="Copy the Claude Code registration">Copy</button>
+              </div>
+            </div>
+            <div class="tab-panel" id="panel-codex">
+              <h4 class="tab-panel-title">Codex</h4>
+              <p>In <code>~/.codex/config.toml</code>:</p>
+              <div class="command">
+                <pre id="cmd-codex" tabindex="0" role="group" aria-label="Config: Codex registration, scrollable"><code>[mcp_servers.deskhand]
 command = "/path/to/deskhand"</code></pre>
-            <button type="button" data-copy="#cmd-codex" aria-label="Copy the Codex registration">Copy</button>
+                <button type="button" class="copy" data-copy="#cmd-codex" aria-label="Copy the Codex registration">Copy</button>
+              </div>
+            </div>
+            <div class="tab-panel" id="panel-cursor">
+              <h4 class="tab-panel-title">Cursor</h4>
+              <p>In <code>~/.cursor/mcp.json</code>:</p>
+              <div class="command">
+                <pre id="cmd-cursor" tabindex="0" role="group" aria-label="Config: Cursor registration, scrollable"><code>{ "mcpServers": { "deskhand": { "command": "/path/to/deskhand" } } }</code></pre>
+                <button type="button" class="copy" data-copy="#cmd-cursor" aria-label="Copy the Cursor registration">Copy</button>
+              </div>
+            </div>
           </div>
-        </div>
-        <div class="tab-panel" id="panel-cursor">
-          <h4 class="tab-panel-title">Cursor</h4>
-          <p>In <code>~/.cursor/mcp.json</code>:</p>
-          <div class="command">
-            <pre id="cmd-cursor" tabindex="0" role="group" aria-label="Config: Cursor registration, scrollable"><code>{ "mcpServers": { "deskhand": { "command": "/path/to/deskhand" } } }</code></pre>
-            <button type="button" data-copy="#cmd-cursor" aria-label="Copy the Cursor registration">Copy</button>
-          </div>
-        </div>
-      </div>
+        </li>
+      </ol>
 
-      <h3>Browser control: Chrome and Zen</h3>
-      <ul>
-        <li><strong>Chrome:</strong> load <code>chrome-extension/</code> as an unpacked extension, then run <code>deskhand install-native-host</code> (or <code>sh chrome-extension/install.sh</code>; <code>COMPUTER_USE_PATH</code> points it at the binary).</li>
-        <li><strong>Zen:</strong> run <code>deskhand install-native-host</code>, then load <code>firefox-extension/manifest.json</code> from <code>about:debugging#/runtime/this-firefox</code>. A temporary add-on disappears when Zen restarts; a permanent install needs a Mozilla-signed build, which does not exist yet.</li>
-      </ul>
-      <p class="note">The browser install steps were not re-run from scratch for the README; both extensions were already installed and connected. <a href="https://github.com/all3n2601/deskhand-mcp/blob/main/docs/browser-tools.md">More detail</a>.</p>
+      <div class="browsers">
+        <h3>Browser control: Chrome and Zen</h3>
+        <div class="browser-grid">
+          <div class="browser-card">
+            <h4>Chrome</h4>
+            <p>Load <code>chrome-extension/</code> as an unpacked extension, then run <code>deskhand install-native-host</code> (or <code>sh chrome-extension/install.sh</code>; <code>COMPUTER_USE_PATH</code> points it at the binary).</p>
+          </div>
+          <div class="browser-card">
+            <h4>Zen</h4>
+            <p>Run <code>deskhand install-native-host</code>, then load <code>firefox-extension/manifest.json</code> from <code>about:debugging#/runtime/this-firefox</code>. A temporary add-on disappears when Zen restarts; a permanent install needs a Mozilla-signed build, which does not exist yet.</p>
+          </div>
+        </div>
+        <p class="note">These browser steps were not re-run from scratch for the README; both extensions were already installed and connected. <a href="https://github.com/all3n2601/deskhand-mcp/blob/main/docs/browser-tools.md">More detail</a>.</p>
+      </div>
     </section>
 
-    <!-- 7b. FAQ -->
-    <section id="faq" class="reveal" aria-labelledby="faq-title">
-      <h2 id="faq-title">Questions before you build it</h2>
+    <!-- FAQ -->
+    <section id="faq" class="section reveal" aria-labelledby="faq-title">
+      <div class="section-head">
+        <p class="label">FAQ</p>
+        <h2 id="faq-title">Questions before you build it</h2>
+      </div>
       <div class="faq">
-        <div class="qa reveal">
+        <div class="qa">
           <h3>Is there a download?</h3>
-          <p>Not yet. There are no release binaries and nothing is on npm, so you build from a checkout. The <code>deskhand</code> package on npm is an unrelated project.</p>
+          <p>Not yet: no release binaries and nothing on npm, so build from a checkout. The <code>deskhand</code> npm package is unrelated.</p>
         </div>
-        <div class="qa reveal">
+        <div class="qa">
           <h3>What does it need permission for?</h3>
-          <p>On macOS, Accessibility and Screen Recording. <code>deskhand request-permissions</code> asks for them and <code>deskhand doctor</code> reports what is missing, as JSON.</p>
+          <p>On macOS, Accessibility and Screen Recording. <code>deskhand request-permissions</code> asks; <code>deskhand doctor</code> reports what is missing, as JSON.</p>
         </div>
-        <div class="qa reveal">
+        <div class="qa">
           <h3>Which agents can use it?</h3>
-          <p>Any MCP client over stdio. The README names Claude Code, Codex, T3 Code and Cursor, and the install section shows registrations for Claude Code, Codex and Cursor.</p>
+          <p>Any MCP client over stdio. The README names Claude Code, Codex, T3 Code and Cursor.</p>
         </div>
-        <div class="qa reveal">
+        <div class="qa">
           <h3>Will it move my mouse?</h3>
-          <p>On macOS, not in the checks run here: the pointer and frontmost app were identical before and after. A coordinate click without <code>app</code> lands on the window under that point. The source says Linux pointer input moves the real pointer.</p>
+          <p>On macOS, not in the checks run here. The source says Linux pointer input moves the real pointer.</p>
         </div>
-        <div class="qa reveal">
+        <div class="qa">
           <h3>Does it work on Windows and Linux?</h3>
-          <p>The Rust server builds and its 196 unit tests pass on a Mac. It was not run on a real Windows or Linux desktop, so that is unverified. It lists 46 tools; four are macOS only.</p>
+          <p>The Rust server builds and its 196 unit tests pass on a Mac. Real desktops: unverified. It lists 46 tools.</p>
         </div>
-        <div class="qa reveal">
+        <div class="qa">
           <h3>Can I keep it away from some apps?</h3>
-          <p>Yes: a <code>policy.json</code> can block apps and sites. It is a guard rail for an agent that follows its instructions, not a sandbox.</p>
+          <p>Yes: a <code>policy.json</code> can block apps and sites. It is a guard rail, not a sandbox.</p>
         </div>
-        <div class="qa reveal">
+        <div class="qa">
           <h3>What about passwords?</h3>
           <p><code>browser_request_credentials</code> exists so a password never passes through the conversation.</p>
         </div>
       </div>
     </section>
 
-    <!-- 8. Honest limits -->
-    <section id="limits" class="reveal" aria-labelledby="limits-title">
-      <h2 id="limits-title">Honest limits</h2>
-      <p>Found while verifying the README, on 28 November 2026. They are open, and not fixed.</p>
-
-      <h3>Known problems</h3>
-      <ul class="cards">
-        <li class="card reveal">
-          <h3>Zen page content through desktop tools</h3>
-          <p>In <code>deep-tools.e2e.mjs</code>, every check that reads or edits Zen page content through the desktop tools failed: <code>wait_for_state</code>, <code>get_media_state</code>, <code>media_control</code> and <code>edit_text</code> on a page in Zen. The window tree held only the window title (<code>windows=1</code>, no elements). The <code>browser_*</code> tools on the same browser worked in the measurements above, so use those for Zen page content. Whether this is a fault in Deskhand or a limit of Zen's accessibility tree when it is not the active app was not determined.</p>
-        </li>
-        <li class="card reveal">
-          <h3>Flaky TextEdit check</h3>
-          <p>"and closing it takes it away again" passed on one run and failed on the next.</p>
-        </li>
-        <li class="card reveal">
-          <h3>Chrome end-to-end test</h3>
-          <p><code>scripts/e2e-browser.mjs</code> failed on three Chrome for Testing builds, including the <code>chrome@stable</code> build CI downloads: the extension never connected, with the server reporting that Chrome's native host had not connected. The cause was not found, so the Chrome browser tools are verified here only by <code>doctor</code> reporting a connected extension, not by exercising them.</p>
-        </li>
-        <li class="card reveal">
-          <h3>Coordinate clicks without <code>app</code></h3>
-          <p>Coordinate actions given without an <code>app</code> are delivered to the window under that point. Observed live: <code>click</code> at (400, 400) with no <code>app</code> returned <code>clicked at (400, 400) in background</code>, so aim coordinates carefully, or pass <code>app</code>.</p>
-        </li>
-      </ul>
-
-      <h3>Not verified</h3>
-      <ul>
-        <li><strong>Windows and Linux on real desktops: not run.</strong> The Rust server builds and its 196 unit tests pass on a Mac, but how well it works alongside you there is unverified. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer.</li>
-        <li><strong>Install steps for Chrome and Zen from scratch: not run.</strong></li>
-        <li><code>ask</code> and the site rules in <code>policy.json</code> exist in the source and are documented in the policy header; they were not exercised in this verification run.</li>
-        <li><code>cargo clippy -D warnings</code> fails on the Mac used here with dead-code errors in platform-gated code. CI runs clippy on Ubuntu and Windows only.</li>
-        <li>The policy is a guard rail for an agent that follows its instructions, not a sandbox: a coordinate click lands wherever it points, and a whole-display screenshot shows every window.</li>
-      </ul>
+    <!-- Honest limits -->
+    <section id="limits" class="section reveal" aria-labelledby="limits-title">
+      <div class="section-head">
+        <p class="label">Limits</p>
+        <h2 id="limits-title">Honest limits</h2>
+        <p class="sub">Found while verifying the README, on 28 November 2026. Open, and not fixed.</p>
+      </div>
+      <div class="limits-grid">
+        <div class="limits-col">
+          <h3>Known problems</h3>
+          <ul class="warn-list">
+            <li>
+              <h4>Zen page content through desktop tools</h4>
+              <p>Every check that read or edited Zen page content through the desktop tools failed; the <code>browser_*</code> tools worked, so use those. Whether this is a fault in Deskhand or a limit of Zen's accessibility tree when it is not the active app was not determined.</p>
+              <details class="evidence">
+                <summary>Detail</summary>
+                <p>In <code>deep-tools.e2e.mjs</code>: <code>wait_for_state</code>, <code>get_media_state</code>, <code>media_control</code> and <code>edit_text</code> on a page in Zen. The window tree held only the window title (<code>windows=1</code>, no elements).</p>
+              </details>
+            </li>
+            <li>
+              <h4>Flaky TextEdit check</h4>
+              <p>"and closing it takes it away again" passed on one run and failed on the next.</p>
+            </li>
+            <li>
+              <h4>Chrome end-to-end test</h4>
+              <p><code>scripts/e2e-browser.mjs</code> failed on three Chrome for Testing builds: the extension never connected. The cause was not found, so the Chrome browser tools are verified only by <code>doctor</code> reporting a connected extension, not by exercising them.</p>
+              <details class="evidence">
+                <summary>Detail</summary>
+                <p>The builds included the <code>chrome@stable</code> build CI downloads; the server reported that Chrome's native host had not connected.</p>
+              </details>
+            </li>
+            <li>
+              <h4>Coordinate clicks without <code>app</code></h4>
+              <p>They are delivered to the window under that point. Aim carefully, or pass <code>app</code>.</p>
+              <details class="evidence">
+                <summary>Detail</summary>
+                <p>Observed live: <code>click</code> at (400, 400) with no <code>app</code> returned <code>clicked at (400, 400) in background</code>.</p>
+              </details>
+            </li>
+          </ul>
+        </div>
+        <div class="limits-col">
+          <h3>Not verified</h3>
+          <ul class="warn-list">
+            <li>
+              <h4>Windows and Linux on real desktops: not run.</h4>
+              <p>The Rust server builds and its 196 unit tests pass on a Mac, but how well it works alongside you there is unverified. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer.</p>
+            </li>
+            <li>
+              <h4>Install steps for Chrome and Zen from scratch: not run.</h4>
+            </li>
+            <li>
+              <h4><code>ask</code> and site rules in <code>policy.json</code></h4>
+              <p>They exist in the source and are documented in the policy header, but were not exercised in this verification run.</p>
+            </li>
+            <li>
+              <h4><code>cargo clippy -D warnings</code> on this Mac</h4>
+              <p>It fails with dead-code errors in platform-gated code. CI runs clippy on Ubuntu and Windows only.</p>
+            </li>
+            <li>
+              <h4>The policy is not a sandbox</h4>
+              <p>A coordinate click lands wherever it points, and a whole-display screenshot shows every window.</p>
+            </li>
+          </ul>
+        </div>
+      </div>
     </section>
 
-    <!-- 8b. Closing call to action -->
+    <!-- Closing call to action -->
     <section id="try" class="cta reveal" aria-labelledby="try-title">
+      <div class="cta-glow" aria-hidden="true"></div>
       <h2 id="try-title">Try it on your own desk.</h2>
-      <p>Build it from source, register it with your agent, then give it a task in a window you are not using.</p>
-      <div class="command">
+      <p class="sub">Build it, register it, then give it a task in a window you are not using.</p>
+      <div class="command command-hero">
+        <span class="cmd-sign" aria-hidden="true">$</span>
         <pre id="cmd-cta" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
-        <button type="button" data-copy="#cmd-cta" aria-label="Copy the claude mcp add command">Copy</button>
+        <button type="button" class="copy" data-copy="#cmd-cta" aria-label="Copy the claude mcp add command">Copy</button>
       </div>
       <div class="actions">
         <a class="btn btn-primary" href="#install">Build from source</a>
-        <a class="btn" href="https://github.com/all3n2601/deskhand-mcp#readme">Read the README</a>
+        <a class="btn btn-ghost" href="https://github.com/all3n2601/deskhand-mcp#readme">Read the README</a>
       </div>
     </section>
 
   </main>
 
-  <!-- 9. Footer -->
   <footer id="credits" class="site-footer">
-    <nav aria-label="Project links">
-      <ul class="footer-links">
-        <li><a href="https://github.com/all3n2601/deskhand-mcp#readme">README</a></li>
-        <li><a href="https://github.com/all3n2601/deskhand-mcp/tree/main/docs">Docs</a></li>
-        <li><a href="https://github.com/all3n2601/deskhand-mcp/blob/main/CONTRIBUTING.md">Contributing</a></li>
-        <li><a href="https://github.com/all3n2601/deskhand-mcp/blob/main/SECURITY.md">Security</a></li>
-        <li><a href="https://github.com/all3n2601/deskhand-mcp">Repository</a></li>
-      </ul>
-    </nav>
-    <p><strong>Thank you to Munim and <a href="https://github.com/munimtechnologies">Munim Technologies</a>.</strong> Deskhand exists because of <a href="https://github.com/munimtechnologies/munim-computer-use">Munim Computer Use</a>. The idea of a computer-use server that reads accessibility trees, works in the background and leaves the user's pointer alone, and a large part of the code that does it, are theirs. If Deskhand is useful to you, go and star the original.</p>
-    <p>Thanks also to <a href="https://github.com/shhivv/arc-cua">arc-cua</a> (MIT): on-screen pruning, dialog scoping, notification-based settling, OCR fallback, menu shortcuts and window parking follow its approach.</p>
-    <p>Deskhand is a modified version of an Apache-2.0 licensed work. Modifications are copyright 2026 the Deskhand contributors. Licensed under the Apache License 2.0; see <a href="https://github.com/all3n2601/deskhand-mcp/blob/main/LICENSE">LICENSE</a>.</p>
+    <div class="footer-top">
+      <a class="brand" href="#top">
+        <svg class="brand-mark" viewBox="0 0 128 128" width="22" height="22" aria-hidden="true" focusable="false"><rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bm)"/><path d="M47 24 L47 82 L60 70 L69 90 L78 86 L69 66 L86 66 Z" fill="#fff"/><rect x="30" y="96" width="68" height="9" rx="4.5" fill="#fff" fill-opacity="0.9"/></svg>
+        <span>Deskhand MCP</span>
+      </a>
+      <nav aria-label="Project links">
+        <ul class="footer-links">
+          <li><a href="https://github.com/all3n2601/deskhand-mcp#readme">README</a></li>
+          <li><a href="https://github.com/all3n2601/deskhand-mcp/tree/main/docs">Docs</a></li>
+          <li><a href="https://github.com/all3n2601/deskhand-mcp/blob/main/CONTRIBUTING.md">Contributing</a></li>
+          <li><a href="https://github.com/all3n2601/deskhand-mcp/blob/main/SECURITY.md">Security</a></li>
+          <li><a href="https://github.com/all3n2601/deskhand-mcp">Repository</a></li>
+        </ul>
+      </nav>
+    </div>
+    <div class="credits">
+      <p><strong>Thank you to Munim and <a href="https://github.com/munimtechnologies">Munim Technologies</a>.</strong> Deskhand exists because of <a href="https://github.com/munimtechnologies/munim-computer-use">Munim Computer Use</a>. The idea of a computer-use server that reads accessibility trees, works in the background and leaves the user's pointer alone, and a large part of the code that does it, are theirs. If Deskhand is useful to you, go and star the original.</p>
+      <p>Thanks also to <a href="https://github.com/shhivv/arc-cua">arc-cua</a> (MIT): on-screen pruning, dialog scoping, notification-based settling, OCR fallback, menu shortcuts and window parking follow its approach.</p>
+      <p>Deskhand is a modified version of an Apache-2.0 licensed work. Modifications are copyright 2026 the Deskhand contributors. Licensed under the Apache License 2.0; see <a href="https://github.com/all3n2601/deskhand-mcp/blob/main/LICENSE">LICENSE</a>.</p>
+    </div>
   </footer>
 </body>
 </html>

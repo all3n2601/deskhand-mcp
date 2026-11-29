@@ -20,7 +20,7 @@ const NUMBERS = ['0.008', '0.041', '0.132'];
 const AREAS = ['See', 'Act', 'Clipboard', 'Browser', 'File picker'];
 const MAX_BYTES = 400_000;
 const SECTION_IDS = ['top', 'how', 'live', 'why', 'tools', 'measurements', 'install', 'faq', 'limits', 'try', 'credits'];
-const HOOK_IDS = ['hero-shots', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'theme-toggle'];
+const HOOK_IDS = ['hero-shots', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'feature-tabs', 'theme-toggle'];
 const TERMINAL_LINES = [
   'get_app_state',
   'edit_text',
@@ -425,6 +425,23 @@ const pageText = collapse(textOf(html));
   check(pres[0]?.includes(INSTALL_CMD), 'Claude Code panel must hold the claude mcp add command');
   check(/\[mcp_servers\.deskhand\][\s\S]*command = "\/path\/to\/deskhand"/.test(pres[1] ?? ''), 'Codex panel must hold the [mcp_servers.deskhand] snippet');
   check(/"mcpServers"[\s\S]*"deskhand"[\s\S]*"command": "\/path\/to\/deskhand"/.test(pres[2] ?? ''), 'Cursor panel must hold the mcpServers snippet');
+}
+
+// feature explorer: the same no-script contract as the install tabs. Plain buttons
+// and stacked panels in the static HTML, none hidden; site.js adds the semantics.
+{
+  const ex = elementById(html, 'feature-tabs');
+  const inner = ex ? ex.inner : '';
+  check(!!ex, '#feature-tabs is missing');
+  check(!/\b(role|aria-selected|aria-controls|aria-labelledby)=|tabindex=["']?-1/.test(inner.replace(/<div class="policy" role="group"/g, '<div class="policy"')), '#feature-tabs static HTML must not carry role, aria-selected, aria-controls, aria-labelledby or tabindex="-1" (site.js adds them)');
+  check(/class="tab-list"/.test(inner), '#feature-tabs needs a .tab-list container');
+  const buttons = [...inner.matchAll(/<button\b[^>]*data-panel="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+  check(buttons.length === 3, `#feature-tabs needs 3 tab buttons with data-panel, found ${buttons.length}`);
+  for (const id of buttons) {
+    const open = new RegExp(`<div\\b[^>]*\\sid="${id}"[^>]*>`).exec(inner);
+    check(!!open && /class="tab-panel\b/.test(open[0]), `#feature-tabs panel #${id} must exist inside the explorer with class "tab-panel"`);
+    check(!!open && !/\shidden\b/.test(open[0]), `#feature-tabs panel #${id} must not be hidden in the static HTML`);
+  }
 }
 
 // install snippets: pasted in sequence they must work from the repo root
