@@ -154,21 +154,251 @@ function initFeatureTabs(root) {
   setupTabs(root, root.querySelector('#feature-tabs'), null);
 }
 
-// ---- tool filter ----
+// ---- tools palette ----
+// The static HTML lists all 50 tools in #tool-grid, grouped by area, with each
+// tool's one-line description and example call in data attributes. This turns the
+// panel into a command palette: a search box (combobox) over a results listbox,
+// area tiles (#tool-filter), a detail pane, and "Show all 50" for the full list.
+// Until it has finished, the palette keeps its no-script look (CSS keys the
+// search UI on .is-enhanced, added last).
 
-function initToolFilter(root) {
-  const filter = root.querySelector('#tool-filter');
+function initPalette(root) {
+  const palette = root.querySelector('#palette');
   const grid = root.querySelector('#tool-grid');
-  if (!filter || !grid) return;
-  const buttons = Array.from(filter.querySelectorAll('button[data-area]'));
-  const chips = Array.from(grid.querySelectorAll('.chip'));
-  buttons.forEach((button) => {
-    button.addEventListener('click', () => {
-      const area = button.getAttribute('data-area');
-      buttons.forEach((b) => b.setAttribute('aria-pressed', b === button ? 'true' : 'false'));
-      chips.forEach((chip) => { chip.hidden = area !== 'All' && chip.getAttribute('data-area') !== area; });
+  const filter = root.querySelector('#tool-filter');
+  const input = root.querySelector('#tool-search');
+  const list = root.querySelector('#pal-results');
+  const detail = root.querySelector('#pal-detail');
+  const count = root.querySelector('#pal-count');
+  const empty = root.querySelector('#pal-empty');
+  const emptyQ = root.querySelector('#pal-empty-q');
+  if (!palette || !grid || !filter || !input || !list || !detail || !count || !empty) return;
+  const all = palette.querySelector('.pal-all');
+  const more = palette.querySelector('.pal-more');
+  const box = list.parentElement;
+
+  const tools = Array.from(grid.querySelectorAll('li.chip')).map((chip, i) => ({
+    i,
+    chip,
+    name: chip.textContent.trim(),
+    area: chip.getAttribute('data-area') || '',
+    desc: chip.getAttribute('data-desc') || '',
+    eg: chip.getAttribute('data-eg'),
+    note: chip.getAttribute('data-note'),
+    mac: chip.hasAttribute('data-macos'),
+    chrome: chip.hasAttribute('data-chrome'),
+    pick: chip.hasAttribute('data-pick'),
+  }));
+  if (!tools.length) return;
+  const total = tools.length;
+  const tiles = Array.from(filter.querySelectorAll('button[data-area]'));
+  let area = 'All';
+  let shown = [];
+  let active = -1;
+
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+
+  function compute() {
+    const q = input.value.trim().toLowerCase();
+    const pool = tools.filter((t) => area === 'All' || t.area === area);
+    if (!q) {
+      shown = area === 'All' ? pool.filter((t) => t.pick) : pool;
+      return q;
+    }
+    const qn = q.replace(/\s+/g, '_');
+    const words = q.split(/\s+/);
+    const rank = (t) => (t.name === qn ? 0 : t.name.startsWith(qn) ? 1 : t.name.includes(qn) ? 2 : 3);
+    shown = pool
+      .filter((t) => {
+        const hay = `${t.name} ${t.name.replace(/_/g, ' ')} ${t.desc} ${t.area}`.toLowerCase();
+        return t.name.includes(qn) || words.every((w) => hay.includes(w));
+      })
+      .sort((a, b) => rank(a) - rank(b) || a.i - b.i);
+    return q;
+  }
+
+  function nameNode(t, q) {
+    const span = el('span', 'row-name');
+    const qn = q.replace(/\s+/g, '_');
+    const at = qn ? t.name.indexOf(qn) : -1;
+    if (at < 0) {
+      span.textContent = t.name;
+    } else {
+      span.append(t.name.slice(0, at), el('mark', null, t.name.slice(at, at + qn.length)), t.name.slice(at + qn.length));
+    }
+    return span;
+  }
+
+  function renderDetail(t) {
+    detail.textContent = '';
+    if (!t) {
+      detail.removeAttribute('data-area');
+      detail.append(el('p', 'det-desc', 'Search by name or by what a tool does, such as "tab" or "text".'));
+      return;
+    }
+    detail.setAttribute('data-area', t.area);
+    detail.append(el('p', 'det-area', t.area), el('p', 'det-name', t.name), el('p', 'det-desc', t.desc));
+    const plat = el('p', 'det-plat');
+    plat.append(el('span', 'det-call-label', 'listed on'));
+    if (t.mac) plat.append(el('span', 'tag', 'macOS only'));
+    else plat.append(el('span', 'tag', 'macOS'), el('span', 'tag', 'Windows'), el('span', 'tag', 'Linux'));
+    if (t.chrome) plat.append(el('span', 'tag warn', 'Chrome debugging bridge only'));
+    detail.append(plat);
+    if (t.eg) {
+      const call = el('div', 'det-call');
+      const pre = el('pre');
+      pre.append(el('span', 'tool', t.name), ' ' + t.eg);
+      call.append(el('p', 'det-call-label', 'example call'), pre);
+      if (t.note) call.append(el('p', 'det-note', t.note));
+      detail.append(call);
+    }
+  }
+
+  function select(index, scroll) {
+    const rows = Array.from(list.children);
+    if (!rows.length) {
+      active = -1;
+      input.removeAttribute('aria-activedescendant');
+      renderDetail(null);
+      return;
+    }
+    active = (index + rows.length) % rows.length;
+    rows.forEach((row, i) => row.setAttribute('aria-selected', i === active ? 'true' : 'false'));
+    const row = rows[active];
+    input.setAttribute('aria-activedescendant', row.id);
+    renderDetail(shown[active]);
+    if (scroll) {
+      // Scroll inside the list only; never move the page.
+      const top = row.offsetTop;
+      const bottom = top + row.offsetHeight;
+      if (top < box.scrollTop + 4) box.scrollTop = top - 8;
+      else if (bottom > box.scrollTop + box.clientHeight - 4) box.scrollTop = bottom - box.clientHeight + 8;
+    }
+  }
+
+  function render() {
+    const q = compute();
+    list.textContent = '';
+    shown.forEach((t, i) => {
+      const row = el('li');
+      row.id = `opt-${t.name}`;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', 'false');
+      row.setAttribute('data-area', t.area);
+      row.append(nameNode(t, q), el('span', 'row-desc', t.desc));
+      if (t.mac) {
+        const mac = el('span', 'mac-key', 'mac');
+        mac.setAttribute('aria-label', 'macOS only');
+        row.append(mac);
+      }
+      row.addEventListener('click', () => {
+        select(i, false);
+        commit();
+      });
+      list.append(row);
     });
+    const none = shown.length === 0;
+    empty.hidden = !none;
+    list.hidden = none;
+    if (emptyQ) emptyQ.textContent = input.value.trim();
+    const emptyArea = root.querySelector('#pal-empty-area');
+    if (emptyArea) emptyArea.textContent = area === 'All' ? '' : ` in ${area}`;
+    count.textContent = !q && area === 'All' ? `Suggested: ${shown.length} of ${total}` : `${shown.length} of ${total}`;
+    box.scrollTop = 0;
+    select(0, false);
+  }
+
+  function commit() {
+    const t = shown[active];
+    if (!t) return;
+    announce(`${t.name}: ${t.desc}`);
+    detail.classList.remove('is-picked');
+    void detail.offsetWidth; // restart the confirmation animation
+    detail.classList.add('is-picked');
+    // When the detail pane sits below the list (narrow screens), bring it into view.
+    const r = detail.getBoundingClientRect();
+    if (r.top > window.innerHeight - 80) detail.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }
+
+  function setArea(next) {
+    area = next;
+    tiles.forEach((b) => {
+      const on = b.getAttribute('data-area') === area;
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (b.parentElement) b.parentElement.classList.toggle('is-on', on);
+    });
+    tools.forEach((t) => { t.chip.hidden = area !== 'All' && t.area !== area; });
+    render();
+  }
+
+  tiles.forEach((b) => {
+    const a = b.getAttribute('data-area');
+    const n = a === 'All' ? total : tools.filter((t) => t.area === a).length;
+    b.setAttribute('aria-label', `${a}, ${n} tools`);
+    b.addEventListener('click', () => setArea(a));
   });
+
+  input.addEventListener('input', render);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (shown.length) select(active + (event.key === 'ArrowDown' ? 1 : -1), true);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      commit();
+    } else if (event.key === 'Escape') {
+      if (input.value) {
+        event.preventDefault();
+        input.value = '';
+        render();
+      } else if (area !== 'All') {
+        event.preventDefault();
+        setArea('All');
+      }
+    }
+  });
+
+  const clear = empty.querySelector('.pal-clear');
+  if (clear) {
+    clear.addEventListener('click', () => {
+      input.value = '';
+      render();
+      input.focus();
+    });
+  }
+
+  // "Show all 50": the full list, names only; a name picks that tool above.
+  if (all && more) {
+    more.addEventListener('click', () => {
+      const open = all.hidden;
+      all.hidden = !open;
+      more.setAttribute('aria-expanded', open ? 'true' : 'false');
+      more.textContent = open ? 'Hide the full list' : `Show all ${total}`;
+    });
+    tools.forEach((t) => {
+      const b = el('button', 'chip-btn', t.name);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        input.value = t.name;
+        render();
+        commit();
+        input.focus({ preventScroll: true });
+        const body = palette.querySelector('.pal-body');
+        if (body && body.getBoundingClientRect().top < 0) body.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
+      });
+      t.chip.textContent = '';
+      t.chip.append(b);
+    });
+  }
+
+  render();
+  if (all && more) all.hidden = true;
+  palette.classList.add('is-enhanced');
 }
 
 // ---- theme ----
@@ -377,7 +607,7 @@ function initPrint(root) {
 
 function init() {
   const root = document.documentElement;
-  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initToolFilter, initReveals, initCounters, initTerminal, initPrint];
+  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initPalette, initReveals, initCounters, initTerminal, initPrint];
   steps.forEach((step) => {
     try { step(step === initTheme ? root : document); } catch (e) { /* one feature failing must not stop the rest */ }
   });

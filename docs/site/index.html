@@ -52,13 +52,13 @@
     <section id="top" class="hero reveal" aria-labelledby="hero-title">
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="hero-copy">
-        <a class="status-pill" href="#install"><span class="status-dot" aria-hidden="true"></span><span class="status-tag">Status</span> Build from source today: no release binaries yet, and nothing is on npm.</a>
+        <a class="status-pill" href="#install"><span class="status-dot" aria-hidden="true"></span><span class="status-tag">Status</span> Build from source; no binaries yet.</a>
         <h1 id="hero-title"><span class="h1-line">Your agent uses the computer.</span> <span class="h1-line">You keep using it.</span></h1>
-        <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server for coding agents. It reads apps through their accessibility trees, acts by element id, and works in your signed-in Chrome and Zen.</p>
+        <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server that reads accessibility trees and acts by element id.</p>
         <ul class="keys" aria-label="At a glance">
-          <li><kbd>stdio</kbd> MCP over stdio</li>
-          <li><kbd>macOS</kbd> your pointer and focus stay yours</li>
-          <li><kbd>Chrome</kbd><kbd>Zen</kbd> browsers</li>
+          <li><kbd>stdio</kbd> MCP</li>
+          <li><kbd>macOS</kbd> pointer stays yours</li>
+          <li><kbd>Chrome</kbd><kbd>Zen</kbd></li>
           <li><kbd>Apache-2.0</kbd></li>
         </ul>
         <div class="actions">
@@ -70,12 +70,12 @@
           <pre id="hero-cmd"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
           <button type="button" class="copy" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
         </div>
-        <p class="fineprint">Replace <code>/path/to/deskhand</code> with the absolute path of the binary you built. No release binaries yet; nothing is on npm.</p>
+        <p class="fineprint">Replace <code>/path/to/deskhand</code> with the absolute path of the binary you built.</p>
       </div>
 
       <figure class="product" id="hero-shots">
         <div class="window">
-          <div class="window-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="window-title">desktop, 29 November 2026</span><span class="window-tag">background</span></div>
+          <div class="window-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="window-title">desktop</span><span class="window-tag">background</span></div>
           <div class="stage">
             <div class="stage-shot stage-textedit">
               <img src="img/capture-textedit.png" width="1172" height="420" alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." fetchpriority="high">
@@ -87,7 +87,7 @@
             </div>
           </div>
         </div>
-        <figcaption class="fig"><span class="fig-n">fig. 1</span> Real captures, not illustrations. On 29 November 2026 both apps were opened in the background; a list of running apps taken afterwards still showed T3 Code in front.</figcaption>
+        <figcaption class="fig"><span class="fig-n">fig. 1</span> Real captures, not illustrations, 29 November 2026.</figcaption>
       </figure>
     </section>
 
@@ -96,25 +96,99 @@
       <div class="section-head">
         <p class="label">How it works</p>
         <h2 id="how-title">Look. Act. Verify.</h2>
-        <p class="sub">Repeated for every action. On macOS, none of it needs your pointer.</p>
+        <p class="sub">Every action, on macOS, without your pointer.</p>
       </div>
       <ol class="loop">
         <li>
           <span class="loop-n">01 look</span>
           <kbd class="tool-key">get_app_state</kbd>
-          <p>Reads the app's accessibility tree. Every control gets an element id.</p>
+          <p>Every control gets an id.</p>
         </li>
         <li>
           <span class="loop-n">02 act</span>
           <kbd class="tool-key">click e12</kbd>
-          <p>Acts by id. On macOS your pointer and frontmost app stay put.</p>
+          <p>Your pointer stays put.</p>
         </li>
         <li>
           <span class="loop-n">03 verify</span>
           <kbd class="tool-key">edit_text</kbd>
-          <p>Reads the value back before it reports success.</p>
+          <p>Reads it back.</p>
         </li>
       </ol>
+
+      <figure class="diagram-fig">
+        <div class="diagram" role="img" aria-label="How Deskhand connects: agent clients such as Claude Code, Codex, Cursor, T3 Code or any MCP client talk to Deskhand over stdio. Inside Deskhand, one per-user broker multiplexes every agent session onto one worker and one browser bridge. The worker reads and drives apps through their accessibility trees; the browser bridge reaches Chrome and Zen over native messaging.">
+          <svg class="dg dg-wide" viewBox="0 0 1000 318" aria-hidden="true" focusable="false">
+            <defs>
+              <linearGradient id="dg-brand" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#7c3aed"/></linearGradient>
+              <marker id="dg-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="dg-head" d="M0 0 8 4 0 8z"/></marker>
+            </defs>
+            <text class="dg-k" x="86" y="12" text-anchor="middle">agents</text>
+            <text class="dg-k" x="895" y="12" text-anchor="middle">your desktop</text>
+            <g transform="translate(0 24)">
+              <rect class="dg-box" x="282" y="0" width="430" height="284" rx="20"/>
+              <text class="dg-k dg-k-in" x="306" y="28">deskhand</text>
+              <path class="dg-f" d="M172 37 C 230 37, 230 142, 282 142"/>
+              <path class="dg-f" d="M172 89 C 230 89, 230 142, 282 142"/>
+              <path class="dg-f" d="M172 141 L 282 142"/>
+              <path class="dg-f" d="M172 193 C 230 193, 230 142, 282 142"/>
+              <path class="dg-f" d="M172 245 C 230 245, 230 142, 282 142"/>
+              <path class="dg-f" d="M306 142 L 318 142" marker-end="url(#dg-arrow)"/>
+              <rect class="dg-n" x="0" y="18" width="172" height="38" rx="19"/><text class="dg-t" x="86" y="41" text-anchor="middle">Claude Code</text>
+              <rect class="dg-n" x="0" y="70" width="172" height="38" rx="19"/><text class="dg-t" x="86" y="93" text-anchor="middle">Codex</text>
+              <rect class="dg-n" x="0" y="122" width="172" height="38" rx="19"/><text class="dg-t" x="86" y="145" text-anchor="middle">Cursor</text>
+              <rect class="dg-n" x="0" y="174" width="172" height="38" rx="19"/><text class="dg-t" x="86" y="197" text-anchor="middle">T3 Code</text>
+              <rect class="dg-n dg-dash" x="0" y="226" width="172" height="38" rx="19"/><text class="dg-t dg-dim" x="86" y="249" text-anchor="middle">any MCP client</text>
+              <rect class="dg-badge" x="256" y="131" width="52" height="22" rx="11"/><text class="dg-s dg-on" x="282" y="146" text-anchor="middle">stdio</text>
+              <rect class="dg-n dg-hi" x="320" y="118" width="132" height="48" rx="12"/><text class="dg-t" x="386" y="138" text-anchor="middle">broker</text><text class="dg-s" x="386" y="156" text-anchor="middle">one per user</text>
+              <path class="dg-f" d="M452 142 C 496 142, 496 84, 538 84" marker-end="url(#dg-arrow)"/>
+              <path class="dg-f" d="M452 142 C 496 142, 496 200, 538 200" marker-end="url(#dg-arrow)"/>
+              <rect class="dg-n" x="540" y="60" width="150" height="48" rx="12"/><text class="dg-t" x="615" y="89" text-anchor="middle">worker</text>
+              <rect class="dg-n" x="540" y="176" width="150" height="48" rx="12"/><text class="dg-t" x="615" y="205" text-anchor="middle">browser bridge</text>
+              <path class="dg-f" d="M690 84 L 798 84" marker-end="url(#dg-arrow)"/>
+              <path class="dg-f" d="M690 200 C 745 200, 745 172, 798 172" marker-end="url(#dg-arrow)"/>
+              <path class="dg-f" d="M690 200 C 745 200, 745 228, 798 228" marker-end="url(#dg-arrow)"/>
+              <rect class="dg-n dg-app" x="800" y="50" width="190" height="68" rx="12"/><text class="dg-t" x="895" y="80" text-anchor="middle">apps</text><text class="dg-s" x="895" y="100" text-anchor="middle">accessibility trees</text>
+              <rect class="dg-n dg-web" x="800" y="152" width="190" height="40" rx="12"/><text class="dg-t" x="895" y="177" text-anchor="middle">Chrome</text>
+              <rect class="dg-n dg-web" x="800" y="208" width="190" height="40" rx="12"/><text class="dg-t" x="895" y="233" text-anchor="middle">Zen</text>
+              <text class="dg-s" x="895" y="274" text-anchor="middle">native messaging</text>
+            </g>
+          </svg>
+          <svg class="dg dg-tall" viewBox="0 0 360 540" aria-hidden="true" focusable="false">
+            <defs>
+              <marker id="dg-arrow-t" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="dg-head" d="M0 0 8 4 0 8z"/></marker>
+            </defs>
+            <text class="dg-k" x="180" y="12" text-anchor="middle">agents</text>
+            <rect class="dg-n" x="0" y="22" width="170" height="36" rx="18"/><text class="dg-t" x="85" y="44" text-anchor="middle">Claude Code</text>
+            <rect class="dg-n" x="190" y="22" width="170" height="36" rx="18"/><text class="dg-t" x="275" y="44" text-anchor="middle">Codex</text>
+            <rect class="dg-n" x="0" y="66" width="170" height="36" rx="18"/><text class="dg-t" x="85" y="88" text-anchor="middle">Cursor</text>
+            <rect class="dg-n" x="190" y="66" width="170" height="36" rx="18"/><text class="dg-t" x="275" y="88" text-anchor="middle">T3 Code</text>
+            <rect class="dg-n dg-dash" x="70" y="110" width="220" height="36" rx="18"/><text class="dg-t dg-dim" x="180" y="132" text-anchor="middle">any MCP client</text>
+            <path class="dg-line" d="M10 152 Q10 162 20 162 L340 162 Q350 162 350 152"/>
+            <rect class="dg-box" x="10" y="208" width="340" height="186" rx="18"/>
+            <text class="dg-k dg-k-in" x="28" y="232">deskhand</text>
+            <path class="dg-f" d="M180 162 L 180 238" marker-end="url(#dg-arrow-t)"/>
+            <rect class="dg-badge" x="154" y="174" width="52" height="22" rx="11"/><text class="dg-s dg-on" x="180" y="189" text-anchor="middle">stdio</text>
+            <rect class="dg-n dg-hi" x="115" y="240" width="130" height="46" rx="12"/><text class="dg-t" x="180" y="259" text-anchor="middle">broker</text><text class="dg-s" x="180" y="277" text-anchor="middle">one per user</text>
+            <path class="dg-f" d="M180 286 C 180 306, 95 306, 95 324" marker-end="url(#dg-arrow-t)"/>
+            <path class="dg-f" d="M180 286 C 180 306, 265 306, 265 324" marker-end="url(#dg-arrow-t)"/>
+            <rect class="dg-n" x="30" y="326" width="130" height="44" rx="12"/><text class="dg-t" x="95" y="353" text-anchor="middle">worker</text>
+            <rect class="dg-n" x="200" y="326" width="130" height="44" rx="12"/><text class="dg-t" x="265" y="353" text-anchor="middle">browser bridge</text>
+            <path class="dg-f" d="M95 370 L 95 440" marker-end="url(#dg-arrow-t)"/>
+            <path class="dg-f" d="M265 370 C 265 410, 226 410, 226 440" marker-end="url(#dg-arrow-t)"/>
+            <path class="dg-f" d="M265 370 C 265 410, 314 410, 314 440" marker-end="url(#dg-arrow-t)"/>
+            <rect class="dg-n dg-app" x="20" y="442" width="150" height="60" rx="12"/><text class="dg-t" x="95" y="467" text-anchor="middle">apps</text><text class="dg-s" x="95" y="487" text-anchor="middle">accessibility trees</text>
+            <rect class="dg-n dg-web" x="190" y="442" width="72" height="40" rx="12"/><text class="dg-t" x="226" y="467" text-anchor="middle">Chrome</text>
+            <rect class="dg-n dg-web" x="278" y="442" width="72" height="40" rx="12"/><text class="dg-t" x="314" y="467" text-anchor="middle">Zen</text>
+            <text class="dg-s" x="270" y="502" text-anchor="middle">native messaging</text>
+            <text class="dg-k" x="180" y="532" text-anchor="middle">your desktop</text>
+          </svg>
+        </div>
+        <details class="evidence evidence-center">
+          <summary>Evidence</summary>
+          <p>A per-user broker multiplexes every agent session onto one worker and one browser bridge. The broker test suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation and idle shutdown.</p>
+        </details>
+      </figure>
     </section>
 
     <!-- Tool results -->
@@ -122,7 +196,7 @@
       <div class="section-head">
         <p class="label">Transcript</p>
         <h2 id="live-title">Tool results, quoted from the README</h2>
-        <p class="sub">Recorded from the built server on 28 November 2026. The prompt lines only name the tools.</p>
+        <p class="sub">Built server, 28 November 2026. Prompts only name the tools.</p>
       </div>
       <div class="term-window">
         <div class="window-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="window-title">deskhand, stdio</span><span class="window-tag">README</span></div>
@@ -140,15 +214,15 @@
       <div class="section-head">
         <p class="label">Why Deskhand</p>
         <h2 id="why-title">What sets it apart</h2>
-        <p class="sub">Checked in this repository, on this Mac. No other computer-use server was run, so no head-to-head claims.</p>
+        <p class="sub">Checked on this Mac only. No head-to-head claims.</p>
       </div>
 
       <div id="feature-tabs" class="explorer">
         <div class="ex-side">
           <div class="tab-list" data-label="Features" data-orientation="vertical">
-            <button type="button" class="tab ex-tab" id="ftab-bg" data-panel="fpanel-bg"><span class="ex-title">Works in windows you aren't looking at <span class="tag">macOS</span></span><span class="ex-desc" aria-hidden="true">Actions go through accessibility or events addressed to one app's window.</span></button>
-            <button type="button" class="tab ex-tab" id="ftab-id" data-panel="fpanel-id"><span class="ex-title">Acts by element id, not by pixel</span><span class="ex-desc" aria-hidden="true">Every control gets an id; <code>run_steps</code> runs known actions in one call and stops at the first failure.</span></button>
-            <button type="button" class="tab ex-tab" id="ftab-policy" data-panel="fpanel-policy"><span class="ex-title">Policy you control</span><span class="ex-desc" aria-hidden="true">A <code>policy.json</code> can block apps and sites.</span></button>
+            <button type="button" class="tab ex-tab" id="ftab-bg" data-panel="fpanel-bg"><span class="ex-title">Works in windows you aren't looking at <span class="tag">macOS</span></span></button>
+            <button type="button" class="tab ex-tab" id="ftab-id" data-panel="fpanel-id"><span class="ex-title">Acts by element id, not by pixel</span></button>
+            <button type="button" class="tab ex-tab" id="ftab-policy" data-panel="fpanel-policy"><span class="ex-title">Policy you control</span></button>
           </div>
           <p class="ex-keys" aria-hidden="true"><kbd>&uarr;</kbd><kbd>&darr;</kbd> to switch</p>
         </div>
@@ -163,8 +237,7 @@
                   <span class="float-chip chip-ok" aria-hidden="true"><b>edit_text</b> verified</span>
                 </div>
               </div>
-              <figcaption class="fig"><span class="fig-n">fig. 2</span> The TextEdit window the agent wrote into. Window-only capture.</figcaption>
-            </figure>
+                          </figure>
             <details class="evidence">
               <summary>Evidence</summary>
               <p>Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
@@ -182,7 +255,7 @@
                   <span class="float-chip chip-ok chip-low" aria-hidden="true"><b>read back</b> 408</span>
                 </div>
               </div>
-              <figcaption class="fig"><span class="fig-n">fig. 3</span> Calculator after the run. It was opened and driven in the background.</figcaption>
+              <figcaption class="fig"><span class="fig-n">fig. 3</span> Calculator, opened and driven in the background.</figcaption>
             </figure>
             <details class="evidence">
               <summary>Evidence</summary>
@@ -201,7 +274,7 @@
                   <div class="policy-row"><code>activate_app</code><i>policy_blocked</i></div>
                 </div>
               </div>
-              <figcaption class="fig"><span class="fig-n">fig. 4</span> A guard rail for an agent that follows its instructions, not a sandbox.</figcaption>
+              <figcaption class="fig"><span class="fig-n">fig. 4</span> A guard rail, not a sandbox.</figcaption>
             </figure>
             <details class="evidence">
               <summary>Evidence</summary>
@@ -211,22 +284,23 @@
         </div>
       </div>
 
-      <h3 class="bento-title">And more</h3>
+      <h3 class="bento-title">More</h3>
       <ul class="bento">
         <li class="card card-wide">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>
           <h4>Zen as well as Chrome</h4>
-          <p>The same <code>browser_*</code> tools drive Zen on macOS through a Zen add-on.</p>
+          <p>The same <code>browser_*</code> tools, on macOS.</p>
           <div class="mini-table" aria-hidden="true">
-            <span class="mini-date">deskhand doctor · 28 Nov 2026</span>
             <span><b>chrome</b><i>connected</i>0.10.0</span>
             <span><b>zen</b><i>connected</i>0.10.0</span>
           </div>
           <details class="evidence">
             <summary>Evidence</summary>
-            <p><code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.10.0 (28 November 2026).</p>
+            <p>The tools reach Zen through a Zen add-on. <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.10.0 (28 November 2026).</p>
           </details>
         </li>
         <li class="card">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="3.5" width="12.5" height="10" rx="2"/><path d="M16.5 17v1.5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2H7"/></svg>
           <h4>Strict background-only mode</h4>
           <p>The server refuses foreground handoffs.</p>
           <code class="card-code">COMPUTER_USE_BACKGROUND_ONLY=1</code>
@@ -236,42 +310,33 @@
           </details>
         </li>
         <li class="card">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 4H7a2 2 0 0 0-2 2v3.5L3.5 12 5 14.5V18a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v3.5l1.5 2.5-1.5 2.5V18a2 2 0 0 1-2 2h-1"/></svg>
           <h4>Machine-readable errors</h4>
-          <p>Results carry <code>structuredContent</code> with an <code>error_code</code>, so an agent can branch without parsing prose.</p>
+          <p>An <code>error_code</code> to branch on.</p>
           <p class="card-codes"><span class="mono-dim">seen live</span> <code>policy_blocked</code> <code>foreground_required</code> <code>not_found</code></p>
+          <details class="evidence">
+            <summary>Evidence</summary>
+            <p>Results carry <code>structuredContent</code> with an <code>error_code</code>, so an agent can branch without parsing prose.</p>
+          </details>
         </li>
         <li class="card">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="6" width="18" height="12" rx="3"/><path d="m8.5 12 2.3 2.3 4.7-4.6"/></svg>
           <h4>Verified edits</h4>
-          <p><code>edit_text</code> reads the value back before it reports success.</p>
+          <p><code>edit_text</code> reads the value back first.</p>
           <details class="evidence">
             <summary>Evidence</summary>
             <p>Checked live: <code>appended to e3 via accessibility; verified: value is now "hello  world"</code>.</p>
           </details>
         </li>
         <li class="card">
-          <h4>One shared runtime</h4>
-          <p>A per-user broker multiplexes every agent session onto one worker and one browser bridge.</p>
-          <details class="evidence">
-            <summary>Evidence</summary>
-            <p>The broker test suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation and idle shutdown.</p>
-          </details>
-        </li>
-        <li class="card card-wide">
-          <h4>Identical tool surface per platform</h4>
-          <p>Same order, text and schema. The 4 macOS-only tools are left out of Windows and Linux.</p>
-          <div class="parity" aria-hidden="true">
-            <span class="parity-row"><b>macOS</b><span class="bar" style="--n:50"></span><i>50</i></span>
-            <span class="parity-row"><b>Win / Linux</b><span class="bar" style="--n:46"></span><i>46</i></span>
-          </div>
-          <details class="evidence">
-            <summary>Evidence</summary>
-            <p><code>scripts/check-tool-parity.mjs</code> passes: 50 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
-          </details>
-        </li>
-        <li class="card">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 12h4l2.5-6 5 12 2.5-6H21"/></svg>
           <h4>A health check that names the fault</h4>
-          <p>Permissions, bridge state, extension capabilities and versions, and native hosts, as JSON.</p>
+          <p>Permissions, bridges and extensions, as JSON.</p>
           <code class="card-code">deskhand doctor</code>
+          <details class="evidence">
+            <summary>Evidence</summary>
+            <p><code>deskhand doctor</code> prints permissions, bridge state, extension capabilities and versions, and native hosts as JSON.</p>
+          </details>
         </li>
       </ul>
     </section>
@@ -281,82 +346,132 @@
       <div class="section-head">
         <p class="label">Tools</p>
         <h2 id="tools-title">Tools (50)</h2>
-        <p class="sub">Read from <code>tools/list</code> of the built binaries. The Rust server lists 46.</p>
+        <p class="sub">Read from <code>tools/list</code> of the built binaries; Rust lists 46.</p>
       </div>
-      <div class="tools-panel">
-        <div class="tools-summary">
-          <p class="big-n" aria-hidden="true">50</p>
-          <p class="big-n-label">tools on macOS</p>
-          <ul class="area-counts" aria-label="Tools per area">
-            <li style="--n:9" data-area="See"><span>See</span><b>9</b></li>
-            <li style="--n:18" data-area="Act"><span>Act</span><b>18</b></li>
-            <li style="--n:2" data-area="Clipboard"><span>Clipboard</span><b>2</b></li>
-            <li style="--n:19" data-area="Browser"><span>Browser</span><b>19</b></li>
-            <li style="--n:2" data-area="File picker"><span>File picker</span><b>2</b></li>
+
+      <div id="palette" class="palette">
+        <div class="window-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="window-title">deskhand, tools/list</span><span class="window-tag">macOS</span></div>
+
+        <div class="pal-js pal-search">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+          <label class="sr-only" for="tool-search">Search the 50 tools</label>
+          <input id="tool-search" type="search" placeholder="Search 50 tools…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="pal-results" aria-autocomplete="list">
+          <span id="pal-count" class="pal-count" role="status">6 of 50</span>
+        </div>
+
+        <div id="tool-filter" class="pal-js pal-cats" role="group" aria-label="Filter tools by area">
+          <div class="cat" data-area="All">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
+            <button type="button" data-area="All" aria-pressed="true">All</button>
+            <b class="cat-n" aria-hidden="true">50</b>
+            <span class="cat-eg" aria-hidden="true">macOS 50, Rust 46</span>
+          </div>
+          <div class="cat" data-area="See">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <button type="button" data-area="See" aria-pressed="false">See</button>
+            <b class="cat-n" aria-hidden="true">9</b>
+            <span class="cat-eg" aria-hidden="true">get_app_state, screenshot</span>
+          </div>
+          <div class="cat" data-area="Act">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 3.5 18.5 10l-6 1.8-2.6 5.9Z"/><path d="m13 13 5.5 5.5"/></svg>
+            <button type="button" data-area="Act" aria-pressed="false">Act</button>
+            <b class="cat-n" aria-hidden="true">18</b>
+            <span class="cat-eg" aria-hidden="true">click, edit_text</span>
+          </div>
+          <div class="cat" data-area="Clipboard">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="4.5" width="14" height="16" rx="2.5"/><rect x="8.5" y="2.8" width="7" height="3.6" rx="1.2"/><path d="M9 11h6M9 15h4"/></svg>
+            <button type="button" data-area="Clipboard" aria-pressed="false">Clipboard</button>
+            <b class="cat-n" aria-hidden="true">2</b>
+            <span class="cat-eg" aria-hidden="true">clipboard_read, clipboard_write</span>
+          </div>
+          <div class="cat" data-area="Browser">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.6 3.6 5.4 3.6 8.5s-1 5.9-3.6 8.5c-2.6-2.6-3.6-5.4-3.6-8.5s1-5.9 3.6-8.5Z"/></svg>
+            <button type="button" data-area="Browser" aria-pressed="false">Browser</button>
+            <b class="cat-n" aria-hidden="true">19</b>
+            <span class="cat-eg" aria-hidden="true">browser_read, browser_fill</span>
+          </div>
+          <div class="cat" data-area="File picker">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></svg>
+            <button type="button" data-area="File picker" aria-pressed="false">File picker</button>
+            <b class="cat-n" aria-hidden="true">2</b>
+            <span class="cat-eg" aria-hidden="true">file_picker_state, file_picker_choose</span>
+          </div>
+        </div>
+
+        <div class="pal-js pal-body">
+          <div class="pal-list">
+            <ul id="pal-results" class="pal-results" role="listbox" aria-label="Tools"></ul>
+            <div id="pal-empty" class="pal-empty" hidden>
+              <p>No tool matches <q id="pal-empty-q"></q><span id="pal-empty-area" class="pal-empty-area"></span>. Try a shorter word.</p>
+              <button type="button" class="pal-clear">Clear search</button>
+            </div>
+          </div>
+          <div id="pal-detail" class="pal-detail"></div>
+        </div>
+
+        <div class="pal-all">
+          <ul id="tool-grid" class="tool-grid">
+            <li class="chip" data-area="See" data-desc="List running apps, their windows, and which is frontmost." data-eg="{}">list_apps</li>
+            <li class="chip" data-area="See" data-pick data-desc="Read an app's accessibility tree; controls get ids like e12." data-eg='{ "app": "Calculator" }' data-note="Ids are per snapshot.">get_app_state</li>
+            <li class="chip" data-area="See" data-desc="Accessibility outline plus a window capture, in one call." data-eg='{ "app": "TextEdit" }'>observe_app</li>
+            <li class="chip" data-area="See" data-desc="List an app's windows with title, position and size.">list_windows</li>
+            <li class="chip" data-area="See" data-desc="Report a player's state: playing, muted, time, volume.">get_media_state</li>
+            <li class="chip" data-area="See" data-desc="Capture an app's largest window, or a whole display." data-eg='{ "app": "Calculator" }'>screenshot</li>
+            <li class="chip" data-area="See" data-desc="Capture one screen region at full resolution.">zoom</li>
+            <li class="chip" data-area="See" data-desc="List attached displays with resolution and position.">list_displays</li>
+            <li class="chip" data-area="See" data-desc="Wait until an element appears in, or leaves, the outline.">wait_for_state</li>
+            <li class="chip" data-area="Act" data-desc="Launch an installed app, in the background by default." data-eg='{ "app": "TextEdit" }'>open_app</li>
+            <li class="chip" data-area="Act" data-desc="Open a URL, file or folder; background by default.">open_resource</li>
+            <li class="chip" data-area="Act" data-pick data-desc="Click an element by id, or at screen coordinates." data-eg='{ "element_id": "e12" }' data-note="e12 is an id from a get_app_state snapshot.">click</li>
+            <li class="chip" data-area="Act" data-desc="Right-click to open an element's context menu.">right_click</li>
+            <li class="chip" data-area="Act" data-desc="Move the agent pointer over an element, without clicking.">hover</li>
+            <li class="chip" data-area="Act" data-desc="Press, move and release: drag and drop, sliders, ranges.">drag</li>
+            <li class="chip" data-area="Act" data-desc="Scroll by lines, over an element when given.">scroll</li>
+            <li class="chip" data-area="Act" data-desc="Type literal text into the focused field." data-eg='{ "text": "hello" }'>type_text</li>
+            <li class="chip" data-area="Act" data-desc="Replace a text field's contents in one step.">set_value</li>
+            <li class="chip" data-area="Act" data-pick data-desc="Replace, append or clear text, then read it back." data-eg='{ "element_id": "e3", "mode": "append", "text": " world" }' data-note="e3 is an id from a get_app_state snapshot.">edit_text</li>
+            <li class="chip" data-area="Act" data-desc="Select a character range inside a text element.">select_text</li>
+            <li class="chip" data-area="Act" data-desc="Press one named key, optionally with modifiers." data-eg='{ "key": "s", "modifiers": ["cmd"] }'>press_key</li>
+            <li class="chip" data-area="Act" data-macos data-desc="Minimize, restore, move, resize or close one window.">manage_window</li>
+            <li class="chip" data-area="Act" data-desc="Play, pause, mute or unmute a player, then re-check.">media_control</li>
+            <li class="chip" data-area="Act" data-macos data-desc="Press a menu command by path, or list a menu." data-eg='{ "app": "TextEdit", "path": "Format &gt; Font &gt; Bold" }'>menu_action</li>
+            <li class="chip" data-area="Act" data-desc="Bring an app to the front and give it focus.">activate_app</li>
+            <li class="chip" data-area="Act" data-desc="Pause so the UI can catch up. Sends no input.">wait</li>
+            <li class="chip" data-area="Act" data-pick data-desc="Run several actions in order; stops at the first failure." data-eg='{ "steps": [ { "tool": "click", "args": { "element_id": "e12" } }, { "tool": "press_key", "args": { "key": "return" } } ] }' data-note="At most 20 steps.">run_steps</li>
+            <li class="chip" data-area="Clipboard" data-desc="Read the plain text on the system clipboard.">clipboard_read</li>
+            <li class="chip" data-area="Clipboard" data-desc="Replace the clipboard with plain text. Does not paste.">clipboard_write</li>
+            <li class="chip" data-area="Browser" data-desc="Open a URL in a new background agent tab." data-eg='{ "url": "https://example.com" }'>browser_open_tab</li>
+            <li class="chip" data-area="Browser" data-desc="List the agent's tabs, or every tab with all=true." data-eg='{ "browser": "zen", "all": true }'>browser_list_tabs</li>
+            <li class="chip" data-area="Browser" data-desc="Take over a tab the user already has open.">browser_use_tab</li>
+            <li class="chip" data-area="Browser" data-desc="Hand an adopted tab back to the user, as is.">browser_release_tab</li>
+            <li class="chip" data-area="Browser" data-desc="Make one of the agent's tabs the visible one.">browser_select_tab</li>
+            <li class="chip" data-area="Browser" data-desc="Close one of the agent's tabs.">browser_close_tab</li>
+            <li class="chip" data-area="Browser" data-desc="Close every agent tab and remove its tab group.">browser_close_all_tabs</li>
+            <li class="chip" data-area="Browser" data-desc="Release an owned tab to the user without closing it.">browser_preserve_tab</li>
+            <li class="chip" data-area="Browser" data-desc="Point an agent tab at a different URL.">browser_navigate</li>
+            <li class="chip" data-area="Browser" data-pick data-desc="List a page's links, buttons and inputs, with click indices." data-eg='{ "tab_id": 7 }' data-note="tab_id comes from browser_open_tab or browser_list_tabs.">browser_snapshot</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="Read a page's form fields, without secret values.">browser_form_snapshot</li>
+            <li class="chip" data-area="Browser" data-pick data-desc="Read a page's text in reading order." data-eg='{ "tab_id": 7 }' data-note="tab_id comes from browser_open_tab or browser_list_tabs.">browser_read</li>
+            <li class="chip" data-area="Browser" data-desc="Click a page element by its snapshot index." data-eg='{ "tab_id": 7, "index": 4 }' data-note="index comes from browser_snapshot.">browser_click</li>
+            <li class="chip" data-area="Browser" data-desc="Type text into the focused field of an agent tab.">browser_type</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="Fill fields from a form snapshot. Does not submit.">browser_fill</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="Attach local files to a page's file input.">browser_upload_file</li>
+            <li class="chip" data-area="Browser" data-desc="Press Enter, Tab, Escape or Backspace in an agent tab.">browser_press_key</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="List a tab's embedded frames and which are supported.">browser_frames</li>
+            <li class="chip" data-area="Browser" data-desc="The user signs in; secrets never pass through the agent.">browser_request_credentials</li>
+            <li class="chip" data-area="File picker" data-macos data-desc="Inspect native macOS Open panels for an app.">file_picker_state</li>
+            <li class="chip" data-area="File picker" data-macos data-desc="Choose a file in, or cancel, a macOS Open panel.">file_picker_choose</li>
           </ul>
         </div>
-        <div class="tools-main">
-          <div id="tool-filter" class="tool-filter" role="group" aria-label="Filter tools by area">
-            <button type="button" data-area="All" aria-pressed="true">All</button>
-            <button type="button" data-area="See" aria-pressed="false">See</button>
-            <button type="button" data-area="Act" aria-pressed="false">Act</button>
-            <button type="button" data-area="Clipboard" aria-pressed="false">Clipboard</button>
-            <button type="button" data-area="Browser" aria-pressed="false">Browser</button>
-            <button type="button" data-area="File picker" aria-pressed="false">File picker</button>
-          </div>
-          <ul id="tool-grid" class="tool-grid">
-            <li class="chip" data-area="See">list_apps</li>
-            <li class="chip" data-area="See">get_app_state</li>
-            <li class="chip" data-area="See">observe_app</li>
-            <li class="chip" data-area="See">list_windows</li>
-            <li class="chip" data-area="See">get_media_state</li>
-            <li class="chip" data-area="See">screenshot</li>
-            <li class="chip" data-area="See">zoom</li>
-            <li class="chip" data-area="See">list_displays</li>
-            <li class="chip" data-area="See">wait_for_state</li>
-            <li class="chip" data-area="Act">open_app</li>
-            <li class="chip" data-area="Act">open_resource</li>
-            <li class="chip" data-area="Act">click</li>
-            <li class="chip" data-area="Act">right_click</li>
-            <li class="chip" data-area="Act">hover</li>
-            <li class="chip" data-area="Act">drag</li>
-            <li class="chip" data-area="Act">scroll</li>
-            <li class="chip" data-area="Act">type_text</li>
-            <li class="chip" data-area="Act">set_value</li>
-            <li class="chip" data-area="Act">edit_text</li>
-            <li class="chip" data-area="Act">select_text</li>
-            <li class="chip" data-area="Act">press_key</li>
-            <li class="chip" data-area="Act" data-macos>manage_window</li>
-            <li class="chip" data-area="Act">media_control</li>
-            <li class="chip" data-area="Act" data-macos>menu_action</li>
-            <li class="chip" data-area="Act">activate_app</li>
-            <li class="chip" data-area="Act">wait</li>
-            <li class="chip" data-area="Act">run_steps</li>
-            <li class="chip" data-area="Clipboard">clipboard_read</li>
-            <li class="chip" data-area="Clipboard">clipboard_write</li>
-            <li class="chip" data-area="Browser">browser_open_tab</li>
-            <li class="chip" data-area="Browser">browser_list_tabs</li>
-            <li class="chip" data-area="Browser">browser_use_tab</li>
-            <li class="chip" data-area="Browser">browser_release_tab</li>
-            <li class="chip" data-area="Browser">browser_select_tab</li>
-            <li class="chip" data-area="Browser">browser_close_tab</li>
-            <li class="chip" data-area="Browser">browser_close_all_tabs</li>
-            <li class="chip" data-area="Browser">browser_preserve_tab</li>
-            <li class="chip" data-area="Browser">browser_navigate</li>
-            <li class="chip" data-area="Browser">browser_snapshot</li>
-            <li class="chip" data-area="Browser">browser_form_snapshot</li>
-            <li class="chip" data-area="Browser">browser_read</li>
-            <li class="chip" data-area="Browser">browser_click</li>
-            <li class="chip" data-area="Browser">browser_type</li>
-            <li class="chip" data-area="Browser">browser_fill</li>
-            <li class="chip" data-area="Browser">browser_upload_file</li>
-            <li class="chip" data-area="Browser">browser_press_key</li>
-            <li class="chip" data-area="Browser">browser_frames</li>
-            <li class="chip" data-area="Browser">browser_request_credentials</li>
-            <li class="chip" data-area="File picker" data-macos>file_picker_state</li>
-            <li class="chip" data-area="File picker" data-macos>file_picker_choose</li>
-          </ul>
-          <p class="note"><span class="mac-key" aria-hidden="true">mac</span> macOS only: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code>, <code>file_picker_choose</code>. Every result carries <code>structuredContent</code>.</p>
+
+        <div class="pal-foot">
+          <p class="pal-keys pal-js" aria-hidden="true"><kbd>&uarr;</kbd><kbd>&darr;</kbd> move <kbd>&crarr;</kbd> select <kbd>esc</kbd> clear</p>
+          <p class="pal-legend"><span class="mac-key" aria-hidden="true">mac</span> macOS only. Every result carries <code>structuredContent</code>.</p>
+          <details class="evidence pal-ev">
+            <summary>Parity</summary>
+            <p>macOS only: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code>, <code>file_picker_choose</code>. <code>scripts/check-tool-parity.mjs</code> passes: 50 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
+          </details>
+          <button type="button" class="pal-js pal-more" aria-expanded="false" aria-controls="tool-grid">Show all 50</button>
         </div>
       </div>
     </section>
@@ -366,39 +481,44 @@
       <div class="section-head">
         <p class="label">Measurements</p>
         <h2 id="measurements-title">Three numbers, measured</h2>
-        <p class="sub">Median of 10 calls, Zen reads, 28 November 2026. Includes the round trip through the Zen extension and its native host.</p>
+        <p class="sub">Median of 10 calls, Zen reads, 28 November 2026.</p>
       </div>
       <ul class="stats">
         <li class="stat">
           <p class="stat-value"><span data-count="0.008">0.008</span><small>s</small></p>
           <p class="stat-tool"><code>browser_list_tabs</code></p>
-          <p class="stat-label"><code>browser: "zen"</code>, <code>all: true</code>, 32 tabs. About 1.3K tokens.</p>
+          <p class="stat-label">32 tabs, 1.3K tokens.</p>
         </li>
         <li class="stat">
           <p class="stat-value"><span data-count="0.041">0.041</span><small>s</small></p>
           <p class="stat-tool"><code>browser_read</code></p>
-          <p class="stat-label">Zen, the GitHub page of this repository in a background tab. About 5.1K tokens.</p>
+          <p class="stat-label">Background tab, 5.1K tokens.</p>
         </li>
         <li class="stat">
           <p class="stat-value"><span data-count="0.132">0.132</span><small>s</small></p>
           <p class="stat-tool"><code>browser_snapshot</code></p>
-          <p class="stat-label">Same tab. About 2.6K tokens.</p>
+          <p class="stat-label">Same tab, 2.6K tokens.</p>
         </li>
       </ul>
       <details class="evidence method">
-        <summary>How it was measured</summary>
+        <summary>Method</summary>
         <p>Measured on 28 November 2026: MacBook Pro (Apple M4 Pro, 24 GB), macOS 27.0.1, release build of commit <code>8206eef</code>, called over stdio with the repository's own MCP client (<code>scripts/mcp-client.mjs</code>), directly to the binary and not through the broker. One warm-up call dropped, then 10 timed calls, median reported. Tokens are characters divided by 4.</p>
+        <p><code>browser_list_tabs</code> ran with <code>browser: "zen"</code>, <code>all: true</code>, 32 tabs. <code>browser_read</code> and <code>browser_snapshot</code> read the GitHub page of this repository in a background Zen tab. These include the round trip through the Zen extension and its native host.</p>
       </details>
       <div class="not-measured">
         <h3>Not measured</h3>
-        <ul class="warn-list">
-          <li>Chrome browser tools (no Chrome window was open).</li>
-          <li>Windows.</li>
-          <li>Linux.</li>
-          <li>Desktop reads of a large file list.</li>
-          <li>A Finder benchmark: attempted and abandoned. The Finder window opened on a different Space from the agent's window, so it was not reachable, and moving your Spaces to force it was not worth it.</li>
+        <ul class="nm-list">
+          <li>Chrome browser tools</li>
+          <li>Windows</li>
+          <li>Linux</li>
+          <li>Desktop reads of a large file list</li>
+          <li>Finder benchmark (abandoned)</li>
         </ul>
-        <p class="note">Earlier README numbers for these cases and for other servers came from a different codebase and machine, and were removed.</p>
+        <details class="evidence">
+          <summary>Why</summary>
+          <p>Chrome: no Chrome window was open. The Finder benchmark was attempted and abandoned: the Finder window opened on a different Space from the agent's window, so it was not reachable, and moving your Spaces to force it was not worth it.</p>
+          <p>Earlier README numbers for these cases and for other servers came from a different codebase and machine, and were removed.</p>
+        </details>
       </div>
     </section>
 
@@ -407,7 +527,7 @@
       <div class="section-head">
         <p class="label">Install</p>
         <h2 id="install-title">Install: build from source</h2>
-        <p class="callout">No release binaries yet, and nothing is on npm yet, so there is no one-line install. The <code>deskhand</code> package on npm is an unrelated project: do not install it from there.</p>
+        <p class="callout"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.8 21 19.5H3Z"/><path d="M12 10v4.2M12 17v.01"/></svg><span>No release binaries, nothing on npm. The <code>deskhand</code> package on npm is an unrelated project.</span></p>
       </div>
 
       <ol class="stepper">
@@ -425,7 +545,7 @@
           </div>
         </li>
         <li class="stepper-step">
-          <div class="stepper-head"><h3>Grant permissions and check the setup</h3><span class="tag">macOS</span></div>
+          <div class="stepper-head"><h3>Grant permissions</h3><span class="tag">macOS</span></div>
           <div class="command">
             <pre id="cmd-permissions" tabindex="0" role="group" aria-label="Command: permissions and doctor, scrollable"><code>macos/.build/release/deskhand request-permissions   # Accessibility and Screen Recording
 macos/.build/release/deskhand doctor                # JSON report: permissions, bridges, extensions</code></pre>
@@ -433,7 +553,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
           </div>
         </li>
         <li class="stepper-step">
-          <div class="stepper-head"><h3>Register the binary with your agent</h3><span class="hint">use its absolute path</span></div>
+          <div class="stepper-head"><h3>Register</h3></div>
           <div id="install-tabs" class="tabs">
             <div class="tab-list" data-label="Agent to register with">
               <button type="button" class="tab" id="tab-claude" data-panel="panel-claude">Claude Code</button>
@@ -442,7 +562,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
             </div>
             <div class="tab-panel" id="panel-claude">
               <h4 class="tab-panel-title">Claude Code</h4>
-              <p>Add <code>--scope user</code> to register it for every project.</p>
+              <p>Add <code>--scope user</code> for every project.</p>
               <div class="command">
                 <pre id="cmd-claude" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
                 <button type="button" class="copy" data-copy="#cmd-claude" aria-label="Copy the Claude Code registration">Copy</button>
@@ -450,7 +570,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
             </div>
             <div class="tab-panel" id="panel-codex">
               <h4 class="tab-panel-title">Codex</h4>
-              <p>In <code>~/.codex/config.toml</code>:</p>
+              <p><code>~/.codex/config.toml</code></p>
               <div class="command">
                 <pre id="cmd-codex" tabindex="0" role="group" aria-label="Config: Codex registration, scrollable"><code>[mcp_servers.deskhand]
 command = "/path/to/deskhand"</code></pre>
@@ -459,7 +579,7 @@ command = "/path/to/deskhand"</code></pre>
             </div>
             <div class="tab-panel" id="panel-cursor">
               <h4 class="tab-panel-title">Cursor</h4>
-              <p>In <code>~/.cursor/mcp.json</code>:</p>
+              <p><code>~/.cursor/mcp.json</code></p>
               <div class="command">
                 <pre id="cmd-cursor" tabindex="0" role="group" aria-label="Config: Cursor registration, scrollable"><code>{ "mcpServers": { "deskhand": { "command": "/path/to/deskhand" } } }</code></pre>
                 <button type="button" class="copy" data-copy="#cmd-cursor" aria-label="Copy the Cursor registration">Copy</button>
@@ -470,18 +590,29 @@ command = "/path/to/deskhand"</code></pre>
       </ol>
 
       <div class="browsers">
-        <h3>Browser control: Chrome and Zen</h3>
+        <h3>Chrome and Zen</h3>
         <div class="browser-grid">
-          <div class="browser-card">
-            <h4>Chrome</h4>
-            <p>Load <code>chrome-extension/</code> as an unpacked extension, then run <code>deskhand install-native-host</code> (or <code>sh chrome-extension/install.sh</code>; <code>COMPUTER_USE_PATH</code> points it at the binary).</p>
+          <div class="browser-card" data-area="Browser">
+            <h4><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>Chrome</h4>
+            <ol class="mini-steps">
+              <li>Load <code>chrome-extension/</code> unpacked</li>
+              <li><code>deskhand install-native-host</code></li>
+            </ol>
+            <details class="evidence">
+              <summary>Other route</summary>
+              <p>Or <code>sh chrome-extension/install.sh</code>; <code>COMPUTER_USE_PATH</code> points it at the binary.</p>
+            </details>
           </div>
-          <div class="browser-card">
-            <h4>Zen</h4>
-            <p>Run <code>deskhand install-native-host</code>, then load <code>firefox-extension/manifest.json</code> from <code>about:debugging#/runtime/this-firefox</code>. A temporary add-on disappears when Zen restarts; a permanent install needs a Mozilla-signed build, which does not exist yet.</p>
+          <div class="browser-card" data-area="Browser">
+            <h4><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>Zen <span class="tag">macOS</span></h4>
+            <ol class="mini-steps">
+              <li><code>deskhand install-native-host</code></li>
+              <li>Load <code>firefox-extension/manifest.json</code> from <code>about:debugging#/runtime/this-firefox</code></li>
+            </ol>
+            <p class="caveat">Temporary add-on: gone when Zen restarts. A permanent install needs a Mozilla-signed build, which does not exist yet.</p>
           </div>
         </div>
-        <p class="note">These browser steps were not re-run from scratch for the README; both extensions were already installed and connected. <a href="https://github.com/all3n2601/deskhand-mcp/blob/main/docs/browser-tools.md">More detail</a>.</p>
+        <p class="note">Not re-run from scratch for the README. <a href="https://github.com/all3n2601/deskhand-mcp/blob/main/docs/browser-tools.md">More detail</a></p>
       </div>
     </section>
 
@@ -492,34 +623,34 @@ command = "/path/to/deskhand"</code></pre>
         <h2 id="faq-title">Questions before you build it</h2>
       </div>
       <div class="faq">
-        <div class="qa">
-          <h3>Is there a download?</h3>
+        <details class="qa">
+          <summary><h3>Is there a download?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
           <p>Not yet: no release binaries and nothing on npm, so build from a checkout. The <code>deskhand</code> npm package is unrelated.</p>
-        </div>
-        <div class="qa">
-          <h3>What does it need permission for?</h3>
+        </details>
+        <details class="qa">
+          <summary><h3>What does it need permission for?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
           <p>On macOS, Accessibility and Screen Recording. <code>deskhand request-permissions</code> asks; <code>deskhand doctor</code> reports what is missing, as JSON.</p>
-        </div>
-        <div class="qa">
-          <h3>Which agents can use it?</h3>
+        </details>
+        <details class="qa">
+          <summary><h3>Which agents can use it?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
           <p>Any MCP client over stdio. The README names Claude Code, Codex, T3 Code and Cursor.</p>
-        </div>
-        <div class="qa">
-          <h3>Will it move my mouse?</h3>
+        </details>
+        <details class="qa">
+          <summary><h3>Will it move my mouse?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
           <p>On macOS, not in the checks run here. The source says Linux pointer input moves the real pointer.</p>
-        </div>
-        <div class="qa">
-          <h3>Does it work on Windows and Linux?</h3>
+        </details>
+        <details class="qa">
+          <summary><h3>Does it work on Windows and Linux?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
           <p>The Rust server builds and its 196 unit tests pass on a Mac. Real desktops: unverified. It lists 46 tools.</p>
-        </div>
-        <div class="qa">
-          <h3>Can I keep it away from some apps?</h3>
+        </details>
+        <details class="qa">
+          <summary><h3>Can I keep it away from some apps?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
           <p>Yes: a <code>policy.json</code> can block apps and sites. It is a guard rail, not a sandbox.</p>
-        </div>
-        <div class="qa">
-          <h3>What about passwords?</h3>
+        </details>
+        <details class="qa">
+          <summary><h3>What about passwords?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
           <p><code>browser_request_credentials</code> exists so a password never passes through the conversation.</p>
-        </div>
+        </details>
       </div>
     </section>
 
@@ -528,63 +659,87 @@ command = "/path/to/deskhand"</code></pre>
       <div class="section-head">
         <p class="label">Limits</p>
         <h2 id="limits-title">Honest limits</h2>
-        <p class="sub">Found while verifying the README, on 28 November 2026. Open, and not fixed.</p>
+        <p class="sub">Found verifying the README, 28 November 2026. Still open.</p>
       </div>
+
+      <div class="limit-lead">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1.1.9-1.1 1.6v.4M12 16.8v.01"/></svg>
+        <div>
+          <p class="limit-kind">Not verified</p>
+          <h3>Windows and Linux on real desktops: not run.</h3>
+          <p>It builds, and 196 unit tests pass on a Mac. Real-desktop use is unverified.</p>
+          <details class="evidence">
+            <summary>Detail</summary>
+            <p>The Rust server builds and its 196 unit tests pass on a Mac, but how well it works alongside you there is unverified. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer.</p>
+          </details>
+        </div>
+      </div>
+
       <div class="limits-grid">
         <div class="limits-col">
           <h3>Known problems</h3>
-          <ul class="warn-list">
+          <ul class="limit-list">
             <li>
               <h4>Zen page content through desktop tools</h4>
-              <p>Every check that read or edited Zen page content through the desktop tools failed; the <code>browser_*</code> tools worked, so use those. Whether this is a fault in Deskhand or a limit of Zen's accessibility tree when it is not the active app was not determined.</p>
+              <p>Use <code>browser_*</code> for Zen pages.</p>
               <details class="evidence">
                 <summary>Detail</summary>
+                <p>Every check that read or edited Zen page content through the desktop tools failed; the <code>browser_*</code> tools worked, so use those. Whether this is a fault in Deskhand or a limit of Zen's accessibility tree when it is not the active app was not determined.</p>
                 <p>In <code>deep-tools.e2e.mjs</code>: <code>wait_for_state</code>, <code>get_media_state</code>, <code>media_control</code> and <code>edit_text</code> on a page in Zen. The window tree held only the window title (<code>windows=1</code>, no elements).</p>
               </details>
             </li>
             <li>
               <h4>Flaky TextEdit check</h4>
-              <p>"and closing it takes it away again" passed on one run and failed on the next.</p>
+              <p>It passed on one run and failed on the next.</p>
+              <details class="evidence">
+                <summary>Detail</summary>
+                <p>The check: "and closing it takes it away again".</p>
+              </details>
             </li>
             <li>
               <h4>Chrome end-to-end test</h4>
-              <p><code>scripts/e2e-browser.mjs</code> failed on three Chrome for Testing builds: the extension never connected. The cause was not found, so the Chrome browser tools are verified only by <code>doctor</code> reporting a connected extension, not by exercising them.</p>
+              <p>The cause was not found.</p>
               <details class="evidence">
                 <summary>Detail</summary>
-                <p>The builds included the <code>chrome@stable</code> build CI downloads; the server reported that Chrome's native host had not connected.</p>
+                <p>The extension never connected. <code>scripts/e2e-browser.mjs</code> failed on three Chrome for Testing builds, including the <code>chrome@stable</code> build CI downloads; the server reported that Chrome's native host had not connected. The Chrome browser tools are verified only by <code>doctor</code> reporting a connected extension, not by exercising them.</p>
               </details>
             </li>
             <li>
               <h4>Coordinate clicks without <code>app</code></h4>
-              <p>They are delivered to the window under that point. Aim carefully, or pass <code>app</code>.</p>
+              <p>They hit the window under that point.</p>
               <details class="evidence">
                 <summary>Detail</summary>
-                <p>Observed live: <code>click</code> at (400, 400) with no <code>app</code> returned <code>clicked at (400, 400) in background</code>.</p>
+                <p>Observed live: <code>click</code> at (400, 400) with no <code>app</code> returned <code>clicked at (400, 400) in background</code>. Aim carefully, or pass <code>app</code>.</p>
               </details>
             </li>
           </ul>
         </div>
         <div class="limits-col">
-          <h3>Not verified</h3>
-          <ul class="warn-list">
-            <li>
-              <h4>Windows and Linux on real desktops: not run.</h4>
-              <p>The Rust server builds and its 196 unit tests pass on a Mac, but how well it works alongside you there is unverified. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer.</p>
-            </li>
+          <h3>Also not verified</h3>
+          <ul class="limit-list">
             <li>
               <h4>Install steps for Chrome and Zen from scratch: not run.</h4>
             </li>
             <li>
-              <h4><code>ask</code> and site rules in <code>policy.json</code></h4>
-              <p>They exist in the source and are documented in the policy header, but were not exercised in this verification run.</p>
+              <h4><code>ask</code> and site rules in <code>policy.json</code>: not exercised</h4>
+              <details class="evidence">
+                <summary>Detail</summary>
+                <p>They exist in the source and are documented in the policy header, but were not exercised in this verification run.</p>
+              </details>
             </li>
             <li>
-              <h4><code>cargo clippy -D warnings</code> on this Mac</h4>
-              <p>It fails with dead-code errors in platform-gated code. CI runs clippy on Ubuntu and Windows only.</p>
+              <h4><code>cargo clippy -D warnings</code> on this Mac: fails</h4>
+              <details class="evidence">
+                <summary>Detail</summary>
+                <p>It fails with dead-code errors in platform-gated code. CI runs clippy on Ubuntu and Windows only.</p>
+              </details>
             </li>
             <li>
               <h4>The policy is not a sandbox</h4>
-              <p>A coordinate click lands wherever it points, and a whole-display screenshot shows every window.</p>
+              <details class="evidence">
+                <summary>Detail</summary>
+                <p>A guard rail for an agent that follows its instructions. A coordinate click lands wherever it points, and a whole-display screenshot shows every window.</p>
+              </details>
             </li>
           </ul>
         </div>
@@ -595,7 +750,6 @@ command = "/path/to/deskhand"</code></pre>
     <section id="try" class="cta reveal" aria-labelledby="try-title">
       <div class="cta-glow" aria-hidden="true"></div>
       <h2 id="try-title">Try it on your own desk.</h2>
-      <p class="sub">Build it, register it, then give it a task in a window you are not using.</p>
       <div class="command command-hero">
         <span class="cmd-sign" aria-hidden="true">$</span>
         <pre id="cmd-cta" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
