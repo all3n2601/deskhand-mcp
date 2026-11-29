@@ -28,6 +28,16 @@ const TERMINAL_LINES = [
   'error: foreground_required: background-only mode refused to activate an app',
 ];
 
+// "Nothing from another origin" rules for site.css and site.js, applied whenever
+// the file exists. The only URL allowed is the SVG namespace string (needed for
+// createElementNS); anything with a scheme, a protocol-relative //host in a
+// string or url(), @import, or a dynamic import is rejected.
+const SVG_NAMESPACE = /http:\/\/www\.w3\.org\/2000\/svg(?![\w.\-/])/g;
+const NO_EXTERNAL = [
+  ['a URL with a scheme (only the SVG namespace http://www.w3.org/2000/svg is allowed)', /\b[a-z][a-z0-9+.-]*:\/\//i],
+  ['a protocol-relative //host URL', /url\(\s*['"]?\/\/|['"`]\/\/[a-z0-9]/i],
+];
+
 // Files later tasks add. While `mustExist` is false a missing file is skipped;
 // a task that creates the file flips it to true (one-line change) so it is
 // required from then on. `contains` are rules for the file's text; `syntax`
@@ -41,11 +51,13 @@ const OPTIONAL_FILES = [
       ['prefers-color-scheme: dark', /prefers-color-scheme:\s*dark/],
       ['[data-theme="dark"]', /\[data-theme=["']?dark["']?\]/],
     ],
+    forbid: [...NO_EXTERNAL, ['@import', /@import\b/i]],
   },
   {
     file: 'site.js',
     mustExist: false, // Task 3 sets this to true
     syntax: true,
+    forbid: [...NO_EXTERNAL, ['a dynamic import()', /\bimport\s*\(/], ['importScripts', /\bimportScripts\b/]],
   },
 ];
 
@@ -97,7 +109,7 @@ function openTags(html, name) {
   return [...html.matchAll(re)].map((m) => ({ raw: m[0], attrs: parseAttrs(m[0]), index: m.index }));
 }
 function elementById(html, id) {
-  const open = new RegExp(`<([a-zA-Z0-9]+)\\b[^>]*\\bid="${id}"[^>]*>`).exec(html);
+  const open = new RegExp(`<([a-zA-Z0-9]+)\\b[^>]*\\sid="${id}"[^>]*>`).exec(html);
   if (!open) return null;
   const tag = open[1].toLowerCase();
   const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi');
@@ -114,7 +126,7 @@ function elementById(html, id) {
 function elementsWithAttr(html, attr) {
   // Returns {tag, attrs, inner} for elements carrying `attr`; inner is up to the matching close.
   const out = [];
-  const re = new RegExp(`<([a-zA-Z0-9]+)\\b[^>]*\\b${attr}\\b[^>]*>`, 'g');
+  const re = new RegExp(`<([a-zA-Z0-9]+)\\b[^>]*\\s${attr}(?=[\\s=/>])[^>]*>`, 'g');
   for (const open of html.matchAll(re)) {
     const tag = open[1].toLowerCase();
     const start = open.index + open[0].length;
@@ -285,7 +297,7 @@ const pageText = collapse(textOf(html));
   const hero = elementById(html, 'top');
   const heroCmd = hero && collapse(textOf(hero.inner)).includes(INSTALL_CMD);
   check(!!heroCmd, 'the hero section must show the install command');
-  check(!!hero && /data-copy=/.test(hero.inner), 'the hero section must have a [data-copy] button');
+  check(!!hero && /\sdata-copy=/.test(hero.inner), 'the hero section must have a [data-copy] button');
 }
 
 // terminal: full static sequence, using the README's strings
@@ -370,6 +382,8 @@ const pageText = collapse(textOf(html));
     }
     const text = readFileSync(p, 'utf8');
     for (const [label, re] of spec.contains ?? []) check(re.test(text), `${spec.file} must contain ${label}`);
+    const scrubbed = text.replace(SVG_NAMESPACE, '');
+    for (const [label, re] of spec.forbid ?? []) check(!re.test(scrubbed), `${spec.file} must not contain ${label}`);
     if (spec.syntax) {
       const r = spawnSync(process.execPath, ['--check', p], { encoding: 'utf8' });
       check(r.status === 0, `node --check ${spec.file} failed: ${(r.stderr || '').split('\n')[0]}`);
