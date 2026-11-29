@@ -2,6 +2,10 @@ name: Deploy the site to GitHub Pages
 
 # Publishes docs/site as the project site. Pull requests that touch the site
 # only run the check; the deploy job runs for pushes to main and manual runs.
+# A manual run from a branch other than main builds and uploads, but the deploy
+# step is then refused by the github-pages environment's branch rules.
+# The concurrency group is on the deploy job only, so pull request checks never
+# share it and cannot replace a queued deploy.
 on:
   push:
     branches: [main]
@@ -12,16 +16,13 @@ on:
   pull_request:
     paths:
       - "docs/site/**"
+      - "README.md"
       - ".github/workflows/pages.yml"
       - "scripts/site-check.mjs"
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
 
 jobs:
   build:
@@ -44,6 +45,9 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write
