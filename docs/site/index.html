@@ -7,6 +7,13 @@
   <title>Deskhand MCP</title>
   <meta name="description" content="Deskhand MCP is an MCP server that lets an AI agent use your computer while you keep using it. Build from source; nothing is published to npm yet.">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <script>
+    document.documentElement.classList.add('js');
+    try {
+      var savedTheme = localStorage.getItem('deskhand-theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.setAttribute('data-theme', savedTheme);
+    } catch (e) {}
+  </script>
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
 </head>

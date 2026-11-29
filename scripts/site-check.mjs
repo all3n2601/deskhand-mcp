@@ -45,7 +45,7 @@ const NO_EXTERNAL = [
 const OPTIONAL_FILES = [
   {
     file: 'site.css',
-    mustExist: false, // Task 2 sets this to true
+    mustExist: true, // required since Task 2
     contains: [
       ['prefers-reduced-motion', /prefers-reduced-motion/],
       ['prefers-color-scheme: dark', /prefers-color-scheme:\s*dark/],
