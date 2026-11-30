@@ -112,6 +112,9 @@ func callTool(
     // list_displays / browser_* do not need Accessibility — Screen
     // Recording / Chrome bridge only. Keep them ahead of the AX gate so
     // the Screen Recording-only flow can still recover (Bot finding).
+    if name == "browser_screenshot" {
+        return toolBrowserScreenshot(args)
+    }
     if name == "list_displays" || name.hasPrefix("browser_") || name.hasPrefix("clipboard_") {
         let out = dispatch(name, args)
         return textResult(

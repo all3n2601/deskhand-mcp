@@ -2466,6 +2466,19 @@ impl Desktop for WindowsDesktop {
         Ok(format!("set e{element} to \"{}\"", truncate(value, 80)))
     }
 
+    fn read_value(&mut self, element: u32) -> Result<Option<String>> {
+        let Target::Element {
+            element: target, ..
+        } = self.resolve(element)?
+        else {
+            return Ok(None);
+        };
+        Ok(target
+            .get_pattern::<UIValuePattern>()
+            .ok()
+            .and_then(|pattern| pattern.get_value().ok()))
+    }
+
     fn select_text(&mut self, element: u32, start: usize, length: Option<usize>) -> Result<String> {
         let Target::Element {
             element: target,

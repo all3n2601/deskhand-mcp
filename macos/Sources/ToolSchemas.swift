@@ -1333,6 +1333,33 @@ let toolDefs: [[String: Any]] = [
         ],
     ],
     [
+        "name": "browser_screenshot",
+        "description": "See one of the agent's tabs as an image while it stays in the background: the visible part of the page as Chrome renders it for that tab alone. The tab is not selected, its window is not raised, and the screen is not captured. The result text gives the page size in CSS pixels, which is the space browser_click x and y use. Read-only. Zen is unsupported.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "Screenshot a browser tab",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+    ],
+    [
         "name": "browser_click",
         "description": "Click in one of the agent's tabs, either an element by its index from browser_snapshot (preferred) or a point given in page coordinates. Pass index or x and y, not both. Works on a background tab. A tab the click opens (a target=_blank link or a popup) becomes one of the agent's tabs; find it with browser_list_tabs. Use click for native app windows. A click can submit forms or follow links, so snapshot first.",
         "inputSchema": [
@@ -1389,6 +1416,146 @@ let toolDefs: [[String: Any]] = [
             "readOnlyHint": false,
             "destructiveHint": true,
             "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_select_option",
+        "description": "Choose an option of a native select in one of the agent's tabs, by the select's browser_snapshot index and the option's value or visible label. Chrome draws that dropdown outside the page, so browser_snapshot and browser_click cannot reach the option. The selection changes and the page gets input and change events only when the choice changed. A label matches the whole option, ignoring case only when nothing matched exactly. Several values are allowed only on a select with multiple. A missing or disabled option changes nothing and the error lists the options. Works in a background tab. A custom dropdown is still opened with browser_click. Zen is unsupported.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "index": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Index of the select from the latest browser_snapshot of this tab",
+                ],
+                "values": [
+                    "type": "array",
+                    "items": [
+                        "type": "string",
+                    ],
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "description": "Option values or visible labels to select. One entry for a normal select. Several only when the select allows multiple.",
+                ],
+            ],
+            "required": ["tab_id", "index", "values"],
+        ],
+        "annotations": [
+            "title": "Choose a select option",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_hover",
+        "description": "Rest the agent's pointer on an element in one of the agent's tabs, by its browser_snapshot index, so a menu or tooltip that appears on hover can open. Nothing is pressed. In a tab Chrome is showing, this is a real mouse move and CSS :hover applies. In a background tab the move is delivered as page events, so hover listeners run and CSS :hover does not. If another element covers the target, the call fails and names that. Zen is unsupported.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "index": [
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Element index from the latest browser_snapshot of this tab",
+                ],
+            ],
+            "required": ["tab_id", "index"],
+        ],
+        "annotations": [
+            "title": "Hover a page element",
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_handle_dialog",
+        "description": "Answer the JavaScript dialog (alert, confirm, prompt, or leave-page) open in one of the agent's tabs. While one is open the page is paused: browser_snapshot shows the dialog instead of the page, and other browser commands on the tab say a dialog is open. accept presses OK and dismiss presses Cancel. prompt_text is entered into a prompt before accepting it; without it, a prompt is accepted with its default text. Pass dialog_id from the snapshot so a dialog that replaced the one you read is refused. A dialog that opened before the agent attached cannot be seen or answered. Accepting a confirm can submit, delete, or leave a page, so read the message first. Zen is unsupported.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+                "action": [
+                    "type": "string",
+                    "enum": ["accept", "dismiss"],
+                    "description": "accept presses OK. dismiss presses Cancel.",
+                ],
+                "dialog_id": [
+                    "type": "string",
+                    "description": "dialog id from browser_snapshot, such as d1. Required to avoid answering a dialog that replaced the one you read.",
+                ],
+                "prompt_text": [
+                    "type": "string",
+                    "description": "Text to enter when accepting a prompt. Omit to accept the dialog's default text.",
+                ],
+            ],
+            "required": ["tab_id", "action", "dialog_id"],
+        ],
+        "annotations": [
+            "title": "Answer a JavaScript dialog",
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+        ],
+    ],
+    [
+        "name": "browser_page_errors",
+        "description": "List problems the page in one of the agent's tabs has reported: uncaught exceptions and console errors Chrome still holds, and failed requests since the agent attached (network errors and HTTP status 400 and above), oldest first, at most 50. URLs have query, fragment, and credentials removed. Headers, cookies, and bodies are never read. Read-only. Zen is unsupported.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "session_id": [
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+                ],
+                "tab_id": [
+                    "type": "integer",
+                    "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+                ],
+            ],
+            "required": ["tab_id"],
+        ],
+        "annotations": [
+            "title": "Read page errors",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
             "openWorldHint": true,
         ],
     ],

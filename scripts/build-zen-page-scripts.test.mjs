@@ -35,7 +35,7 @@ const shared = vm.runInContext(`({
 assert.deepEqual({ ...shared }, {
   readPage: "function", snapshot: "function", formSnapshot: "function",
   focusText: "function", siteRule: "function",
-  SNAPSHOT_JS: "string", FORM_SNAPSHOT_JS: "string",
+  SNAPSHOT_JS: "string", FORM_SNAPSHOT_JS: "function",
   fillFormFields: "function", fillValueAllowed: "function",
   FORM_VALIDATE_JS: "function", FORM_APPLY_JS: "function",
   ordinaryTextEntryGuard: "function", evaluateValue: "function",

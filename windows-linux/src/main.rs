@@ -31,6 +31,7 @@ mod launch;
 mod live;
 mod platform;
 mod policy;
+mod protocol;
 #[cfg(windows)]
 mod secure_desktop;
 mod settle;
@@ -44,12 +45,6 @@ use serde_json::{Value, json};
 use platform::outline::OcrMode;
 use platform::{Desktop, DesktopError, Point, ScrollDirection, StateOptions};
 
-/// Protocol revisions this server speaks, newest first. The tool surface is the
-/// same in all of them; a client asking for one gets it echoed back.
-const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
-    ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-/// Answered to clients that ask for anything else, including older drafts.
-const FALLBACK_PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "mt-desktop";
 const SERVER_TITLE: &str = "Deskhand";
 const SERVER_WEBSITE: &str = "https://github.com/all3n2601/deskhand-mcp";
@@ -230,10 +225,28 @@ fn main() {
         #[cfg(not(windows))]
         let routed: Option<Value> = None;
 
+        let era = match protocol::classify(&method, &params) {
+            Ok(era) => era,
+            Err(error) => {
+                let mut body = json!({ "code": error.code, "message": error.message });
+                if let Some(data) = error.data {
+                    body["data"] = data;
+                }
+                let response = json!({ "jsonrpc": "2.0", "id": id, "error": body });
+                if writeln!(stdout, "{response}").is_err() || stdout.flush().is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
         let outcome = match routed {
             Some(result) => Ok(result),
-            None => dispatch(&method, &params, desktop.as_deref_mut(), &mut browser),
+            None => dispatch(&method, &params, desktop.as_deref_mut(), &mut browser, &era),
         };
+        let outcome = outcome.map(|result| match &era {
+            protocol::Era::Modern(_) => protocol::complete_modern_result(result, &server_info()),
+            protocol::Era::Legacy => result,
+        });
         let response = match outcome {
             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             Err(error) => json!({
@@ -258,14 +271,13 @@ fn main() {
     platform::agent_cursor::AgentCursor::shared().hide();
 }
 
-/// Echo the client's protocol version when it is one we speak, else fall back.
-fn negotiate_protocol_version(params: &Value) -> &'static str {
-    let requested = params.get("protocolVersion").and_then(Value::as_str);
-    SUPPORTED_PROTOCOL_VERSIONS
-        .iter()
-        .copied()
-        .find(|version| Some(*version) == requested)
-        .unwrap_or(FALLBACK_PROTOCOL_VERSION)
+fn server_info() -> Value {
+    json!({
+        "name": SERVER_NAME,
+        "title": SERVER_TITLE,
+        "version": SERVER_VERSION,
+        "websiteUrl": SERVER_WEBSITE
+    })
 }
 
 /// A JSON-RPC level failure: the request itself was unusable.
@@ -280,20 +292,32 @@ fn dispatch(
     params: &Value,
     desktop: Option<&mut (dyn Desktop + '_)>,
     browser: &mut browser::BrowserBridge,
+    era: &protocol::Era,
 ) -> Result<Value, RpcError> {
     match method {
         "initialize" => Ok(json!({
-            "protocolVersion": negotiate_protocol_version(params),
+            "protocolVersion": protocol::negotiate_legacy_version(params),
             "capabilities": { "tools": { "listChanged": false } },
-            "serverInfo": {
-                "name": SERVER_NAME,
-                "title": SERVER_TITLE,
-                "version": SERVER_VERSION,
-                "websiteUrl": SERVER_WEBSITE
-            },
+            "serverInfo": server_info(),
             "instructions": tools::SERVER_INSTRUCTIONS
         })),
-        "tools/list" => Ok(json!({ "tools": tools::tool_defs() })),
+        "server/discover" => {
+            let protocol::Era::Modern(_) = era else {
+                return Err(method_not_found("server/discover"));
+            };
+            Ok(protocol::cacheable(json!({
+                "supportedVersions": protocol::supported_versions(),
+                "capabilities": { "tools": { "listChanged": false } },
+                "instructions": tools::SERVER_INSTRUCTIONS
+            })))
+        }
+        "tools/list" => {
+            let listed = json!({ "tools": tools::tool_defs() });
+            Ok(match era {
+                protocol::Era::Modern(_) => protocol::cacheable(listed),
+                protocol::Era::Legacy => listed,
+            })
+        }
         "tools/call" => Ok(call_tool(params, desktop, browser)),
         // Ping is part of the base protocol and some clients probe with it.
         "ping" => Ok(json!({})),
@@ -313,6 +337,28 @@ fn text_result(text: impl Into<String>, is_error: bool) -> Value {
         "content": [{ "type": "text", "text": text }],
         "structuredContent": deep::structured_result(&text, is_error)
     })
+}
+
+fn browser_tab_image(args: &Value, value: &Value) -> Value {
+    let Some(data) = value.get("data").and_then(Value::as_str) else {
+        return text_result("error: the extension returned no image", true);
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+        return text_result("error: the extension returned an invalid image", true);
+    };
+    if bytes.is_empty() {
+        return text_result("error: the extension returned no image", true);
+    }
+    let tab = args.get("tab_id").and_then(Value::as_i64).unwrap_or(-1);
+    let width = value.get("cssWidth").and_then(Value::as_u64).unwrap_or(0);
+    let height = value.get("cssHeight").and_then(Value::as_u64).unwrap_or(0);
+    image_result(
+        bytes,
+        "image/png",
+        format!(
+            "tab {tab} as Chrome rendered it, {width}×{height} CSS px. browser_click x and y are CSS pixels of this page. This is not a display capture."
+        ),
+    )
 }
 
 fn image_result(bytes: Vec<u8>, mime_type: &str, caption: String) -> Value {
@@ -396,6 +442,19 @@ fn call_tool(
 
     if name == "run_steps" {
         return run_steps(&args, desktop, browser);
+    }
+
+    if name == "browser_screenshot" {
+        if !tools::browser_control_enabled() {
+            return text_result(
+                "error: browser control is disabled in Computer Use settings",
+                true,
+            );
+        }
+        return match browser.call_json("screenshot", &args) {
+            Ok(value) => browser_tab_image(&args, &value),
+            Err(error) => text_result(format!("error: {error}"), true),
+        };
     }
 
     if let Some(rest) = name.strip_prefix("browser_") {
@@ -1290,8 +1349,11 @@ fn run_desktop_tool(
         "edit_text" => {
             let plan = deep::plan_edit(args).map_err(DesktopError::new)?;
             let element = element_id(&plan.id)?;
-            // Neither backend can read every field back, so the result says
-            // the write was not checked rather than claiming it was.
+            let before = if plan.verify && matches!(plan.mode, deep::EditMode::Append) {
+                desktop.read_value(element).ok().flatten()
+            } else {
+                None
+            };
             let route = match plan.mode {
                 deep::EditMode::Append => {
                     desktop.type_text(&plan.text, Some(element))?;
@@ -1302,10 +1364,34 @@ fn run_desktop_tool(
                     "accessibility"
                 }
             };
-            format!(
-                "{} e{element} via {route}; not verified on this platform",
-                plan.mode.verb()
-            )
+            let expected = match plan.mode {
+                deep::EditMode::Append => before.map(|current| current + &plan.text),
+                _ => Some(plan.text.clone()),
+            };
+            let verb = plan.mode.verb();
+            if !plan.verify {
+                format!("{verb} e{element} via {route}; not verified (verify was false)")
+            } else {
+                match (desktop.read_value(element)?, expected) {
+                (Some(actual), Some(expected)) if actual == expected => format!(
+                    "{verb} e{element} via {route}; verified: value is now \"{}\"",
+                    crate::platform::outline::truncate(&actual, 80)
+                ),
+                (Some(actual), Some(expected)) => {
+                    return Err(DesktopError::new(format!(
+                        "verification_failed: e{element} holds \"{}\" after writing via {route}, expected \"{}\"",
+                        crate::platform::outline::truncate(&actual, 80),
+                        crate::platform::outline::truncate(&expected, 80)
+                    )));
+                }
+                (None, _) => format!(
+                    "{verb} e{element} via {route}; not verified: the field does not expose its value"
+                ),
+                (Some(_), None) => format!(
+                    "{verb} e{element} via {route}; not verified: the previous value was not exposed, so the append could not be checked"
+                ),
+            }
+            }
         }
         "list_windows" => list_windows(desktop, args)?,
         "get_media_state" => {
@@ -1443,9 +1529,25 @@ fn run_desktop_tool(
 
 #[cfg(test)]
 mod tests {
-    use super::{element_id, point_from, text_result};
+    use super::{browser_tab_image, element_id, point_from, text_result};
     use crate::platform::Point;
     use serde_json::json;
+
+    #[test]
+    fn a_tab_screenshot_is_an_image_with_css_pixel_mapping() {
+        let result = browser_tab_image(
+            &json!({ "tab_id": 7 }),
+            &json!({ "data": "YQ==", "cssWidth": 800, "cssHeight": 600 }),
+        );
+        assert_eq!(result["isError"], json!(false));
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("tab 7"), "{text}");
+        assert!(text.contains("800×600 CSS px"), "{text}");
+        assert!(text.contains("not a display capture"), "{text}");
+        assert_eq!(result["content"][1]["mimeType"], json!("image/png"));
+        let missing = browser_tab_image(&json!({}), &json!({}));
+        assert_eq!(missing["isError"], json!(true));
+    }
 
     #[test]
     fn element_ids_accept_the_advertised_form() {
@@ -1671,18 +1773,22 @@ mod tests {
 
     #[test]
     fn protocol_version_is_echoed_when_supported() {
-        use super::negotiate_protocol_version;
+        use super::protocol::negotiate_legacy_version;
         for version in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
             assert_eq!(
-                negotiate_protocol_version(&json!({ "protocolVersion": version })),
+                negotiate_legacy_version(&json!({ "protocolVersion": version })),
                 version
             );
         }
         assert_eq!(
-            negotiate_protocol_version(&json!({ "protocolVersion": "2099-01-01" })),
+            negotiate_legacy_version(&json!({ "protocolVersion": "2026-07-28" })),
             "2024-11-05"
         );
-        assert_eq!(negotiate_protocol_version(&json!({})), "2024-11-05");
+        assert_eq!(
+            negotiate_legacy_version(&json!({ "protocolVersion": "2099-01-01" })),
+            "2024-11-05"
+        );
+        assert_eq!(negotiate_legacy_version(&json!({})), "2024-11-05");
     }
 
     #[test]
@@ -1693,6 +1799,7 @@ mod tests {
             &json!({ "protocolVersion": "2025-06-18" }),
             None,
             &mut browser,
+            &super::protocol::Era::Legacy,
         )
         .ok()
         .expect("initialize succeeds");
@@ -1717,6 +1824,10 @@ mod tests {
         clicks: Vec<Point>,
         values: Vec<(u32, String)>,
         typed: Vec<(String, Option<u32>)>,
+        held: std::collections::HashMap<u32, String>,
+        /// When set, `read_value` returns this instead of the stored field.
+        forced_read: Option<String>,
+        hide_values: bool,
     }
 
     impl crate::platform::Desktop for FakeDesktop {
@@ -1760,6 +1871,10 @@ mod tests {
             element: Option<u32>,
         ) -> crate::platform::Result<String> {
             self.typed.push((text.to_string(), element));
+            if let Some(id) = element {
+                let current = self.held.get(&id).cloned().unwrap_or_default();
+                self.held.insert(id, current + text);
+            }
             Ok("typed".into())
         }
         fn press_key(&mut self, _: &str, _: &[String]) -> crate::platform::Result<String> {
@@ -1775,7 +1890,17 @@ mod tests {
         }
         fn set_value(&mut self, element: u32, value: &str) -> crate::platform::Result<String> {
             self.values.push((element, value.to_string()));
+            self.held.insert(element, value.to_string());
             Ok("set".into())
+        }
+        fn read_value(&mut self, element: u32) -> crate::platform::Result<Option<String>> {
+            if self.hide_values {
+                return Ok(None);
+            }
+            if let Some(forced) = &self.forced_read {
+                return Ok(Some(forced.clone()));
+            }
+            Ok(Some(self.held.get(&element).cloned().unwrap_or_default()))
         }
         fn select_text(
             &mut self,
@@ -2047,7 +2172,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_text_routes_by_mode_and_says_it_was_not_verified() {
+    fn edit_text_reads_the_value_back() {
         let mut desktop = FakeDesktop::default();
         let replaced = call(
             "edit_text",
@@ -2056,7 +2181,7 @@ mod tests {
         );
         assert_eq!(
             text_of(&replaced),
-            "replaced e3 via accessibility; not verified on this platform"
+            "replaced e3 via accessibility; verified: value is now \"hello\""
         );
         let cleared = call(
             "edit_text",
@@ -2065,7 +2190,7 @@ mod tests {
         );
         assert_eq!(
             text_of(&cleared),
-            "cleared e3 via accessibility; not verified on this platform"
+            "cleared e3 via accessibility; verified: value is now \"\""
         );
         assert_eq!(
             desktop.values,
@@ -2078,7 +2203,7 @@ mod tests {
         );
         assert_eq!(
             text_of(&appended),
-            "appended to e4 via keystrokes; not verified on this platform"
+            "appended to e4 via keystrokes; verified: value is now \"!\""
         );
         assert_eq!(desktop.typed, [("!".to_string(), Some(4))]);
 
@@ -2096,6 +2221,49 @@ mod tests {
         assert_eq!(code_of(&missing), "invalid_arguments");
         assert_eq!(desktop.values.len(), 2, "nothing written on a refused call");
         assert!(super::STATEFUL_ACTIONS.contains(&"edit_text"));
+    }
+
+    #[test]
+    fn edit_text_reports_a_mismatch_a_hidden_value_and_a_skipped_check() {
+        let mut mismatching = FakeDesktop {
+            forced_read: Some("nope".into()),
+            ..FakeDesktop::default()
+        };
+        let mismatch = call(
+            "edit_text",
+            json!({ "element_id": "e3", "text": "hello" }),
+            &mut mismatching,
+        );
+        assert_eq!(
+            text_of(&mismatch),
+            "error: verification_failed: e3 holds \"nope\" after writing via accessibility, expected \"hello\""
+        );
+        assert_eq!(code_of(&mismatch), "verification_failed");
+
+        let mut hidden = FakeDesktop {
+            hide_values: true,
+            ..FakeDesktop::default()
+        };
+        let unverified = call(
+            "edit_text",
+            json!({ "element_id": "e3", "text": "hello" }),
+            &mut hidden,
+        );
+        assert_eq!(
+            text_of(&unverified),
+            "replaced e3 via accessibility; not verified: the field does not expose its value"
+        );
+
+        let mut desktop = FakeDesktop::default();
+        let skipped = call(
+            "edit_text",
+            json!({ "element_id": "e3", "text": "hello", "verify": false }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&skipped),
+            "replaced e3 via accessibility; not verified (verify was false)"
+        );
     }
 
     #[test]

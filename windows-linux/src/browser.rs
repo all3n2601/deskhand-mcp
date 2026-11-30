@@ -259,6 +259,13 @@ impl Hub {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, CallError> {
+        let mut timeout = timeout;
+        if lock(&self.extension).is_none() && self.starting_up().is_some() {
+            let waited = wait_until(STARTUP_WAIT.min(timeout / 2), || {
+                lock(&self.extension).is_some()
+            });
+            timeout = timeout.saturating_sub(waited);
+        }
         self.send(
             &self.extension,
             &self.pending,
@@ -311,6 +318,24 @@ impl Hub {
 
     fn owns_bridge(&self) -> bool {
         lock(&self.owned_since).is_some()
+    }
+
+    /// How long ago this owner took the bridge, while Chrome has not connected
+    /// yet and the extension's own retries have not run out.
+    fn starting_up(&self) -> Option<Duration> {
+        let since = (*lock(&self.owned_since))?.elapsed();
+        (since < Duration::from_secs(bridge_diag::STARTUP_GRACE_SECS)
+            && lock(&self.host).connections == 0)
+            .then_some(since)
+    }
+
+    /// A call that finds no link while this server is starting up waits a
+    /// little for one, so the first call after a restart does not fail on a
+    /// connection that is a few seconds away.
+    fn await_startup(&self) {
+        if self.starting_up().is_some() {
+            wait_until(STARTUP_WAIT, || self.connected());
+        }
     }
 
     /// This owner, as `bridge-owner.json` and the `bridge_status` reply say it.
@@ -380,6 +405,19 @@ impl Hub {
         };
         let me = std::process::id();
         let (what, next) = match &link {
+            Link::NoHost if self.starting_up().is_some() => (
+                format!(
+                    "this MCP server (pid {me}) took the browser bridge {} ago, and Chrome's extension has not \
+                     connected to it yet",
+                    ago(self.starting_up().unwrap_or_default())
+                ),
+                format!(
+                    "this is expected right after a server starts or restarts: the extension reconnects on its own, \
+                     at the latest about a minute after the bridge changed hands. Wait 30 seconds and retry; \
+                     browser_list_tabs shows when it is back. Do not end processes or reload the extension for \
+                     this. If it still fails after a minute, {CHECK_HOST}. {TABS_AFTER_RESTART}. {DESKTOP_MEANWHILE}"
+                ),
+            ),
             Link::NoHost if self.owns_bridge() => {
                 let what = format!(
                     "this MCP server (pid {me}) owns the browser bridge, but Chrome's native host is not connected \
@@ -449,6 +487,29 @@ impl Hub {
                      {CHECK_HOST}. {DESKTOP_MEANWHILE}"
                 );
                 let next = match kind.as_str() {
+                    "no_host"
+                        if pid.is_some_and(|owner_pid| {
+                            bridge_diag::read_owner_record()
+                                .filter(|record| u64::from(record.pid) == owner_pid)
+                                .and_then(|record| record.starting_up())
+                                .is_some()
+                        }) =>
+                    {
+                        let age = pid
+                            .and_then(|owner_pid| {
+                                bridge_diag::read_owner_record()
+                                    .filter(|record| u64::from(record.pid) == owner_pid)
+                                    .and_then(|record| record.starting_up())
+                            })
+                            .unwrap_or_default();
+                        format!(
+                            "{owner} took the bridge {} ago, and that is expected right after a server starts or \
+                             restarts: the extension reconnects to it on its own, at the latest about a minute after \
+                             the bridge changed hands. Wait 30 seconds and retry; do not end {owner} or reload the \
+                             extension for this. If it still fails after a minute: {stale} {TABS_AFTER_RESTART}",
+                            bridge_diag::ago_secs(age)
+                        )
+                    }
                     "no_host" => match extension_problem() {
                         Some((said, step)) => format!("{said}, so {step}. Then: {stale}"),
                         None => stale,
@@ -525,6 +586,12 @@ impl Hub {
                  (it is deskhand) so this server can take the bridge over",
                 record.pid, record.pid
             )),
+            Some(record) if record.starting_up().is_some() => steps.push(format!(
+                "pid {} took the bridge {} ago, which is expected to settle on its own within a minute; retry in \
+                 30 seconds before ending anything",
+                record.pid,
+                bridge_diag::ago_secs(record.starting_up().unwrap_or_default())
+            )),
             Some(record) if !record.extension_connected => steps.push(format!(
                 "end pid {} if it is a stale or sandboxed server; this server then takes the bridge over",
                 record.pid
@@ -578,8 +645,20 @@ const DESKTOP_MEANWHILE: &str =
 const RETRY_ONCE: &str = "retry once in a few seconds (browser_list_tabs with the same session_id shows the link is \
      back). The interrupted action may or may not have happened: check with browser_snapshot before repeating \
      anything that is not safe to repeat";
+const STARTUP_WAIT: Duration = Duration::from_secs(10);
+const TABS_AFTER_RESTART: &str = "If this server or the bridge owner restarted, tabs opened before it are still \
+     open but may no longer belong to this session: browser_list_tabs with all=true lists them, and \
+     browser_use_tab takes one back instead of opening the page again";
 
 /// `12s`, `4m`, `3h`: precise enough to tell a fresh disconnect from a stale one.
+fn wait_until(limit: Duration, ready: impl Fn() -> bool) -> Duration {
+    let start = Instant::now();
+    while !ready() && start.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    start.elapsed()
+}
+
 fn ago(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs();
     match seconds {
@@ -694,6 +773,14 @@ impl BrowserBridge {
 
     /// Dispatch a `browser_*` call. `command` has the `browser_` prefix stripped.
     pub fn call(&mut self, command: &str, args: &Value) -> Result<String, String> {
+        let wire = if command == "press_key" { "press" } else { command };
+        self.call_json(command, args)
+            .map(|result| describe(wire, &result, args))
+    }
+
+    /// The extension payload, before it is turned into tool text. Image tools
+    /// need the bytes, which the text description does not carry.
+    pub fn call_json(&mut self, command: &str, args: &Value) -> Result<Value, String> {
         if let Some(session) = args.get("session_id")
             && !session
                 .as_str()
@@ -706,6 +793,9 @@ impl BrowserBridge {
         }
         if command == "fill" {
             validated_fill(args)?;
+        }
+        if !self.connected() {
+            self.hub.await_startup();
         }
         if !self.connected() {
             return Err(self
@@ -747,10 +837,8 @@ impl BrowserBridge {
             map.insert("sites".into(), policy.sites_json());
         }
         let timeout = call_timeout(command, args, policy.sites_ask());
-        let result = self
-            .dispatch_with_timeout(command, params, timeout)
-            .map_err(|error| self.hub.explain(command, args, error))?;
-        Ok(describe(command, &result, args))
+        self.dispatch_with_timeout(command, params, timeout)
+            .map_err(|error| self.hub.explain(command, args, error))
     }
 
     /// Build extension params, resolving 1-based `index` to an owned `tabId`
@@ -1202,7 +1290,7 @@ fn normalise(_command: &str, args: &Value) -> Value {
     }
     for key in [
         "url", "text", "key", "index", "x", "y", "all", "query", "offset", "limit", "fields",
-        "reason", "entries",
+        "reason", "entries", "values", "action",
     ] {
         if let Some(value) = args.get(key) {
             map.insert(key.into(), value.clone());
@@ -1217,6 +1305,8 @@ fn normalise(_command: &str, args: &Value) -> Value {
         ("bring_to_front", "bringToFront"),
         ("snapshot_id", "snapshotId"),
         ("frame_id", "frameId"),
+        ("dialog_id", "dialogId"),
+        ("prompt_text", "promptText"),
     ] {
         if let Some(value) = args.get(from) {
             map.insert(to.into(), value.clone());
@@ -1380,6 +1470,9 @@ fn describe_form_field(field: &Value) -> String {
         .filter(|text| !text.is_empty())
     {
         line.push_str(&format!(" format={format}"));
+    }
+    if let Some(editable) = field.get("editable").and_then(Value::as_bool) {
+        line.push_str(if editable { " editable" } else { " not editable" });
     }
     if field.get("required").and_then(Value::as_bool) == Some(true) {
         line.push_str(" required");
@@ -1589,6 +1682,13 @@ fn describe_form_fill(result: &Value, tab: i64) -> String {
             text.push_str("; no validation errors");
         }
         text.push_str("; form was not submitted");
+        if let Some(note) = result
+            .get("note")
+            .and_then(Value::as_str)
+            .filter(|note| !note.is_empty())
+        {
+            text.push_str(&format!("; {note}"));
+        }
         text
     } else if status == "stopped" {
         let mut text = format!("stopped in tab {tab}; {applied_text}; {remaining_text}");
@@ -1806,6 +1906,75 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
             .unwrap_or(-1);
             let line = match other {
                 "click" => format!("clicked in tab {tab}{}", describe_click_route(result)),
+                "handle_dialog" => {
+                    let dialog = result.get("dialog");
+                    let id = dialog.and_then(|d| d.get("id")).and_then(Value::as_str).unwrap_or("?");
+                    let kind = dialog.and_then(|d| d.get("type")).and_then(Value::as_str).unwrap_or("dialog");
+                    let message = dialog.and_then(|d| d.get("message")).and_then(Value::as_str).unwrap_or("");
+                    let verb = if result.get("action").and_then(Value::as_str) == Some("dismiss") {
+                        "dismissed"
+                    } else {
+                        "accepted"
+                    };
+                    format!("{verb} JavaScript {kind} {id} in tab {tab}: \"{message}\"")
+                }
+                "page_errors" => {
+                    let entries = result.get("entries").and_then(Value::as_array);
+                    let count = entries.map(Vec::len).unwrap_or(0);
+                    let since = result.get("since").and_then(Value::as_str).unwrap_or("?");
+                    let mut lines = vec![format!("page errors in tab {tab}: {count} since {since}")];
+                    if let Some(note) = result.get("note").and_then(Value::as_str).filter(|note| !note.is_empty()) {
+                        lines.push(note.to_string());
+                    }
+                    if let Some(entries) = entries {
+                        for entry in entries {
+                            let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("error");
+                            let ago = entry.get("ago").and_then(Value::as_str).unwrap_or("?");
+                            let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
+                            let url = entry.get("url").and_then(Value::as_str).unwrap_or("");
+                            lines.push(format!("  {ago} {kind} {text}{}", if url.is_empty() { String::new() } else { format!(" {url}") }));
+                        }
+                    }
+                    if count == 0 { lines.push("  none".to_string()); }
+                    lines.join("\n")
+                }
+                "hover" => {
+                    let target = result
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .unwrap_or("element");
+                    if result.get("route").and_then(Value::as_str) == Some("input") {
+                        format!("hovered in tab {tab} — {target}, with a real mouse move")
+                    } else {
+                        let why = result
+                            .get("why")
+                            .and_then(Value::as_str)
+                            .unwrap_or("real input could not reach it");
+                        format!("hovered in tab {tab} — {target}, as page events ({why})")
+                    }
+                }
+                "select_option" => {
+                    let selected = result
+                        .get("selected")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    let target = result
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .unwrap_or("select");
+                    let verb = if result.get("changed").and_then(Value::as_bool) == Some(false) {
+                        "already selected"
+                    } else {
+                        "chose"
+                    };
+                    format!("{verb} {selected} in tab {tab} — {target}")
+                }
                 "type" => format!(
                     "typed {} characters into tab {tab}",
                     args.get("text")
@@ -2145,10 +2314,26 @@ fn describe_tabs(result: &Value) -> String {
     if every_tab {
         lines.push("* = active in its window".to_string());
     }
+    if let Some(closed) = result.get("recentlyClosed").and_then(Value::as_array).filter(|items| !items.is_empty()) {
+        lines.push("closed in the last hour:".to_string());
+        for entry in closed {
+            let id = entry.get("tabId").and_then(Value::as_i64).unwrap_or(-1);
+            let detail = entry.get("detail").and_then(Value::as_str).unwrap_or("closed");
+            lines.push(format!("  tab_id={id} {detail}"));
+        }
+    }
     lines.join("\n")
 }
 
 fn describe_snapshot(result: &Value) -> String {
+    if let Some(dialog) = result.get("jsDialog") {
+        let id = dialog.get("id").and_then(Value::as_str).unwrap_or("?");
+        let kind = dialog.get("type").and_then(Value::as_str).unwrap_or("alert");
+        let message = dialog.get("message").and_then(Value::as_str).unwrap_or("");
+        return format!(
+            "JavaScript {kind} dialog {id} is open and the page is paused: \"{message}\". Call browser_handle_dialog with dialog_id={id}"
+        );
+    }
     let mut lines = vec![format!(
         "{}  [{}]",
         result.get("title").and_then(Value::as_str).unwrap_or("?"),
@@ -2273,9 +2458,10 @@ pub fn run_native_host() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BrowserBridge, CallError, Hub, Link, call_timeout, describe, describe_snapshot,
+        BrowserBridge, CallError, Hub, Link, VERSION, call_timeout, describe, describe_snapshot,
         describe_tabs, drop_connection, normalise, route, validated_fill,
     };
+    use crate::bridge_diag::{self, OwnerRecord};
     use serde_json::json;
     use std::time::Duration;
     use std::time::Instant;
@@ -2391,6 +2577,39 @@ mod tests {
             &json!({ "tab_id": 3 }),
         );
         assert!(text.contains("format=YYYY-MM-DD"), "{text}");
+    }
+
+    #[test]
+    fn form_snapshot_text_notes_whether_a_combobox_is_editable() {
+        let select_only = describe(
+            "form_snapshot",
+            &json!({
+                "title": "Apply",
+                "url": "https://jobs.example/form",
+                "snapshotId": "snap-1",
+                "fields": [
+                    {"index": 2, "name": "School", "type": "combobox", "value": "State", "editable": false}
+                ]
+            }),
+            &json!({ "tab_id": 3 }),
+        );
+        assert!(select_only.contains("not editable"), "{select_only}");
+        let editable = describe(
+            "form_snapshot",
+            &json!({
+                "title": "Apply",
+                "url": "https://jobs.example/form",
+                "snapshotId": "snap-1",
+                "fields": [
+                    {"index": 3, "name": "Country", "type": "combobox", "value": "", "editable": true}
+                ]
+            }),
+            &json!({ "tab_id": 3 }),
+        );
+        assert!(
+            editable.contains(" editable") && !editable.contains("not editable"),
+            "{editable}"
+        );
     }
 
     #[test]
@@ -2532,6 +2751,17 @@ mod tests {
             filled,
             "filled 2 field(s) in tab 3; values retained; no validation errors; form was not submitted"
         );
+        let replaced = describe(
+            "fill",
+            &json!({
+                "status": "filled",
+                "applied": [2],
+                "count": 1,
+                "note": "the text reached the field, then the page replaced the element, so its value could not be read back — call browser_form_snapshot before filling again"
+            }),
+            &json!({"tab_id": 3}),
+        );
+        assert!(replaced.contains("call browser_form_snapshot before filling again"), "{replaced}");
     }
 
     #[test]
@@ -2691,6 +2921,69 @@ mod tests {
             "names the tool: {error}"
         );
         assert!(error.contains("get_app_state"), "offers a path: {error}");
+    }
+
+    // #91: just after taking the bridge, a missing extension is expected.
+    #[test]
+    fn a_fresh_owner_without_a_native_host_says_to_wait_not_to_end_anything() {
+        let hub = Hub::new();
+        *super::lock(&hub.owned_since) = Some(Instant::now() - Duration::from_secs(14));
+        let error = hub.explain("snapshot", &json!({}), CallError::Link(Link::NoHost));
+        assert!(
+            error.contains("took the browser bridge 14s ago, and Chrome's extension has not connected"),
+            "{error}"
+        );
+        assert!(error.contains("Wait 30 seconds and retry"), "{error}");
+        assert!(
+            error.contains("Do not end processes or reload the extension"),
+            "{error}"
+        );
+        assert!(
+            error.contains("browser_list_tabs with all=true") && error.contains("browser_use_tab"),
+            "{error}"
+        );
+        super::lock(&hub.host).connections = 1;
+        assert!(hub.starting_up().is_none());
+        super::lock(&hub.host).connections = 0;
+        *super::lock(&hub.owned_since) = Some(Instant::now() - Duration::from_secs(300));
+        assert!(hub.starting_up().is_none());
+    }
+
+    #[test]
+    fn a_peer_call_to_a_fresh_owner_waits_for_chrome_within_its_own_time() {
+        let hub = Hub::new();
+        *super::lock(&hub.owned_since) = Some(Instant::now());
+        let started = Instant::now();
+        let error = hub
+            .direct_call("snapshot", json!({}), Duration::from_secs(2))
+            .unwrap_err();
+        let waited = started.elapsed();
+        assert!(matches!(error, CallError::Link(Link::NoHost)));
+        assert!(
+            waited >= Duration::from_millis(900) && waited < Duration::from_secs(3),
+            "{waited:?}"
+        );
+        *super::lock(&hub.owned_since) = Some(Instant::now() - Duration::from_secs(300));
+        let started = Instant::now();
+        let _ = hub.direct_call("snapshot", json!({}), Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn an_owner_record_is_starting_up_only_while_fresh_and_unconnected() {
+        let record = |age: u64, connected: bool, connections: u32| OwnerRecord {
+            pid: 1,
+            version: VERSION.into(),
+            exe: String::new(),
+            started_unix: bridge_diag::unix_now().saturating_sub(age),
+            extension_connected: connected,
+            host_connections: connections,
+            peer_endpoint: true,
+        };
+        assert_eq!(record(14, false, 0).starting_up(), Some(14));
+        assert_eq!(record(300, false, 0).starting_up(), None);
+        assert_eq!(record(14, true, 1).starting_up(), None);
+        assert_eq!(record(14, false, 2).starting_up(), None);
     }
 
     // #28: the owner of the bridge says so, and how long Chrome has been away.

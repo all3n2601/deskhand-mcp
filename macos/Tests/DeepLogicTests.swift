@@ -91,6 +91,15 @@ func classifiesErrors(text: String, code: String) {
 
 // MARK: - outline lines
 
+@Test func anEmptyGeckoWindowTellsTheAgentToUseBrowserTools() {
+    let message = "error: unsupported: this window has no accessibility elements; read and edit the page with the browser tools"
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: "app.zen-browser.zen", elementCount: 0) == message)
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: "org.mozilla.firefox", elementCount: 0) == message)
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: "com.apple.TextEdit", elementCount: 0) == nil)
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: "app.zen-browser.zen", elementCount: 4) == nil)
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: nil, elementCount: 0) == nil)
+}
+
 @Test func parsesOutlineLines() {
     #expect(parseOutlineLine("    [e12] Button \"Pause (k)\"") == OutlineElement(id: "e12", role: "Button", label: "Pause (k)", value: nil))
     #expect(parseOutlineLine("  [e3] TextField \"Name\" value=\"Ada \\\"L\\\"\" (focused)")?.value == "Ada \\\"L\\\"")

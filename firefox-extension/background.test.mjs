@@ -278,7 +278,7 @@ reply = await command(23, "snapshot", { tabId: 9, limit: 999 });
 assert.match(reply.error, /limit must be an integer from 1 to 250/, "snapshot keeps Chrome's argument contract");
 
 pageAnswer = (code) => {
-  assert.equal(code, vm.runInContext("FORM_SNAPSHOT_JS", extensionContext));
+  assert.equal(code, vm.runInContext("FORM_SNAPSHOT_JS(false)", extensionContext));
   return { snapshotId: "s1", fields: [{ index: 0, label: "Email", value: "a@b.test" }, { index: 1, label: "Password", secret: true, value: "hunter2" }] };
 };
 reply = await command(24, "form_snapshot", { tabId: 9 });
@@ -368,6 +368,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(sessionStorage["formSnapshot:9"])), {
 scripts.length = 0;
 pageAnswer = (code) => {
   if (code.includes(".validate(")) return { ok: true };
+  if (code.includes(".fieldKind(")) return { kind: "text" };
   if (code.includes(".apply(")) return { status: "applied" };
   throw new Error(`unexpected fill script ${code.slice(0, 40)}`);
 };

@@ -232,5 +232,13 @@ func describeTabs(_ payload: [String: Any]) -> String {
     if everyTab {
         lines.append("* = active in its window")
     }
+    if let closed = payload["recentlyClosed"] as? [[String: Any]], !closed.isEmpty {
+        lines.append("closed in the last hour:")
+        for entry in closed {
+            let id = entry["tabId"] as? Int ?? -1
+            let detail = entry["detail"] as? String ?? (entry["reason"] as? String ?? "closed")
+            lines.append("  tab_id=\(id) \(detail)")
+        }
+    }
     return lines.joined(separator: "\n")
 }

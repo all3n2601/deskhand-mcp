@@ -90,7 +90,11 @@ not-found, and verification failures are not blindly retryable.
   With `verify: false`: `…; not verified (verify was false)`.
 - Mismatch: `error: verification_failed: {id} holds "{actual}" after writing via {route}, expected "{expected}"`.
 - Windows / Linux: replace and clear use set_value, append uses type_text on
-  the element; result ends `; not verified on this platform`.
+  the element, then the same read-back. Windows reads UI Automation's value;
+  Linux reads the AT-SPI text. A control with no readable value ends
+  `; not verified: the field does not expose its value`. An append whose
+  previous value was not exposed ends `; not verified: the previous value was
+  not exposed, so the append could not be checked`.
 
 ## open_resource
 

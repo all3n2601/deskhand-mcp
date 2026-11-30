@@ -17,7 +17,7 @@ const option = (name) => {
   return at >= 0 ? process.argv[at + 1] : undefined;
 };
 const suite = option("--suite") || "all";
-assert.ok(["all", "snapshot", "readiness", "shadow", "audit-r1", "audit-r2", "audit-r3", "upload", "forms", "frames", "secret-review", "async-review"].includes(suite), "invalid --suite");
+assert.ok(["all", "snapshot", "readiness", "shadow", "audit-r1", "audit-r2", "audit-r3", "upload", "forms", "frames", "fill", "secret-review", "async-review"].includes(suite), "invalid --suite");
 const chromePath = option("--chrome");
 if (!chromePath) throw new Error("provide --chrome <Chrome for Testing binary>");
 if (suite === "all" || suite === "audit-r3") {
@@ -285,6 +285,64 @@ try {
     assert.deepEqual((await snapshot()).elements.map((el) => el.label), ["Country", "Save", "Popover item"]);
     console.log("PASS a modal keeps its portalled listbox, painted-on-top options and open popovers");
 
+    await set('<button>Behind</button><div role="dialog" aria-modal="true" style="position:fixed;left:0;top:0;width:0;height:0;overflow:visible"><div style="position:fixed;inset:0;background:white"><button>Inside</button></div></div>');
+    const drawn = await snapshot();
+    assert.equal(drawn.scope, "modal");
+    assert.deepEqual(drawn.elements.map((el) => el.label), ["Inside"]);
+    console.log("PASS a zero-size dialog wrapper is scoped by the box it draws");
+
+    await set('<div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><button><img alt="Google" width="40" height="40"></button><button><svg width="40" height="40"><title>Apple</title><rect width="40" height="40"></rect></svg></button></div>');
+    assert.deepEqual((await snapshot()).elements.map((el) => el.label), ["Google", "Apple"]);
+    console.log("PASS logo-only choices are named from the picture");
+
+    const hoverJs = vm.runInNewContext(source.slice(source.indexOf("const HOVER_WAIT_MS"), source.indexOf("async function hoverSeen")) + "\nCLICK_HOVER_JS");
+    await evaluate(`window.__cuClickProbe = { seen: { hover: false, press: false } };
+      addEventListener("mousemove", () => { if (window.__cuClickProbe) window.__cuClickProbe.seen.hover = true; }, true);
+      setTimeout(() => dispatchEvent(new MouseEvent("mousemove", { bubbles: true })), 40);
+      true`);
+    const hovered = await evaluate(hoverJs);
+    assert.equal(hovered.hover, true);
+    console.log("PASS a hover that arrives after the probe is read still counts");
+
+    const selectFn = vm.runInNewContext(
+      `${domDeclaration}\n${source.slice(source.indexOf("const SELECT_MAX_VALUES"), source.indexOf("async function selectOption"))}\nSELECT_OPTION_JS`,
+    );
+    await set('<select id="role" aria-label="Role"><option value="eng">Engineer</option><option value="des" disabled>Designer</option><option value="pm">Product</option></select>');
+    await evaluate('window.selectEvents={input:0,change:0}; const el=document.getElementById("role"); for (const kind of ["input","change"]) el.addEventListener(kind,()=>window.selectEvents[kind]++); true');
+    const selectIndex = (await snapshot()).elements.find((el) => el.tag.startsWith("select")).i;
+    const chosen = await evaluate(selectFn(selectIndex, ["Product"]));
+    assert.equal(chosen.ok, true, JSON.stringify(chosen));
+    assert.equal(chosen.changed, true);
+    assert.deepEqual(chosen.selected, ["Product"]);
+    assert.equal(await evaluate('document.getElementById("role").value'), "pm");
+    assert.deepEqual(await evaluate("window.selectEvents"), { input: 1, change: 1 });
+    const again = await evaluate(selectFn(selectIndex, ["pm"]));
+    assert.equal(again.changed, false);
+    assert.deepEqual(await evaluate("window.selectEvents"), { input: 1, change: 1 });
+    assert.equal(await evaluate('document.getElementById("role").value'), "pm");
+    const missing = await evaluate(selectFn(selectIndex, ["Nope"]));
+    assert.equal(missing.ok, false);
+    assert.ok(missing.missing.includes("Nope"));
+    assert.equal(await evaluate('document.getElementById("role").value'), "pm");
+    const disabled = await evaluate(selectFn(selectIndex, ["Designer"]));
+    assert.equal(disabled.ok, false);
+    assert.match(disabled.reason, /disabled/);
+    assert.equal(await evaluate('document.getElementById("role").value'), "pm");
+    console.log("PASS native select chooses by label, skips a repeat, and refuses a missing or disabled option");
+
+    const hoverFn = vm.runInNewContext(
+      `${domDeclaration}\n${source.slice(source.indexOf("const HOVER_EVENTS_JS"), source.indexOf("async function hoverElement"))}\nHOVER_EVENTS_JS`,
+    );
+    await set('<button id="menu">Menu</button><div id="opened" hidden>Open</div>');
+    await evaluate(`document.getElementById("menu").addEventListener("mouseover", () => { document.getElementById("opened").hidden = false; });
+      document.getElementById("menu").addEventListener("click", () => { document.body.dataset.clicked = "yes"; });
+      true`);
+    const hoverIndex = (await snapshot()).elements.find((el) => el.label === "Menu").i;
+    const menuHover = await evaluate(hoverFn(hoverIndex));
+    assert.equal(menuHover.ok, true);
+    assert.equal(await evaluate('document.getElementById("opened").hidden'), false);
+    assert.equal(await evaluate("document.body.dataset.clicked"), undefined);
+    console.log("PASS hover page events open a menu and do not press");
   }
 
 
@@ -558,8 +616,9 @@ try {
     const formBlock = source.slice(source.indexOf("// FORM_PAGE_START"), source.indexOf("// FORM_PAGE_END"));
     const helpers = source.slice(source.indexOf("function isElementVisibleInPage("), source.indexOf("\nasync function snapshot("));
     assert.ok(formBlock.includes("function formEngine("), "form page script missing");
-    const formApi = vm.runInNewContext(`${helpers}\n${formBlock}\n({ formSnapshot, fillFormFields })`);
+    const formApi = vm.runInNewContext(`${helpers}\n${formBlock}\n({ formSnapshot, fillFormFields })`, { setTimeout, clearTimeout });
     const transport = (_tab, method, params) => command(method, params);
+    transport.trustedInput = true;
     const raw = async (expression) => {
       const result = await command("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       assert.ok(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
@@ -604,7 +663,10 @@ try {
     assert.equal(field(view, "Verification code").unsupported, "secure field");
     assert.equal(field(view, "Resume").unsupported, "file input");
     assert.equal(field(view, "Apply")?.unsupported, "submit control", view.fields.map((item) => `${item.name}:${item.type}`).join(", "));
-    assert.equal(field(view, "School").unsupported, "custom control");
+    assert.equal(field(view, "School").type, "combobox");
+    assert.equal(field(view, "School").editable, false);
+    assert.equal(field(view, "School").value, "State University");
+    assert.equal(field(view, "School").unsupported, undefined);
     assert.equal(field(view, "Visa country"), undefined);
     console.log("PASS form snapshot separates labels from values and reports frames, secrets, and unsupported controls");
 
@@ -722,6 +784,193 @@ try {
     }
     await assert.rejects(() => formApi.fillFormFields(1, bad.snapshotId, [{ index: 0, value: "After navigation" }], transport), /stale/);
     console.log("PASS navigation drops the form snapshot identity");
+
+    await raw(`document.body.innerHTML = ${JSON.stringify(`
+      <div id="school" role="combobox" aria-label="School" style="position:absolute;top:20px;left:20px;width:240px;height:36px;line-height:36px">State</div>
+      <input id="country" role="combobox" aria-label="Country" aria-controls="countries" value="" style="position:absolute;top:140px;left:20px;width:240px;height:32px">
+      <div id="countries" role="listbox" hidden style="position:absolute;top:180px;left:20px;width:240px;background:white"></div>
+      <div id="city" role="combobox" aria-label="City" aria-controls="cities" style="position:absolute;top:280px;left:20px;width:240px;height:36px;line-height:36px">Lyon</div>
+      <div id="cities" role="listbox" hidden style="position:absolute;top:320px;left:20px;width:240px;background:white"><div role="option" style="height:28px">Paris</div></div>
+      <div id="untouched" role="combobox" aria-label="Untouched" style="position:absolute;top:420px;left:20px;width:240px;height:36px">Keep</div>
+    `)};
+    document.getElementById("school").addEventListener("click", (event) => {
+      window.schoolClicks = (window.schoolClicks || 0) + 1;
+      window.schoolTrusted = event.isTrusted;
+      if (document.getElementById("school-list")) return;
+      const list = document.createElement("div");
+      list.id = "school-list";
+      list.setAttribute("role", "listbox");
+      list.style.cssText = "position:absolute;top:64px;left:20px;width:240px;background:white;z-index:2";
+      for (const name of ["State University", "Other School"]) {
+        const option = document.createElement("div");
+        option.setAttribute("role", "option");
+        option.textContent = name;
+        option.style.height = "28px";
+        option.addEventListener("click", () => {
+          document.getElementById("school").textContent = name;
+          list.remove();
+        });
+        list.append(option);
+      }
+      const closed = document.createElement("div");
+      closed.setAttribute("role", "option");
+      closed.setAttribute("aria-disabled", "true");
+      closed.textContent = "Closed";
+      closed.style.height = "28px";
+      closed.addEventListener("click", () => { document.getElementById("school").dataset.closed = "1"; });
+      list.append(closed);
+      document.body.append(list);
+    });
+    const country = document.getElementById("country");
+    const countryList = document.getElementById("countries");
+    country.addEventListener("input", () => {
+      const query = country.value;
+      setTimeout(() => {
+        countryList.hidden = false;
+        countryList.replaceChildren();
+        for (const name of ["Canada", "Cameroon", "Germany", "Mexico", "Mexico"]) {
+          if (!name.toLowerCase().includes(query.trim().toLowerCase())) continue;
+          const option = document.createElement("div");
+          option.setAttribute("role", "option");
+          option.textContent = name;
+          option.style.height = "28px";
+          option.addEventListener("click", () => {
+            country.value = name;
+            country.dataset.chosen = name;
+            countryList.hidden = true;
+          });
+          countryList.append(option);
+        }
+      }, 300);
+    });
+    document.getElementById("city").addEventListener("click", () => { document.getElementById("cities").hidden = false; });
+    document.querySelector("#cities [role=option]").addEventListener("click", () => {
+      document.getElementById("city").textContent = "Wrong";
+      document.getElementById("cities").hidden = true;
+    });
+    window.entered = 0; window.submitted = 0;
+    document.addEventListener("keydown", (event) => { if (event.key === "Enter") window.entered++; if (event.key === "Escape") window.escaped = (window.escaped || 0) + 1; }, true);
+    document.addEventListener("submit", () => { window.submitted++; }, true);
+    true`);
+    let combo = await formApi.formSnapshot(1, transport);
+    const school = field(combo, "School");
+    const countryField = field(combo, "Country");
+    assert.equal(school.type, "combobox");
+    assert.equal(school.editable, false);
+    assert.equal(school.value, "State");
+    assert.equal(school.unsupported, undefined);
+    assert.equal(countryField.type, "combobox");
+    assert.equal(countryField.editable, true);
+    assert.equal(countryField.value, "");
+    await assert.rejects(() => formApi.fillFormFields(1, combo.snapshotId, [{ index: school.index, value: "   " }], transport), /option text/);
+    result = await formApi.fillFormFields(1, combo.snapshotId, [
+      { index: school.index, value: "Other School" },
+      { index: countryField.index, value: "Canada" },
+    ], transport);
+    assert.equal(result.status, "filled", JSON.stringify(result));
+    assert.equal(result.count, 2);
+    assert.equal(await raw("document.getElementById('school').textContent"), "Other School");
+    assert.equal(await raw("document.getElementById('country').value"), "Canada");
+    assert.equal(await raw("window.schoolTrusted"), true);
+    assert.equal(await raw("window.entered"), 0);
+    assert.equal(await raw("window.submitted"), 0);
+    console.log("PASS combobox snapshot and exact option fill do not submit");
+
+    combo = await formApi.formSnapshot(1, transport);
+    result = await formApi.fillFormFields(1, combo.snapshotId, [{ index: field(combo, "Country").index, value: "Narnia" }], transport);
+    assert.equal(result.status, "stopped");
+    assert.match(result.reason, /no matching option/);
+    assert.match(result.reason, /typed filter text may remain/);
+    assert.equal(result.original, "Canada");
+    assert.equal(result.options.includes("Narnia"), false);
+    assert.equal(await raw("document.getElementById('country').dataset.chosen"), "Canada");
+    result = await formApi.fillFormFields(1, combo.snapshotId, [{ index: field(combo, "Country").index, value: "Mexico" }], transport);
+    assert.equal(result.status, "stopped");
+    assert.match(result.reason, /several matching options/);
+    assert.equal(result.options.filter((text) => text === "Mexico").length, 2);
+    assert.equal(await raw("document.getElementById('country').dataset.chosen"), "Canada");
+    result = await formApi.fillFormFields(1, combo.snapshotId, [{ index: field(combo, "School").index, value: "Closed" }], transport);
+    assert.equal(result.status, "stopped");
+    assert.match(result.reason, /no matching option/);
+    assert.equal(result.options.includes("Closed"), false);
+    assert.equal(await raw("document.getElementById('school').dataset.closed"), undefined);
+    assert.equal(await raw("window.entered"), 0);
+    assert.ok(await raw("window.escaped") >= 1);
+    console.log("PASS missing, ambiguous, and disabled combobox options stop without a guess");
+
+    combo = await formApi.formSnapshot(1, transport);
+    result = await formApi.fillFormFields(1, combo.snapshotId, [{ index: field(combo, "City").index, value: "Paris" }], transport);
+    assert.equal(result.status, "stopped");
+    assert.equal(result.reason, "value not retained");
+    assert.equal(result.mismatch.expected, "Paris");
+    assert.equal(result.mismatch.observed, "Wrong");
+    console.log("PASS combobox readback mismatch is reported");
+
+    const zen = (tab, method, params) => {
+      if (method !== "Runtime.evaluate") throw new Error(`${method} is not available in Zen`);
+      return command(method, params);
+    };
+    const zenView = await formApi.formSnapshot(1, zen);
+    assert.equal(field(zenView, "Untouched").unsupported, "needs real browser input");
+    await assert.rejects(() => formApi.fillFormFields(1, zenView.snapshotId, [{ index: field(zenView, "Untouched").index, value: "Keep" }], zen), /real browser input/);
+    assert.equal(await raw("document.getElementById('untouched').textContent"), "Keep");
+    console.log("PASS Zen transport refuses a combobox before changing it");
+  }
+  if (suite === "all" || suite === "fill") {
+    const formBlock = source.slice(source.indexOf("// FORM_PAGE_START"), source.indexOf("// FORM_PAGE_END"));
+    const helpers = source.slice(source.indexOf("function isElementVisibleInPage("), source.indexOf("\nasync function snapshot("));
+    const formApi = vm.runInNewContext(`${helpers}\n${formBlock}\n({ formSnapshot, fillFormFields })`, { setTimeout, clearTimeout });
+    const transport = (_tab, method, params) => command(method, params);
+    transport.trustedInput = true;
+    const raw = async (expression) => {
+      const result = await command("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+      assert.ok(!result.exceptionDetails, JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    };
+    const set = (html) => raw(`document.body.innerHTML = ${JSON.stringify(html)}; true`);
+    await set('<span id="title" contenteditable="true" aria-label="Title">Old title</span><div role="combobox" aria-label="School">State</div>');
+    await raw(`document.getElementById("title").addEventListener("input", (event) => { event.target.contentEditable = "false"; }); true`);
+    let view = await formApi.formSnapshot(1, transport);
+    assert.equal(view.fields.find((item) => item.name === "School").type, "combobox");
+    assert.equal(view.fields.find((item) => item.name === "School").editable, false);
+    assert.equal(view.fields.find((item) => item.name === "School").unsupported, undefined);
+    const title = view.fields.find((item) => item.name === "Title");
+    assert.equal(title.type, "contenteditable");
+    assert.equal(title.unsupported, undefined);
+    assert.equal(title.value, "Old title");
+    let result = await formApi.fillFormFields(1, view.snapshotId, [{ index: title.index, value: "New title" }], transport);
+    assert.equal(result.status, "filled", JSON.stringify(result));
+    assert.equal(result.matches, null);
+    assert.match(result.note, /stopped editing/);
+    assert.equal(await raw(`document.getElementById("title").textContent`), "New title");
+    assert.equal(await raw(`document.getElementById("title").isContentEditable`), false);
+    console.log("PASS inline editor keeps a fill that locked the field");
+
+    await set('<span id="title" contenteditable="true" aria-label="Title">Old title</span>');
+    await raw(`document.getElementById("title").addEventListener("input", () => {
+      const current = document.getElementById("title");
+      const next = document.createElement("span");
+      next.id = "title";
+      next.textContent = current.textContent;
+      current.replaceWith(next);
+    }); true`);
+    view = await formApi.formSnapshot(1, transport);
+    const swapping = view.fields.find((item) => item.name === "Title");
+    result = await formApi.fillFormFields(1, view.snapshotId, [{ index: swapping.index, value: "Swapped title" }], transport);
+    assert.equal(result.status, "filled", JSON.stringify(result));
+    assert.equal(result.matches, null);
+    assert.match(result.note, /replaced the element/);
+    assert.equal(await raw(`document.getElementById("title").textContent`), "Swapped title");
+    console.log("PASS inline editor keeps a fill after the page replaces the element");
+
+    await set('<div id="notes" contenteditable="true" aria-label="Notes">draft</div>');
+    view = await formApi.formSnapshot(1, transport);
+    const notes = view.fields.find((item) => item.name === "Notes");
+    result = await formApi.fillFormFields(1, view.snapshotId, [{ index: notes.index, value: "final notes" }], transport);
+    assert.equal(result.status, "filled", JSON.stringify(result));
+    assert.equal(result.note, undefined);
+    assert.equal(await raw(`document.getElementById("notes").textContent`), "final notes");
+    console.log("PASS contenteditable fill reads the value back");
   }
   if (suite === "all" || suite === "frames") {
     const http = await import("node:http");

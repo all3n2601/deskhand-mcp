@@ -197,23 +197,49 @@ while let line = readLine(strippingNewline: true) {
     }
 
     let id = msg["id"]
+    let params = msg["params"] as? [String: Any] ?? [:]
+    let era: ProtocolEra
+    switch classifyRequest(method, params) {
+    case .failure(let refusal):
+        if id != nil {
+            respondError(id: id ?? NSNull(), code: refusal.code, message: refusal.message, data: refusal.data)
+        }
+        continue
+    case .success(let classified):
+        era = classified
+    }
+    let serverInfo: [String: Any] = [
+        "name": "mt-desktop",
+        "title": "Deskhand",
+        "version": serverVersion,
+        "websiteUrl": "https://github.com/all3n2601/deskhand-mcp",
+    ]
+    let modern = { if case .modern = era { return true }; return false }()
+    func answer(_ result: [String: Any]) {
+        respond(
+            id: id ?? NSNull(),
+            result: modern ? completeModernResult(result, serverInfo: serverInfo) : result)
+    }
 
     switch method {
     case "initialize":
-        respond(id: id ?? NSNull(), result: [
-            "protocolVersion": negotiatedProtocolVersion(msg["params"] as? [String: Any] ?? [:]),
+        answer([
+            "protocolVersion": negotiatedProtocolVersion(params),
             "capabilities": ["tools": ["listChanged": false]],
-            "serverInfo": [
-                "name": "mt-desktop",
-                "title": "Deskhand",
-                "version": serverVersion,
-                "websiteUrl": "https://github.com/all3n2601/deskhand-mcp",
-            ],
+            "serverInfo": serverInfo,
             "instructions": serverInstructions,
         ])
 
+    case "server/discover":
+        answer(cacheableResult([
+            "supportedVersions": supportedProtocolVersions,
+            "capabilities": ["tools": ["listChanged": false]],
+            "instructions": serverInstructions,
+        ]))
+
     case "tools/list":
-        respond(id: id ?? NSNull(), result: ["tools": advertisedToolDefs()])
+        let listed: [String: Any] = ["tools": advertisedToolDefs()]
+        answer(modern ? cacheableResult(listed) : listed)
 
     case "tools/call":
         // Pointer fade is keyed to Computer Use tool traffic: stay up while
@@ -261,12 +287,12 @@ while let line = readLine(strippingNewline: true) {
                 sessionCoordinator.finishCall(
                     lease,
                     outcome: result["isError"] as? Bool == true ? .failure : .success)
-                respond(id: id, result: result)
+                respond(id: id, result: modern ? completeModernResult(result, serverInfo: serverInfo) : result)
             }
         }
 
     case "ping":
-        respond(id: id ?? NSNull(), result: [:])
+        answer([:])
 
     case "notifications/cancelled":
         let params = msg["params"] as? [String: Any] ?? [:]

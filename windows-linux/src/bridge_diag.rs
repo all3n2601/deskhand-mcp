@@ -25,6 +25,10 @@ pub struct OwnerRecord {
     pub peer_endpoint: bool,
 }
 
+/// How long after a server takes the bridge a missing extension is still
+/// expected. Chrome retries at once, then about once a minute.
+pub const STARTUP_GRACE_SECS: u64 = 75;
+
 impl OwnerRecord {
     pub fn to_json(&self) -> Value {
         json!({
@@ -65,6 +69,16 @@ impl OwnerRecord {
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
         })
+    }
+
+    /// Seconds since this owner took the bridge, while Chrome has not connected
+    /// and the owner is still inside the startup grace. Nothing is wrong then.
+    pub fn starting_up(&self) -> Option<u64> {
+        if self.extension_connected || self.host_connections > 0 || self.started_unix == 0 {
+            return None;
+        }
+        let age = unix_now().checked_sub(self.started_unix)?;
+        (age < STARTUP_GRACE_SECS).then_some(age)
     }
 
     /// `pid 1234 (deskhand 0.7.3, C:\…\deskhand.exe, started 3h ago)`.

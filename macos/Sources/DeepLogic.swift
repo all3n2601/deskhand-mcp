@@ -106,6 +106,21 @@ func structuredResult(_ text: String, isError: Bool) -> [String: Any] {
     return out
 }
 
+/// Gecko browsers often expose only a window title to accessibility when they
+/// are not frontmost. That is not a page the desktop tools can edit.
+func isGeckoBrowser(_ bundleIdentifier: String?) -> Bool {
+    guard let id = bundleIdentifier?.lowercased() else { return false }
+    return id == "app.zen-browser.zen"
+        || id.contains("mozilla.firefox")
+        || id.contains("librewolf")
+        || id.contains("floorp")
+}
+
+func emptyAccessibilityTreeMessage(bundleIdentifier: String?, elementCount: Int) -> String? {
+    guard elementCount == 0, isGeckoBrowser(bundleIdentifier) else { return nil }
+    return "error: unsupported: this window has no accessibility elements; read and edit the page with the browser tools"
+}
+
 // MARK: - Outline lines
 
 /// One element line of a get_app_state outline: `[e12] Button "Pause (k)" value="x"`.

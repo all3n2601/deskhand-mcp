@@ -21,8 +21,10 @@ func respond(id: Any, result: [String: Any]) {
     send(["jsonrpc": "2.0", "id": id, "result": result])
 }
 
-func respondError(id: Any, code: Int, message: String) {
-    send(["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
+func respondError(id: Any, code: Int, message: String, data: [String: Any]? = nil) {
+    var error: [String: Any] = ["code": code, "message": message]
+    if let data { error["data"] = data }
+    send(["jsonrpc": "2.0", "id": id, "error": error])
 }
 
 func textResult(

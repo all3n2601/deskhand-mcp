@@ -864,10 +864,22 @@ final class BrowserBridge {
             + "repeating anything that is not safe to repeat"
         lock.lock()
         let owns = listenFD >= 0
+        let fresh = owns && hostConnections == 0 && ownedSince.map { Date().timeIntervalSince($0) < 75 } == true
+        let freshAgo = ownedSince.map { ago($0) } ?? "?"
         lock.unlock()
         let what: String
         let next: String
         switch link {
+        case .noHost where fresh:
+            what = "this MCP server (pid \(me)) took the browser bridge \(freshAgo) ago, and Chrome's extension has "
+                + "not connected to it yet"
+            next = "this is expected right after a server starts or restarts: the extension reconnects on its own, "
+                + "at the latest about a minute after the bridge changed hands. Wait 30 seconds and retry; "
+                + "browser_list_tabs shows when it is back. Do not end processes or reload the extension for this. "
+                + "If it still fails after a minute, \(reinstall). If this server or the bridge owner restarted, "
+                + "tabs opened before it are still open but may no longer belong to this session: browser_list_tabs "
+                + "with all=true lists them, and browser_use_tab takes one back instead of opening the page again. "
+                + meanwhile
         case .noHost where owns:
             what = "this MCP server (pid \(me)) owns the browser bridge, but Chrome's native host is not connected "
                 + "to it — \(hostHistory())"
@@ -965,7 +977,21 @@ final class BrowserBridge {
 
         lock.lock()
         guard clientFD >= 0 else {
+            let fresh = hostConnections == 0 && ownedSince.map { Date().timeIntervalSince($0) < 75 } == true
             lock.unlock()
+            if fresh {
+                let limit = min(10, timeout / 2)
+                let start = Date()
+                while Date().timeIntervalSince(start) < limit {
+                    lock.lock()
+                    let ready = clientFD >= 0
+                    lock.unlock()
+                    if ready {
+                        return performDirectCall(command, params, timeout: max(0.2, timeout - Date().timeIntervalSince(start)))
+                    }
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
             return .link(.noHost)
         }
         nextID += 1

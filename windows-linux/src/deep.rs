@@ -641,6 +641,8 @@ pub struct EditPlan {
     pub id: String,
     pub mode: EditMode,
     pub text: String,
+    /// When false the write is reported without a read-back.
+    pub verify: bool,
 }
 
 pub fn plan_edit(args: &Value) -> Result<EditPlan, String> {
@@ -671,12 +673,16 @@ pub fn plan_edit(args: &Value) -> Result<EditPlan, String> {
             .ok_or_else(|| "missing required argument 'text'".to_string())?
             .to_string(),
     };
-    // `verify` needs no check: Windows and Linux cannot read the field back
-    // reliably, and say so in the result either way.
+    let verify = match args.get("verify") {
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err("invalid_arguments: verify must be a boolean".to_string()),
+        None => true,
+    };
     Ok(EditPlan {
         id: id.to_string(),
         mode,
         text,
+        verify,
     })
 }
 
@@ -1333,14 +1339,18 @@ mod tests {
             EditPlan {
                 id: "e3".into(),
                 mode: EditMode::Replace,
-                text: "hi".into()
+                text: "hi".into(),
+                verify: true
             }
         );
         let clear = plan_edit(
             &json!({ "element_id": "e3", "mode": "CLEAR", "text": "ignored", "verify": false }),
         )
         .unwrap();
-        assert_eq!((clear.mode, clear.text.as_str()), (EditMode::Clear, ""));
+        assert_eq!(
+            (clear.mode, clear.text.as_str(), clear.verify),
+            (EditMode::Clear, "", false)
+        );
         assert_eq!(
             plan_edit(&json!({ "element_id": "e3", "mode": "prepend", "text": "x" })).unwrap_err(),
             "invalid_arguments: mode must be replace, append or clear"

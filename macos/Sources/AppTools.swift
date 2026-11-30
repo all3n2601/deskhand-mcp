@@ -237,6 +237,8 @@ func toolGetAppState(_ args: [String: Any]) -> String {
     }
     if stillBuilding {
         header += "\nnote: this app builds its accessibility tree on request and is still doing so; call get_app_state again in a few seconds"
+    } else if let refusal = emptyAccessibilityTreeMessage(bundleIdentifier: app.bundleIdentifier, elementCount: walk.appControls) {
+        return refusal
     }
     if dialogOpen {
         header += "\n" + dialogNote(dialogNames)

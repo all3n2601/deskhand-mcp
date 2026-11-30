@@ -50,6 +50,12 @@ func describeUpload(_ payload: [String: Any], tabId: Int) -> String {
 }
 
 func describeSnapshot(_ payload: [String: Any]) -> String {
+    if let dialog = payload["jsDialog"] as? [String: Any] {
+        let id = dialog["id"] as? String ?? "?"
+        let type = dialog["type"] as? String ?? "alert"
+        let message = dialog["message"] as? String ?? ""
+        return "JavaScript \(type) dialog \(id) is open and the page is paused: \"\(message)\". Call browser_handle_dialog with dialog_id=\(id)"
+    }
     let elements = payload["elements"] as? [[String: Any]] ?? []
     var lines = ["\(payload["title"] as? String ?? "?")  [\(payload["url"] as? String ?? "")]"]
     if let total = payload["total"] as? Int {
@@ -159,6 +165,115 @@ func toolBrowserRequestCredentials(_ args: [String: Any]) -> String {
     }
     return bridgeText(browserSessionCall("request_credentials", params, args: args)) { payload in
         describeCredentials(payload, tabId: tabId)
+    }
+}
+
+func toolBrowserHandleDialog(_ args: [String: Any]) -> String {
+    if args["browser"] as? String == "zen" {
+        return "error: unsupported: browser_handle_dialog needs the Chrome debugging bridge"
+    }
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    guard let action = args["action"] as? String else { return "error: missing required argument 'action'" }
+    var params: [String: Any] = ["tabId": tabId, "action": action]
+    if let dialogId = args["dialog_id"] as? String { params["dialogId"] = dialogId }
+    if let prompt = args["prompt_text"] as? String { params["promptText"] = prompt }
+    return bridgeText(browserSessionCall("handle_dialog", params, args: args)) { payload in
+        let dialog = payload["dialog"] as? [String: Any] ?? [:]
+        let id = dialog["id"] as? String ?? "?"
+        let type = dialog["type"] as? String ?? "dialog"
+        let message = dialog["message"] as? String ?? ""
+        let verb = payload["action"] as? String == "dismiss" ? "dismissed" : "accepted"
+        return "\(verb) JavaScript \(type) \(id) in tab \(tabId): \"\(message)\""
+    }
+}
+
+func toolBrowserScreenshot(_ args: [String: Any]) -> [String: Any] {
+    if args["browser"] as? String == "zen" {
+        return textResult("error: unsupported: browser_screenshot needs the Chrome debugging bridge", isError: true)
+    }
+    guard let tabId = args["tab_id"] as? Int else {
+        return textResult("error: missing required argument 'tab_id'", isError: true)
+    }
+    switch browserSessionCall("screenshot", ["tabId": tabId], args: args) {
+    case .failure(let message):
+        return textResult("error: \(message)", isError: true)
+    case .success(let payload):
+        guard let data = payload["data"] as? String, !data.isEmpty, Data(base64Encoded: data) != nil else {
+            return textResult("error: the extension returned no image", isError: true)
+        }
+        let width = payload["cssWidth"] as? Int ?? 0
+        let height = payload["cssHeight"] as? Int ?? 0
+        let text = "tab \(tabId) as Chrome rendered it, \(width)×\(height) CSS px. browser_click x and y are CSS pixels of this page. This is not a display capture."
+        return [
+            "content": [
+                ["type": "image", "data": data, "mimeType": "image/png"],
+                ["type": "text", "text": text],
+            ],
+            "isError": false,
+        ]
+    }
+}
+
+func toolBrowserPageErrors(_ args: [String: Any]) -> String {
+    if args["browser"] as? String == "zen" {
+        return "error: unsupported: browser_page_errors needs the Chrome debugging bridge"
+    }
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    return bridgeText(browserSessionCall("page_errors", ["tabId": tabId], args: args)) { payload in
+        let entries = payload["entries"] as? [[String: Any]] ?? []
+        var lines = ["page errors in tab \(tabId): \(entries.count) since \(payload["since"] as? String ?? "?")"]
+        if let note = payload["note"] as? String, !note.isEmpty { lines.append(note) }
+        for entry in entries {
+            let kind = entry["kind"] as? String ?? "error"
+            let ago = entry["ago"] as? String ?? "?"
+            let text = entry["text"] as? String ?? ""
+            let url = entry["url"] as? String ?? ""
+            lines.append("  \(ago) \(kind) \(text)\(url.isEmpty ? "" : " \(url)")")
+        }
+        if entries.isEmpty { lines.append("  none") }
+        return lines.joined(separator: "\n")
+    }
+}
+
+func toolBrowserHover(_ args: [String: Any]) -> String {
+    if args["browser"] as? String == "zen" {
+        return "error: unsupported: browser_hover needs the Chrome debugging bridge"
+    }
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    guard let index = args["index"] as? Int, index >= 0 else {
+        return "error: index must be an element index from browser_snapshot"
+    }
+    return bridgeText(browserSessionCall("hover", ["tabId": tabId, "index": index], args: args)) { payload in
+        var line = "hovered in tab \(tabId)"
+        if let target = payload["target"] as? String {
+            if payload["route"] as? String == "input" {
+                line += " — \(target), with a real mouse move"
+            } else {
+                let why = payload["why"] as? String ?? "real input could not reach it"
+                line += " — \(target), as page events (\(why))"
+            }
+        }
+        return line
+    }
+}
+
+func toolBrowserSelectOption(_ args: [String: Any]) -> String {
+    if args["browser"] as? String == "zen" {
+        return "error: unsupported: browser_select_option needs the Chrome debugging bridge"
+    }
+    guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
+    guard let index = args["index"] as? Int, index >= 0 else {
+        return "error: index must be an element index from browser_snapshot"
+    }
+    guard let values = args["values"] as? [String], !values.isEmpty, values.count <= 100 else {
+        return "error: values must list 1 to 100 option values or labels"
+    }
+    let params: [String: Any] = ["tabId": tabId, "index": index, "values": values]
+    return bridgeText(browserSessionCall("select_option", params, args: args)) { payload in
+        let selected = (payload["selected"] as? [String])?.joined(separator: ", ") ?? ""
+        let target = payload["target"] as? String ?? "select"
+        let verb = payload["changed"] as? Bool == false ? "already selected" : "chose"
+        return "\(verb) \(selected) in tab \(tabId) — \(target)"
     }
 }
 

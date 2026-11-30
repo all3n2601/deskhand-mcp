@@ -32,6 +32,9 @@ const STANDALONE_HOST = "dev.deskhand.desktop";
 /** The live port for a host: the one a bridge would be talking to. */
 const portFor = (host) => ports.findLast((p) => p.host === host);
 let alarmListener = null;
+/** Page and Log events the extension subscribed to. */
+let debuggerEventListener = null;
+let tabRemovedListener = null;
 /** runtime.onMessage listeners, so tests can play the prompt page. */
 const messageListeners = [];
 /** Popup windows the extension opened, and the ones it closed. */
@@ -129,7 +132,7 @@ const chrome = {
     },
     ungroup: async (ids) => ids.forEach((id) => { tabs.get(id).groupId = -1; }),
     onUpdated: { addListener() {}, removeListener() {} },
-    onRemoved: { addListener() {} },
+    onRemoved: { addListener: (fn) => { tabRemovedListener = fn; } },
     onCreated: { addListener: (fn) => { tabCreatedListener = fn; } },
   },
   tabGroups: {
@@ -145,6 +148,7 @@ const chrome = {
     },
     detach: async () => {},
     onDetach: { addListener: (fn) => { debuggerDetachListener = fn; } },
+    onEvent: { addListener: (fn) => { debuggerEventListener = fn; } },
     sendCommand: async (target, method, params) => {
       if (method === 'Runtime.evaluate' && params.expression?.includes('ordinaryTextEntryGuard')) return {result:{value:{allowed:!textFocusSecure,reason:'secure field: use browser_request_credentials'}}};
       if (method === 'Input.insertText') insertedTextCalls++;
@@ -200,8 +204,8 @@ async function call(command, params = {}) {
   // The extension's native-port listener is fire-and-forget, so poll for the reply.
   nativeListener({ id, command, params: { clientId: "agentA", ...params } });
   let reply;
-  for (let tick = 0; tick < 500 && !reply; tick++) {
-    await new Promise((resume) => setImmediate(resume));
+  for (let tick = 0; tick < 40 && !reply; tick++) {
+    await new Promise((resume) => setTimeout(resume, 10));
     reply = sent.find((message) => message.id === id);
   }
   if (!reply) throw new Error(`no reply to ${command}`);
@@ -1737,6 +1741,76 @@ test('provider cleanup propagates retained-tab storage warnings',async()=>{
  const original=chrome.storage.session.get;chrome.storage.session.get=async key=>{if(key==='preservedTab:'+tab)throw new Error('storage unavailable');return original(key);};
  try {const result=await call('close_client_tabs',{clientId:'warning-provider'});assert.ok(result.warnings.some(w=>w.includes('storage unavailable')));assert.ok(tabs.has(tab));}
  finally {chrome.storage.session.get=original;}
+});
+
+test("a tab screenshot captures that tab and reports its CSS size", async () => {
+  const tab = (await call("open_tab", { url: "https://shot.example/" })).tabId;
+  const methods = [];
+  pageEval = (method) => {
+    methods.push(method);
+    if (method === "Page.captureScreenshot") return { data: "YQ==" };
+    if (method === "Runtime.evaluate") return { result: { value: { width: 1280, height: 720 } } };
+    return {};
+  };
+  const shot = await call("screenshot", { tabId: tab });
+  assert.equal(shot.data, "YQ==");
+  assert.equal(shot.cssWidth, 1280);
+  assert.equal(shot.cssHeight, 720);
+  assert.ok(methods.includes("Page.startScreencast"));
+  assert.ok(methods.includes("Page.captureScreenshot"));
+  assert.equal(methods.includes("Page.captureVisibleTab"), false);
+  pageEval = () => ({ result: { value: {} } });
+});
+
+test("a closed agent tab says who closed it", async () => {
+  const opened = await call("open_tab", { url: "https://close.example/page", sessionId: "job-1" });
+  await call("close_tab", { tabId: opened.tabId, sessionId: "job-1" });
+  const listed = await call("list_tabs", { sessionId: "job-1" });
+  const entry = listed.recentlyClosed.find((item) => item.tabId === opened.tabId);
+  assert.equal(entry.reason, "close_tab");
+  assert.match(entry.detail, /browser_close_tab/);
+  assert.match(entry.detail, /job-1/);
+  assert.match(await refuses("snapshot", { tabId: opened.tabId, sessionId: "job-1" }), /browser_close_tab/);
+
+  const userTab = await call("open_tab", { url: "https://close.example/user", sessionId: "job-1" });
+  tabRemovedListener(userTab.tabId);
+  const after = await call("list_tabs", { sessionId: "job-1" });
+  const outside = after.recentlyClosed.find((entry) => entry.tabId === userTab.tabId);
+  assert.equal(outside.reason, "outside");
+  assert.match(outside.detail, /outside the agent/);
+});
+
+test("a JavaScript dialog pauses the tab until it is answered", async () => {
+  const tab = (await call("open_tab", { url: "https://dialogs.example/" })).tabId;
+  await call("snapshot", { tabId: tab });
+  debuggerEventListener({ tabId: tab }, "Page.javascriptDialogOpening", { type: "alert", message: "Saved?" });
+  const seen = await call("snapshot", { tabId: tab });
+  assert.equal(seen.jsDialog.type, "alert");
+  assert.equal(seen.jsDialog.message, "Saved?");
+  assert.match(await refuses("click", { tabId: tab, index: 0 }), /dialog/);
+  const answered = await call("handle_dialog", { tabId: tab, action: "accept", dialogId: seen.jsDialog.id });
+  assert.equal(answered.action, "accept");
+  assert.equal(answered.dialog.id, seen.jsDialog.id);
+  assert.match(await refuses("handle_dialog", { tabId: tab, action: "accept", dialogId: seen.jsDialog.id }), /no longer open/);
+});
+
+test("page errors keep a failed request and strip its query", async () => {
+  const tab = (await call("open_tab", { url: "https://errors.example/" })).tabId;
+  await call("snapshot", { tabId: tab });
+  debuggerEventListener({ tabId: tab }, "Log.entryAdded", {
+    entry: {
+      level: "error", source: "network", timestamp: Date.now(),
+      url: "https://user:secret@errors.example/path?token=1",
+      text: "Failed to load resource: the server responded with a status of 500",
+    },
+  });
+  const report = await call("page_errors", { tabId: tab });
+  assert.equal(report.entries.length, 1);
+  assert.equal(report.entries[0].kind, "request");
+  assert.equal(report.entries[0].text, "HTTP 500");
+  assert.equal(report.entries[0].url.includes("token"), false);
+  assert.equal(report.entries[0].url.includes("secret"), false);
+  assert.equal(report.entries[0].url.includes("user"), false);
 });
 
 test('form snapshot refuses pending navigation before reading field values',async()=>{
