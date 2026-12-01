@@ -63,7 +63,12 @@ jobs:
         run: node scripts/run-steps.test.mjs windows-linux/target/debug/deskhand.exe
       - name: MCP protocol eras over stdio
         working-directory: .
-        run: node scripts/mcp-protocol.test.mjs "windows-linux/target/debug/deskhand${{ runner.os == 'Windows' && '.exe' || '' }}"
+        # cargo test builds the test harness, not the server binary. Cargo 1.100
+        # keeps that harness under target/debug/build, so the protocol check
+        # has to build the binary it runs.
+        run: |
+          cargo build --locked --manifest-path windows-linux/Cargo.toml
+          node scripts/mcp-protocol.test.mjs "windows-linux/target/debug/deskhand${{ runner.os == 'Windows' && '.exe' || '' }}"
       - name: browser tools end to end (real Chrome)
         if: runner.os == 'Linux'
         working-directory: .
