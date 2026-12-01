@@ -81,7 +81,7 @@ fn all_tool_defs() -> Value {
         },
         {
             "name": "open_app",
-            "description": "Launch an installed application, in the background by default so the user's foreground app keeps focus. Pass an app name, bundle id, or executable/app path. If it is already running, the call returns its pid without changing focus. Set activate only when the task truly requires the app in front; background-only mode refuses that option. Follow with get_app_state after the app finishes launching.",
+            "description": "Launch an installed application, in the background by default so the user's foreground app keeps focus. Pass an app name, bundle id, or executable/app path. If it is already running, the call returns its pid without changing focus. Set activate only when the task truly requires the app in front; background-only mode refuses that option. Follow with get_app_state after the app finishes launching. The structured result outcome is opened, already_running, foreground_required, policy_blocked, or not_found. A name that matches several apps is listed and not launched. wait_for_window_ms reports whether a window appeared.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -93,6 +93,12 @@ fn all_tool_defs() -> Value {
                         "type": "boolean",
                         "description": "Also bring the app to the foreground (default false). This interrupts the user's current app and is refused in background-only mode.",
                         "default": false
+                    },
+                    "wait_for_window_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 30000,
+                        "description": "After a successful open, wait up to this many milliseconds for a window (0 checks once, maximum 30000). The result then says whether one appeared. Omit it to skip the check."
                     }
                 },
                 "required": ["app"]

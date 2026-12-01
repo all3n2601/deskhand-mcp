@@ -48,7 +48,7 @@ use platform::{Desktop, DesktopError, Point, ScrollDirection, StateOptions};
 const SERVER_NAME: &str = "mt-desktop";
 const SERVER_TITLE: &str = "Deskhand";
 const SERVER_WEBSITE: &str = "https://github.com/all3n2601/deskhand-mcp";
-const SERVER_VERSION: &str = "0.10.0";
+const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Keeps the agent pointer up for the duration of a `tools/call`, then
 /// schedules a fade once Computer Use tools stop for the task.
@@ -328,14 +328,22 @@ fn dispatch(
 /// Tool failures are reported inside the result as `isError`, not as JSON-RPC
 /// errors, so the model reads them as feedback and can retry differently.
 /// `structuredContent` repeats the text with an `ok` flag and, on failure, an
-/// `error_code` and `retryable` (docs/deep-tools.md). Image results carry none: a client that
-/// prefers structured content would drop the image.
+/// `error_code` and `retryable` (docs/deep-tools.md). A failure published at
+/// the return keeps that code. Anything else is still classified by scanning.
 fn text_result(text: impl Into<String>, is_error: bool) -> Value {
     let text = text.into();
+    let structured = if is_error {
+        deep::take_published(&text)
+            .map(|failure| deep::structured_failure(&failure))
+            .unwrap_or_else(|| deep::structured_result(&text, true))
+    } else {
+        deep::clear_published();
+        deep::structured_result(&text, false)
+    };
     json!({
         "isError": is_error,
         "content": [{ "type": "text", "text": text }],
-        "structuredContent": deep::structured_result(&text, is_error)
+        "structuredContent": structured
     })
 }
 
@@ -362,13 +370,30 @@ fn browser_tab_image(args: &Value, value: &Value) -> Value {
 }
 
 fn image_result(bytes: Vec<u8>, mime_type: &str, caption: String) -> Value {
+    image_result_coded(bytes, mime_type, caption, None)
+}
+
+fn image_result_coded(
+    bytes: Vec<u8>,
+    mime_type: &str,
+    caption: String,
+    failure: Option<&deep::Failure>,
+) -> Value {
+    let mut structured = match failure {
+        Some(failure) => deep::structured_failure(failure),
+        None => json!({ "ok": true, "text": caption }),
+    };
+    if failure.is_some() {
+        structured["text"] = json!(caption);
+    }
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     json!({
-        "isError": false,
+        "isError": failure.is_some(),
         "content": [
             { "type": "text", "text": caption },
             { "type": "image", "data": encoded, "mimeType": mime_type }
-        ]
+        ],
+        "structuredContent": structured
     })
 }
 
@@ -465,7 +490,7 @@ fn call_tool(
             );
         }
         return match browser.call(rest, &args) {
-            Ok(text) => text_result(text, false),
+            Ok(text) => finish_tool(&name, &args, text_result(text, false)),
             Err(error) => text_result(format!("error: {error}"), true),
         };
     }
@@ -558,9 +583,70 @@ fn call_tool(
     };
 
     match run_desktop_tool(&name, &args, desktop) {
-        Ok(value) => value,
+        Ok(value) => finish_tool(&name, &args, value),
         Err(error) => text_result(format!("error: {error}"), true),
     }
+}
+
+const DESKTOP_MUTATIONS: &[&str] = &[
+    "click",
+    "type_text",
+    "press_key",
+    "scroll",
+    "right_click",
+    "drag",
+    "set_value",
+    "select_text",
+    "edit_text",
+    "open_app",
+    "activate_app",
+    "media_control",
+];
+const BROWSER_MUTATIONS: &[&str] = &[
+    "browser_click",
+    "browser_type",
+    "browser_fill",
+    "browser_press_key",
+    "browser_navigate",
+    "browser_select_option",
+    "browser_upload_file",
+    "browser_handle_dialog",
+];
+
+fn finish_tool(name: &str, args: &Value, mut result: Value) -> Value {
+    if result.get("isError").and_then(Value::as_bool) == Some(true)
+        || result.get("structuredContent").is_none()
+    {
+        return result;
+    }
+    let text = result["content"][0]["text"].as_str().unwrap_or("");
+    if let Some(version) = note_tool_state(name, args, text) {
+        result["structuredContent"]["state_version"] = json!(version);
+    }
+    result
+}
+
+fn note_tool_state(name: &str, args: &Value, text: &str) -> Option<u64> {
+    let mut book = deep::state_versions().lock().ok()?;
+    if name == "get_app_state" {
+        let app = arg_str(args, "app")?;
+        return Some(book.observe(&format!("app:{app}"), text));
+    }
+    if name == "browser_snapshot" {
+        let tab = args.get("tab_id").and_then(Value::as_i64)?;
+        return Some(book.observe(&format!("tab:{tab}"), text));
+    }
+    if DESKTOP_MUTATIONS.contains(&name) {
+        let key = arg_str(args, "app")
+            .map(|app| format!("app:{app}"))
+            .or_else(|| book.last_app.clone())?;
+        return Some(book.mutated(&key));
+    }
+    if BROWSER_MUTATIONS.contains(&name) {
+        let tab = args.get("tab_id").and_then(Value::as_i64)?;
+        return Some(book.mutated(&format!("tab:{tab}")));
+    }
+    None
 }
 
 /// The most steps one `run_steps` call may hold.
@@ -800,14 +886,75 @@ fn wait_seconds(args: &Value) -> Result<String, DesktopError> {
     ))
 }
 
-/// A running app `query` names, matched the way open_app matches it.
+/// A running app `query` names. Several different apps is an error that lists
+/// them; several processes of one app count as that app.
 fn find_running_app(query: &str) -> Result<Option<platform::AppInfo>, DesktopError> {
-    let lowered = query.to_lowercase();
-    Ok(apps::list_apps()?.into_iter().find(|info| {
-        info.name.eq_ignore_ascii_case(query)
-            || info.id.eq_ignore_ascii_case(query)
-            || info.name.to_lowercase().contains(&lowered)
-    }))
+    let apps = apps::list_apps()?;
+    let candidates: Vec<deep::OpenCandidate> = apps
+        .iter()
+        .map(|info| deep::OpenCandidate {
+            name: info.name.clone(),
+            id: info.id.clone(),
+            pid: info.pid,
+            windows: info.windows,
+            frontmost: info.frontmost,
+        })
+        .collect();
+    match deep::choose_open_target(query, &candidates) {
+        deep::OpenChoice::None => Ok(None),
+        deep::OpenChoice::One(chosen) => Ok(apps.into_iter().find(|info| info.pid == chosen.pid)),
+        deep::OpenChoice::Several(matches) => Err(DesktopError::new(deep::ambiguous_open_message(
+            query, &matches,
+        ))),
+    }
+}
+
+fn window_wait_ms(args: &Value) -> Result<Option<u64>, DesktopError> {
+    match args.get("wait_for_window_ms") {
+        None => Ok(None),
+        Some(value) => {
+            let ms = value.as_u64().ok_or_else(|| {
+                DesktopError::new(
+                    "invalid_arguments: wait_for_window_ms must be an integer from 0 to 30000",
+                )
+            })?;
+            if ms > 30_000 {
+                return Err(DesktopError::new(
+                    "invalid_arguments: wait_for_window_ms must be an integer from 0 to 30000",
+                ));
+            }
+            Ok(Some(ms))
+        }
+    }
+}
+
+fn window_appeared(pid: u32, wait_ms: u64) -> bool {
+    let started = std::time::Instant::now();
+    loop {
+        if capture::list_windows(pid)
+            .ok()
+            .is_some_and(|windows| !windows.is_empty())
+        {
+            return true;
+        }
+        if started.elapsed() >= std::time::Duration::from_millis(wait_ms) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn open_app_result(text: String) -> Value {
+    let mut value = text_result(&text, text.starts_with("error:"));
+    if let Some(outcome) = deep::open_app_outcome(&text) {
+        value["structuredContent"]["outcome"] = json!(outcome);
+    }
+    if text.contains("\na window appeared") {
+        value["structuredContent"]["window_ready"] = json!(true);
+    } else if text.contains("\nno window appeared") {
+        value["structuredContent"]["window_ready"] = json!(false);
+    }
+    value
 }
 
 /// Apply the app policy to an app named by the caller (or found as a default
@@ -1175,10 +1322,20 @@ fn media_control(desktop: &mut dyn Desktop, args: &Value) -> Result<String, Desk
     } else {
         "the player"
     };
-    Err(DesktopError::new(format!(
-        "verification_failed: pressed {} \"{}\" but {subject} is still {still}",
-        control.id, control.label
-    )))
+    Err(DesktopError::new(
+        deep::Failure::new(
+            "verification_failed",
+            format!(
+                "pressed {} \"{}\" but {subject} is still {still}",
+                control.id, control.label
+            ),
+        )
+        .target(&control.id)
+        .route("accessibility")
+        .changed(false)
+        .hint("Re-read the player before pressing the control again.")
+        .publish(),
+    ))
 }
 
 /// Re-read `app` until `plan.query` appears (or disappears) or time runs out.
@@ -1305,27 +1462,43 @@ fn run_desktop_tool(
                 .get("activate")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let wait_ms = window_wait_ms(args)?;
             if activate {
                 crate::platform::require_foreground_allowed("open and activate an app")?;
             }
-            if let Some(info) = find_running_app(query)? {
+            let (text, pid) = if let Some(info) = find_running_app(query)? {
                 policy::check_app(&info.name, &info.id)?;
                 if activate {
                     desktop.activate_app(&info.pid.to_string())?;
-                    format!(
-                        "opened and activated {} (already running, pid {})",
-                        info.name, info.pid
+                    (
+                        format!(
+                            "opened and activated {} (already running, pid {})",
+                            info.name, info.pid
+                        ),
+                        Some(info.pid),
                     )
                 } else {
-                    format!(
-                        "{} is already running in the background (pid {})",
-                        info.name, info.pid
+                    (
+                        format!(
+                            "{} is already running in the background (pid {})",
+                            info.name, info.pid
+                        ),
+                        Some(info.pid),
                     )
                 }
             } else {
                 policy::check_app(query, query)?;
-                launch::open(query, activate)?
-            }
+                let text = launch::open(query, activate)?;
+                (text, find_running_app(query)?.map(|info| info.pid))
+            };
+            let text = match (wait_ms, pid) {
+                (Some(ms), Some(pid)) => {
+                    text + &deep::window_ready_line(window_appeared(pid, ms), ms)
+                }
+                (Some(ms), None) => text + &deep::window_ready_line(false, ms),
+                (None, _) => text,
+            };
+            return Ok(open_app_result(text));
         }
         "get_app_state" => {
             let app = arg_str(args, "app")
@@ -1373,24 +1546,33 @@ fn run_desktop_tool(
                 format!("{verb} e{element} via {route}; not verified (verify was false)")
             } else {
                 match (desktop.read_value(element)?, expected) {
-                (Some(actual), Some(expected)) if actual == expected => format!(
-                    "{verb} e{element} via {route}; verified: value is now \"{}\"",
-                    crate::platform::outline::truncate(&actual, 80)
-                ),
-                (Some(actual), Some(expected)) => {
-                    return Err(DesktopError::new(format!(
-                        "verification_failed: e{element} holds \"{}\" after writing via {route}, expected \"{}\"",
-                        crate::platform::outline::truncate(&actual, 80),
-                        crate::platform::outline::truncate(&expected, 80)
-                    )));
+                    (Some(actual), Some(expected)) if actual == expected => format!(
+                        "{verb} e{element} via {route}; verified: value is now \"{}\"",
+                        crate::platform::outline::truncate(&actual, 80)
+                    ),
+                    (Some(actual), Some(expected)) => {
+                        return Err(DesktopError::new(
+                        deep::Failure::new(
+                            "verification_failed",
+                            format!(
+                                "e{element} holds \"{}\" after writing via {route}, expected \"{}\"",
+                                crate::platform::outline::truncate(&actual, 80),
+                                crate::platform::outline::truncate(&expected, 80)
+                            ),
+                        )
+                        .target(format!("e{element}"))
+                        .route(route)
+                        .hint("Re-read the field before trying again.")
+                        .publish(),
+                    ));
+                    }
+                    (None, _) => format!(
+                        "{verb} e{element} via {route}; not verified: the field does not expose its value"
+                    ),
+                    (Some(_), None) => format!(
+                        "{verb} e{element} via {route}; not verified: the previous value was not exposed, so the append could not be checked"
+                    ),
                 }
-                (None, _) => format!(
-                    "{verb} e{element} via {route}; not verified: the field does not expose its value"
-                ),
-                (Some(_), None) => format!(
-                    "{verb} e{element} via {route}; not verified: the previous value was not exposed, so the append could not be checked"
-                ),
-            }
             }
         }
         "list_windows" => list_windows(desktop, args)?,
@@ -2150,10 +2332,49 @@ mod tests {
             })
         );
         let image = super::image_result(vec![1, 2, 3], "image/png", "caption".into());
-        assert!(
-            image.get("structuredContent").is_none(),
-            "image results carry none"
+        assert_eq!(image["structuredContent"]["ok"], json!(true));
+        assert_eq!(image["structuredContent"]["text"], json!("caption"));
+        assert_eq!(image["content"][1]["type"], json!("image"));
+        assert!(image["structuredContent"].get("error_code").is_none());
+        let failure = crate::deep::Failure::new(
+            "stale_element",
+            "not_found after an unsupported policy block",
+        )
+        .target("e4");
+        let failed_image =
+            super::image_result_coded(vec![1, 2, 3], "image/png", "caption".into(), Some(&failure));
+        assert_eq!(failed_image["isError"], json!(true));
+        assert_eq!(failed_image["content"][1]["type"], json!("image"));
+        assert_eq!(
+            failed_image["structuredContent"]["error_code"],
+            json!("stale_element")
         );
+        assert_eq!(failed_image["structuredContent"]["text"], json!("caption"));
+    }
+
+    #[test]
+    fn a_published_failure_is_not_reclassified_by_scanning() {
+        let message = "not_found after an unsupported policy block";
+        let wire = crate::deep::Failure::new("stale_element", message)
+            .target("e4")
+            .route("accessibility")
+            .hint("Call get_app_state again.")
+            .publish();
+        let result = text_result(format!("error: {wire}"), true);
+        assert_eq!(
+            result["structuredContent"]["error_code"],
+            json!("stale_element")
+        );
+        assert_eq!(
+            result["structuredContent"]["failure_kind"],
+            json!("stale_element")
+        );
+        assert_eq!(result["structuredContent"]["target"], json!("e4"));
+        assert_eq!(
+            result["structuredContent"]["recovery_hint"],
+            json!("Call get_app_state again.")
+        );
+        assert_eq!(crate::deep::error_code(message), "not_found");
     }
 
     fn call(name: &str, args: serde_json::Value, desktop: &mut FakeDesktop) -> serde_json::Value {

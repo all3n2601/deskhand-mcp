@@ -61,6 +61,9 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: .
         run: node scripts/run-steps.test.mjs windows-linux/target/debug/deskhand.exe
+      - name: MCP protocol eras over stdio
+        working-directory: .
+        run: node scripts/mcp-protocol.test.mjs "windows-linux/target/debug/deskhand${{ runner.os == 'Windows' && '.exe' || '' }}"
       - name: browser tools end to end (real Chrome)
         if: runner.os == 'Linux'
         working-directory: .
@@ -69,6 +72,7 @@ jobs:
           chrome=$(npx -y @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/cft" | tail -1 | sed 's/^[^ ]* //')
           node scripts/snapshot-dom.test.mjs --chrome "$chrome"
           node scripts/e2e-browser.mjs --server "$PWD/windows-linux/target/release/deskhand" --chrome "$chrome"
+          node scripts/driver-eval.mjs --only chrome --chrome "$chrome"
 
   swift:
     name: swift build (macOS)
@@ -92,6 +96,9 @@ jobs:
       - name: run_steps over stdio
         working-directory: .
         run: node scripts/run-steps.test.mjs macos/.build/release/deskhand
+      - name: MCP protocol eras over stdio
+        working-directory: .
+        run: node scripts/mcp-protocol.test.mjs macos/.build/release/deskhand
       - name: bridge keeps serving new peers with many connected
         working-directory: .
         run: node scripts/bridge-peers.test.mjs macos/.build/release/deskhand 120
@@ -103,6 +110,7 @@ jobs:
         run: |
           chrome=$(npx -y @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/cft" | tail -1 | sed 's/^[^ ]* //')
           node scripts/e2e-browser.mjs --server "$PWD/macos/.build/release/deskhand" --chrome "$chrome"
+          node scripts/driver-eval.mjs --chrome "$chrome" --server "$PWD/macos/.build/release/deskhand"
 
   node:
     name: extension tests and tool parity
@@ -117,6 +125,8 @@ jobs:
       - run: node scripts/build-zen-page-scripts.test.mjs
       - run: node scripts/snapshot-cleanup.test.mjs
       - run: node scripts/build-extension.test.mjs
+      - run: git fetch --no-tags origin main
+      - run: node scripts/failure-construction.test.mjs origin/main
       - run: node scripts/check-tool-parity.mjs
       - run: node scripts/tool-defs.mjs --check
       - run: node --check npm/bin/deskhand.js

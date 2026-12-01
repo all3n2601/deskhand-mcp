@@ -43,7 +43,11 @@ func describeUpload(_ payload: [String: Any], tabId: Int) -> String {
         let names = files.compactMap { $0["name"] as? String }
         if !names.isEmpty { line += ": \(names.joined(separator: ", "))" }
     }
-    if payload["inputCleared"] as? Bool == true { line += "; page cleared input after receiving it; do not attach again" }
+    if payload["inputReplaced"] as? Bool == true {
+        line += "; the page replaced the input after receiving the file(s); the upload has most likely started; inspect the page before attaching again"
+    } else if payload["inputCleared"] as? Bool == true {
+        line += "; the page emptied the input after receiving the file(s); the upload has most likely started; inspect the page before attaching again"
+    }
     if let error = payload["postStateError"] as? String { line += "; post-selection observation unavailable: \(error); do not attach again" }
     line += "; the browser input received the file(s) — website upload completion is not verified here"
     return line
@@ -210,6 +214,7 @@ func toolBrowserScreenshot(_ args: [String: Any]) -> [String: Any] {
                 ["type": "text", "text": text],
             ],
             "isError": false,
+            "structuredContent": ["ok": true, "text": text],
         ]
     }
 }

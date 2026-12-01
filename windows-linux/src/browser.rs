@@ -773,7 +773,11 @@ impl BrowserBridge {
 
     /// Dispatch a `browser_*` call. `command` has the `browser_` prefix stripped.
     pub fn call(&mut self, command: &str, args: &Value) -> Result<String, String> {
-        let wire = if command == "press_key" { "press" } else { command };
+        let wire = if command == "press_key" {
+            "press"
+        } else {
+            command
+        };
         self.call_json(command, args)
             .map(|result| describe(wire, &result, args))
     }
@@ -1472,7 +1476,11 @@ fn describe_form_field(field: &Value) -> String {
         line.push_str(&format!(" format={format}"));
     }
     if let Some(editable) = field.get("editable").and_then(Value::as_bool) {
-        line.push_str(if editable { " editable" } else { " not editable" });
+        line.push_str(if editable {
+            " editable"
+        } else {
+            " not editable"
+        });
     }
     if field.get("required").and_then(Value::as_bool) == Some(true) {
         line.push_str(" required");
@@ -1908,9 +1916,18 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
                 "click" => format!("clicked in tab {tab}{}", describe_click_route(result)),
                 "handle_dialog" => {
                     let dialog = result.get("dialog");
-                    let id = dialog.and_then(|d| d.get("id")).and_then(Value::as_str).unwrap_or("?");
-                    let kind = dialog.and_then(|d| d.get("type")).and_then(Value::as_str).unwrap_or("dialog");
-                    let message = dialog.and_then(|d| d.get("message")).and_then(Value::as_str).unwrap_or("");
+                    let id = dialog
+                        .and_then(|d| d.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("?");
+                    let kind = dialog
+                        .and_then(|d| d.get("type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("dialog");
+                    let message = dialog
+                        .and_then(|d| d.get("message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let verb = if result.get("action").and_then(Value::as_str) == Some("dismiss") {
                         "dismissed"
                     } else {
@@ -1922,8 +1939,13 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
                     let entries = result.get("entries").and_then(Value::as_array);
                     let count = entries.map(Vec::len).unwrap_or(0);
                     let since = result.get("since").and_then(Value::as_str).unwrap_or("?");
-                    let mut lines = vec![format!("page errors in tab {tab}: {count} since {since}")];
-                    if let Some(note) = result.get("note").and_then(Value::as_str).filter(|note| !note.is_empty()) {
+                    let mut lines =
+                        vec![format!("page errors in tab {tab}: {count} since {since}")];
+                    if let Some(note) = result
+                        .get("note")
+                        .and_then(Value::as_str)
+                        .filter(|note| !note.is_empty())
+                    {
                         lines.push(note.to_string());
                     }
                     if let Some(entries) = entries {
@@ -1932,10 +1954,19 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
                             let ago = entry.get("ago").and_then(Value::as_str).unwrap_or("?");
                             let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
                             let url = entry.get("url").and_then(Value::as_str).unwrap_or("");
-                            lines.push(format!("  {ago} {kind} {text}{}", if url.is_empty() { String::new() } else { format!(" {url}") }));
+                            lines.push(format!(
+                                "  {ago} {kind} {text}{}",
+                                if url.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" {url}")
+                                }
+                            ));
                         }
                     }
-                    if count == 0 { lines.push("  none".to_string()); }
+                    if count == 0 {
+                        lines.push("  none".to_string());
+                    }
                     lines.join("\n")
                 }
                 "hover" => {
@@ -1958,7 +1989,8 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
                         .get("selected")
                         .and_then(Value::as_array)
                         .map(|items| {
-                            items.iter()
+                            items
+                                .iter()
                                 .filter_map(Value::as_str)
                                 .collect::<Vec<_>>()
                                 .join(", ")
@@ -2070,8 +2102,14 @@ fn describe_upload(result: &Value, tab: i64) -> String {
             line.push_str(&format!(": {}", names.join(", ")));
         }
     }
-    if result.get("inputCleared").and_then(Value::as_bool) == Some(true) {
-        line.push_str("; page cleared input after receiving it; do not attach again");
+    if result.get("inputReplaced").and_then(Value::as_bool) == Some(true) {
+        line.push_str(
+            "; the page replaced the input after receiving the file(s); the upload has most likely started; inspect the page before attaching again",
+        );
+    } else if result.get("inputCleared").and_then(Value::as_bool) == Some(true) {
+        line.push_str(
+            "; the page emptied the input after receiving the file(s); the upload has most likely started; inspect the page before attaching again",
+        );
     }
     if let Some(error) = result.get("postStateError").and_then(Value::as_str) {
         line.push_str(&format!(
@@ -2314,11 +2352,18 @@ fn describe_tabs(result: &Value) -> String {
     if every_tab {
         lines.push("* = active in its window".to_string());
     }
-    if let Some(closed) = result.get("recentlyClosed").and_then(Value::as_array).filter(|items| !items.is_empty()) {
+    if let Some(closed) = result
+        .get("recentlyClosed")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+    {
         lines.push("closed in the last hour:".to_string());
         for entry in closed {
             let id = entry.get("tabId").and_then(Value::as_i64).unwrap_or(-1);
-            let detail = entry.get("detail").and_then(Value::as_str).unwrap_or("closed");
+            let detail = entry
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or("closed");
             lines.push(format!("  tab_id={id} {detail}"));
         }
     }
@@ -2328,7 +2373,10 @@ fn describe_tabs(result: &Value) -> String {
 fn describe_snapshot(result: &Value) -> String {
     if let Some(dialog) = result.get("jsDialog") {
         let id = dialog.get("id").and_then(Value::as_str).unwrap_or("?");
-        let kind = dialog.get("type").and_then(Value::as_str).unwrap_or("alert");
+        let kind = dialog
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("alert");
         let message = dialog.get("message").and_then(Value::as_str).unwrap_or("");
         return format!(
             "JavaScript {kind} dialog {id} is open and the page is paused: \"{message}\". Call browser_handle_dialog with dialog_id={id}"
@@ -2547,6 +2595,32 @@ mod tests {
             text.contains("website upload completion is not verified"),
             "{text}"
         );
+        let taken = describe(
+            "upload_file",
+            &json!({
+                "status": "selected",
+                "selectedCount": 1,
+                "files": [{ "name": "resume.pdf", "size": 1200 }],
+                "inputCleared": true
+            }),
+            &json!({ "tab_id": 8, "index": 3 }),
+        );
+        assert!(taken.contains("resume.pdf"), "{taken}");
+        assert!(taken.contains("emptied the input"), "{taken}");
+        assert!(taken.contains("upload has most likely started"), "{taken}");
+        assert!(!taken.contains("received nothing"), "{taken}");
+        let replaced = describe(
+            "upload_file",
+            &json!({
+                "status": "selected",
+                "selectedCount": 1,
+                "files": [{ "name": "resume.pdf", "size": 1200 }],
+                "inputCleared": true,
+                "inputReplaced": true
+            }),
+            &json!({ "tab_id": 8, "index": 3 }),
+        );
+        assert!(replaced.contains("replaced the input"), "{replaced}");
     }
 
     #[test]
@@ -2761,7 +2835,10 @@ mod tests {
             }),
             &json!({"tab_id": 3}),
         );
-        assert!(replaced.contains("call browser_form_snapshot before filling again"), "{replaced}");
+        assert!(
+            replaced.contains("call browser_form_snapshot before filling again"),
+            "{replaced}"
+        );
     }
 
     #[test]
@@ -2930,7 +3007,9 @@ mod tests {
         *super::lock(&hub.owned_since) = Some(Instant::now() - Duration::from_secs(14));
         let error = hub.explain("snapshot", &json!({}), CallError::Link(Link::NoHost));
         assert!(
-            error.contains("took the browser bridge 14s ago, and Chrome's extension has not connected"),
+            error.contains(
+                "took the browser bridge 14s ago, and Chrome's extension has not connected"
+            ),
             "{error}"
         );
         assert!(error.contains("Wait 30 seconds and retry"), "{error}");

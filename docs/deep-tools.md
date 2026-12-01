@@ -10,7 +10,7 @@ behind them, so the two implementations agree.
 |---|---|---|
 | `observe_app` | outline + window capture | same |
 | `wait_for_state` | polls the outline | same |
-| `edit_text` | AX write or select-and-type, read back | set_value / type_text, not read back |
+| `edit_text` | AX write or select-and-type, read back | set_value / type_text, then read back |
 | `open_resource` | Launch Services, no activation | ShellExecute / xdg-open |
 | `list_windows` | AX windows | capture window list |
 | `manage_window` | AX minimize/restore/move/resize/close | not advertised; a direct call returns `unsupported` |
@@ -35,11 +35,26 @@ Every text result carries `structuredContent`:
 
 `text` repeats the content text, so a client that reads only one of the two
 loses nothing. `error_code` and `retryable` are present only when `ok` is false.
+`state_version` is a hint on `get_app_state`, `browser_snapshot`, and a
+successful mutation of that app or tab. The same outline keeps the number. A
+changed outline, or a mutation, moves it. It is not a lock: a stale element id
+is still `stale_element`.
 `operation` and `session_id` identify the failed call when they are available;
-typed internal failures may also include `underlying`. Image results carry no
-`structuredContent` (a client preferring it would drop the image).
+typed internal failures may also include `underlying`.
 
-A text that names its own code right after `error: ` (`error: not_found: …`,
+A migrated failure is built with its code at the return (`DeskhandFailure` on
+macOS, `Failure` on Windows and Linux). The sentence stays
+`error: <code>: <message>`. When the action already knows them, the structured
+result also carries `target` (element id, tab id, or app), `route`
+(`accessibility`, `keystrokes`, `cursor`, `cdp`, or `unsupported`),
+`background` (true when the action needed the user's pointer or focus),
+`changed` (`true` or `false` after a mutation), `failure_kind` (the same string
+as `error_code`), and `recovery_hint` (one sentence, only on failure). Unknown
+keys are omitted. Image results carry `structuredContent` too: `ok`, `text`,
+and `error_code` when `ok` is false. The image stays in `content`.
+
+A string that has not been migrated is still classified by scanning. A text
+that names its own code right after `error: ` (`error: not_found: …`,
 `error: invalid_arguments: …`) gets that code. Otherwise `error_code` is the
 first rule that matches the text, in this order:
 
@@ -60,6 +75,13 @@ first rule that matches the text, in this order:
 `failed` errors are retryable after re-observing state. Permission, policy,
 invalid-argument, unsupported, cancellation, shutdown, foreground-required,
 not-found, and verification failures are not blindly retryable.
+
+## open_app
+
+- No new tool. `launch_app` is not added.
+- The text stays the sentence the model reads. `structuredContent.outcome` is one of `opened`, `already_running`, `foreground_required`, `policy_blocked`, or `not_found`. A launch that fails for another reason has no `outcome`.
+- A name that matches several different apps is `not_found` and lists each name and pid. Several processes of one app count as that app. macOS still launches without activating unless `activate` is true.
+- `wait_for_window_ms` (0…30000) adds `window_ready` and a line, `a window appeared` or `no window appeared within {ms} ms`. Omit it and that field is absent.
 
 ## wait_for_state
 
@@ -109,7 +131,7 @@ not-found, and verification failures are not blindly retryable.
   missing one is `error: not_found: no file or folder at {path}`.
 - http(s) hosts are checked against the policy's `sites` rules (host and its
   subdomains, most specific pattern wins, `*` default): block refuses with
-  `error: {host} is blocked by the user's Computer Use policy — do not try to reach it another way`.
+  `error: policy_blocked: {host} is blocked by the user's Computer Use policy — do not try to reach it another way`.
 - The named app (or, when none is named, the default handler where it can be
   found) is checked against the app policy.
 - `activate: true` in background-only mode is `foreground_required`.

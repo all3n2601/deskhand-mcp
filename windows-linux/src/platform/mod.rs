@@ -52,9 +52,17 @@ impl DesktopError {
 /// Keep this wording identical across adapters so callers can recover without
 /// learning platform-specific failure modes.
 pub fn foreground_required(action: &str) -> DesktopError {
-    DesktopError::new(format!(
-        "foreground_required: background-only mode refused to {action} because it would interfere with the user's foreground work. Run a separate session without COMPUTER_USE_BACKGROUND_ONLY=1 only after the user grants a foreground handoff"
-    ))
+    DesktopError::new(
+        crate::deep::Failure::new(
+            "foreground_required",
+            format!(
+                "background-only mode refused to {action} because it would interfere with the user's foreground work. Run a separate session without COMPUTER_USE_BACKGROUND_ONLY=1 only after the user grants a foreground handoff"
+            ),
+        )
+        .background(true)
+        .hint("Run a separate session without COMPUTER_USE_BACKGROUND_ONLY=1 only after the user grants a foreground handoff.")
+        .publish(),
+    )
 }
 
 pub fn require_foreground_allowed(action: &str) -> Result<()> {

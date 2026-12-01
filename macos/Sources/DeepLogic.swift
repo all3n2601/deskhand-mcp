@@ -39,19 +39,34 @@ struct DeskhandFailure: Error, Equatable, Sendable {
     let operation: String?
     let sessionID: String?
     let underlying: String?
+    let target: String?
+    let route: String?
+    let background: Bool?
+    let changed: Bool?
+    let recoveryHint: String?
 
     init(
         code: DeskhandErrorCode,
         message: String,
         operation: String? = nil,
         sessionID: String? = nil,
-        underlying: String? = nil
+        underlying: String? = nil,
+        target: String? = nil,
+        route: String? = nil,
+        background: Bool? = nil,
+        changed: Bool? = nil,
+        recoveryHint: String? = nil
     ) {
         self.code = code
         self.message = message
         self.operation = operation
         self.sessionID = sessionID
         self.underlying = underlying
+        self.target = target
+        self.route = route
+        self.background = background
+        self.changed = changed
+        self.recoveryHint = recoveryHint
     }
 
     var retryable: Bool { code.retryable }
@@ -93,7 +108,131 @@ func structuredResult(_ failure: DeskhandFailure) -> [String: Any] {
     if let operation = failure.operation { out["operation"] = operation }
     if let sessionID = failure.sessionID { out["session_id"] = sessionID }
     if let underlying = failure.underlying { out["underlying"] = underlying }
+    if let target = failure.target { out["target"] = target }
+    if let route = failure.route { out["route"] = route }
+    if let background = failure.background { out["background"] = background }
+    if let changed = failure.changed { out["changed"] = changed }
+    out["failure_kind"] = failure.code.rawValue
+    if let recoveryHint = failure.recoveryHint { out["recovery_hint"] = recoveryHint }
     return out
+}
+
+private let publishedFailureLock = NSLock()
+private var publishedFailure: DeskhandFailure?
+
+/// Remember a failure until the next `textResult` for this exact text. The
+/// JSON-RPC loop handles one call at a time, so the slot is the result.
+func publishFailure(_ failure: DeskhandFailure) -> String {
+    publishedFailureLock.lock()
+    publishedFailure = failure
+    publishedFailureLock.unlock()
+    return failure.text
+}
+
+func takePublishedFailure(matching text: String) -> DeskhandFailure? {
+    publishedFailureLock.lock()
+    defer { publishedFailureLock.unlock() }
+    let pending = publishedFailure
+    publishedFailure = nil
+    guard let pending, pending.text == text else { return nil }
+    return pending
+}
+
+func clearPublishedFailure() {
+    publishedFailureLock.lock()
+    publishedFailure = nil
+    publishedFailureLock.unlock()
+}
+
+/// Build a tool error whose code is the one passed here, not one guessed from
+/// the message. Unknown context stays absent.
+func fail(
+    _ code: DeskhandErrorCode,
+    _ message: String,
+    target: String? = nil,
+    route: String? = nil,
+    background: Bool? = nil,
+    changed: Bool? = nil,
+    recoveryHint: String? = nil
+) -> String {
+    publishFailure(DeskhandFailure(
+        code: code,
+        message: message,
+        target: target,
+        route: route,
+        background: background,
+        changed: changed,
+        recoveryHint: recoveryHint))
+}
+
+/// The machine-readable outcome of `open_app`, plus window readiness when the
+/// caller asked for it. The sentence stays the text the model reads.
+struct OpenAppReport {
+    var outcome: String?
+    var windowReady: Bool?
+}
+
+func openAppOutcome(_ text: String) -> OpenAppReport {
+    let outcome: String?
+    if text.contains("foreground_required") {
+        outcome = "foreground_required"
+    } else if text.contains("Computer Use policy") || text.contains("policy_blocked") {
+        outcome = "policy_blocked"
+    } else if text.contains("not_found") || text.contains("no installed app matching") || text.contains("matches several") {
+        outcome = "not_found"
+    } else if text.contains("already running") {
+        outcome = "already_running"
+    } else if text.hasPrefix("opened ") {
+        outcome = "opened"
+    } else {
+        outcome = nil
+    }
+    let windowReady: Bool?
+    if text.contains("\na window appeared") {
+        windowReady = true
+    } else if text.contains("\nno window appeared") {
+        windowReady = false
+    } else {
+        windowReady = nil
+    }
+    return OpenAppReport(outcome: outcome, windowReady: windowReady)
+}
+
+func windowReadyLine(appeared: Bool, waitedMs: Int) -> String {
+    appeared ? "\na window appeared" : "\nno window appeared within \(waitedMs) ms"
+}
+
+/// A hint, not a lock. Reads bump it only when the outline changes. A
+/// successful mutation bumps it and leaves the next read to record the hash.
+struct StateVersionBook {
+    private var entries: [String: (version: Int, hash: Int?)] = [:]
+    private(set) var lastApp: String?
+
+    mutating func observe(_ key: String, outline: String) -> Int {
+        if key.hasPrefix("app:") { lastApp = key }
+        let hash = outline.hashValue
+        var entry = entries[key] ?? (0, nil)
+        if entry.version == 0 {
+            entry.version = 1
+            entry.hash = hash
+        } else if entry.hash == nil {
+            entry.hash = hash
+        } else if entry.hash != hash {
+            entry.version += 1
+            entry.hash = hash
+        }
+        entries[key] = entry
+        return entry.version
+    }
+
+    mutating func mutated(_ key: String) -> Int {
+        if key.hasPrefix("app:") { lastApp = key }
+        var entry = entries[key] ?? (0, nil)
+        entry.version = entry.version == 0 ? 1 : entry.version + 1
+        entry.hash = nil
+        entries[key] = entry
+        return entry.version
+    }
 }
 
 func structuredResult(_ text: String, isError: Bool) -> [String: Any] {

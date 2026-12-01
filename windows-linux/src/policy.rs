@@ -245,19 +245,33 @@ fn approved() -> &'static Mutex<HashSet<String>> {
     APPROVED.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+fn refuse(message: String, target: Option<&str>, hint: &str) -> DesktopError {
+    let mut failure = crate::deep::Failure::new("policy_blocked", message).hint(hint);
+    if let Some(target) = target {
+        failure = failure.target(target);
+    }
+    DesktopError::new(failure.publish())
+}
+
 /// Refuse an app the policy blocks, and ask the user about one it marks `ask`.
 pub fn check_app(name: &str, id: &str) -> Result<()> {
     let policy = current();
     if let Some(error) = policy.error() {
-        return Err(DesktopError::new(format!(
-            "{error} — fix it before using apps"
-        )));
+        return Err(refuse(
+            format!("{error} — fix it before using apps"),
+            Some(name),
+            "Fix the policy file before using apps.",
+        ));
     }
     match policy.app_rule(name, id) {
         Rule::Allow => Ok(()),
-        Rule::Block => Err(DesktopError::new(format!(
-            "{name} is blocked by the user's Computer Use policy — do not try to reach it another way"
-        ))),
+        Rule::Block => Err(refuse(
+            format!(
+                "{name} is blocked by the user's Computer Use policy — do not try to reach it another way"
+            ),
+            Some(name),
+            "Pick another app, or change the user's policy.",
+        )),
         Rule::Ask => {
             let key = id.trim().to_lowercase();
             if approved()
@@ -280,12 +294,18 @@ pub fn check_app(name: &str, id: &str) -> Result<()> {
                         .insert(key);
                     Ok(())
                 }
-                Some(false) => Err(DesktopError::new(format!(
-                    "the user declined to let the agent use {name}"
-                ))),
-                None => Err(DesktopError::new(format!(
-                    "{name} needs the user's approval under their Computer Use policy, and no approval prompt could be shown here — ask the user to change the rule to allow"
-                ))),
+                Some(false) => Err(refuse(
+                    format!("the user declined to let the agent use {name}"),
+                    Some(name),
+                    "Ask the user before trying that app again.",
+                )),
+                None => Err(refuse(
+                    format!(
+                        "{name} needs the user's approval under their Computer Use policy, and no approval prompt could be shown here — ask the user to change the rule to allow"
+                    ),
+                    Some(name),
+                    "Ask the user to change the rule to allow.",
+                )),
             }
         }
     }
@@ -297,15 +317,21 @@ pub fn check_app(name: &str, id: &str) -> Result<()> {
 pub fn check_site(host: &str) -> Result<()> {
     let policy = current();
     if let Some(error) = policy.error() {
-        return Err(DesktopError::new(format!(
-            "{error} — fix it before opening sites"
-        )));
+        return Err(refuse(
+            format!("{error} — fix it before opening sites"),
+            Some(host),
+            "Fix the policy file before opening sites.",
+        ));
     }
     match policy.site_rule(host) {
         Rule::Allow => Ok(()),
-        Rule::Block => Err(DesktopError::new(format!(
-            "{host} is blocked by the user's Computer Use policy — do not try to reach it another way"
-        ))),
+        Rule::Block => Err(refuse(
+            format!(
+                "{host} is blocked by the user's Computer Use policy — do not try to reach it another way"
+            ),
+            Some(host),
+            "Pick another site, or change the user's policy.",
+        )),
         Rule::Ask => {
             let key = format!("site:{}", host.trim().to_lowercase());
             if approved()
@@ -328,12 +354,18 @@ pub fn check_site(host: &str) -> Result<()> {
                         .insert(key);
                     Ok(())
                 }
-                Some(false) => Err(DesktopError::new(format!(
-                    "the user declined to let the agent open {host}"
-                ))),
-                None => Err(DesktopError::new(format!(
-                    "{host} needs the user's approval under their Computer Use policy, and no approval prompt could be shown here — ask the user to change the rule to allow"
-                ))),
+                Some(false) => Err(refuse(
+                    format!("the user declined to let the agent open {host}"),
+                    Some(host),
+                    "Ask the user before opening that site again.",
+                )),
+                None => Err(refuse(
+                    format!(
+                        "{host} needs the user's approval under their Computer Use policy, and no approval prompt could be shown here — ask the user to change the rule to allow"
+                    ),
+                    Some(host),
+                    "Ask the user to change the rule to allow.",
+                )),
             }
         }
     }

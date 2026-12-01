@@ -31,8 +31,8 @@ const option = (name) => {
   const at = argv.indexOf(name);
   return at >= 0 ? argv[at + 1] : undefined;
 };
-const serverBinary = option("--server");
-const chromeBinary = option("--chrome");
+const serverBinary = option("--server") && path.resolve(option("--server"));
+const chromeBinary = option("--chrome") && path.resolve(option("--chrome"));
 if (!serverBinary || !chromeBinary) {
   console.error("usage: node scripts/e2e-browser.mjs --server <binary> --chrome <Chrome for Testing binary> [--headed]");
   process.exit(2);
@@ -47,6 +47,9 @@ const sleep = (ms) => new Promise((resume) => setTimeout(resume, ms));
 const root = fs.mkdtempSync(path.join(os.platform() === "win32" ? (process.env.TMPDIR || os.tmpdir()) : "/tmp", "cu-e2e-"));
 const children = [];
 function cleanup() {
+  for (const file of hostFiles) {
+    try { fs.rmSync(file, { force: true }); } catch {}
+  }
   for (const child of children) {
     try {
       // Each POSIX child owns an isolated process group, including Chromium's
@@ -138,13 +141,51 @@ fs.writeFileSync(
   }),
 );
 const wrapper = path.join(root, "native-host");
-fs.writeFileSync(wrapper, `#!/bin/sh\nexec '${serverBinary}' --profile '${profilePath}' native-host\n`, { mode: 0o755 });
-// With --user-data-dir, Chrome reads user-level host manifests from inside it.
-fs.mkdirSync(path.join(userDataDir, "NativeMessagingHosts"), { recursive: true });
+const hostLog = path.join(root, "native-host.log");
 fs.writeFileSync(
-  path.join(userDataDir, "NativeMessagingHosts", `${HOST}.json`),
-  JSON.stringify({ name: HOST, description: "Computer Use e2e", path: wrapper, type: "stdio", allowed_origins: [`chrome-extension://${built.extensionId}/`] }),
+  wrapper,
+  `#!/bin/sh\nexec '${serverBinary}' --profile '${profilePath}' native-host 2>> '${hostLog}'\n`,
+  { mode: 0o755 },
 );
+// Chrome looks up native hosts in its real support directory, not in
+// --user-data-dir, on macOS (and in ~/.config/<browser> on Linux). A manifest
+// that exists only inside the throwaway profile is invisible, so the service
+// worker's connectNative fails and the bridge never comes up. The file is
+// removed in cleanup; the host name is unique to this run.
+const hostManifest = JSON.stringify({
+  name: HOST,
+  description: "Computer Use e2e",
+  path: wrapper,
+  type: "stdio",
+  allowed_origins: [`chrome-extension://${built.extensionId}/`],
+});
+const hostFiles = [];
+function installHostManifest(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${HOST}.json`);
+  fs.writeFileSync(file, hostManifest);
+  hostFiles.push(file);
+}
+installHostManifest(path.join(userDataDir, "NativeMessagingHosts"));
+const home = os.homedir();
+if (process.platform === "darwin") {
+  const support = path.join(home, "Library/Application Support");
+  // Chrome for Testing's bundle id is com.google.chrome.for.testing, but the
+  // build still resolves native hosts through Chromium's or Chrome's directory.
+  // Register in each one that exists, plus the for-testing directory.
+  const folders = ["Chromium", "Google/Chrome", "Google/Chrome for Testing", "Google/ChromeForTesting"];
+  for (const folder of folders) {
+    const root = path.join(support, folder);
+    if (folder === "Google/Chrome for Testing" || fs.existsSync(root)) {
+      installHostManifest(path.join(root, "NativeMessagingHosts"));
+    }
+  }
+} else if (process.platform === "linux") {
+  const config = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  for (const browser of ["google-chrome", "google-chrome-for-testing", "chromium"]) {
+    installHostManifest(path.join(config, browser, "NativeMessagingHosts"));
+  }
+}
 const policyPath = path.join(root, "policy.json");
 
 // ── the MCP server ──────────────────────────────────────────────────────────
@@ -332,6 +373,13 @@ async function inNewPrompt(expression) {
   return value;
 }
 
+// about:blank does not run the content script that wakes the service worker.
+// Open the local page first so connectNative actually runs.
+await evaluateIn(
+  (url) => url === "about:blank" || url.startsWith("chrome://newtab"),
+  { url: `${base}/article` },
+  "Page.navigate",
+);
 // The extension connects when its service worker starts; wait for the bridge.
 let connected = false;
 for (let attempt = 0; attempt < 60 && !connected; attempt++) {
@@ -341,7 +389,12 @@ for (let attempt = 0; attempt < 60 && !connected; attempt++) {
 if (!connected) {
   const targets = await (await fetch(`http://127.0.0.1:${devtoolsPort}/json`)).json().catch(() => []);
   console.error("targets:", targets.map((target) => `${target.type} ${target.url}`).join("\n  "));
+  console.error("host manifests:\n  " + hostFiles.join("\n  "));
+  for (const file of hostFiles) {
+    console.error(file, fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "MISSING");
+  }
   console.error("server stderr:\n" + serverLog);
+  console.error("native host log:\n" + (fs.existsSync(hostLog) ? fs.readFileSync(hostLog, "utf8") : "(none)"));
   throw new Error("the extension never connected to the server");
 }
 

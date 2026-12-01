@@ -2,7 +2,17 @@ name: Release assets (Linux + Chrome extension)
 
 # The macOS (signed, universal) and Windows binaries are built on maintainer
 # machines. This adds the assets an embedding app also needs and that no
-# maintainer machine builds: Linux x64/arm64 binaries and the Chrome extension.
+# maintainer machine builds: Linux x64/arm64 binaries, the Chrome extension,
+# and an unsigned Zen add-on zip.
+#
+# Names the npm launcher downloads, uploaded by the maintainer before this runs:
+#   deskhand-macos-universal.zip
+#   deskhand-windows-x64.zip
+# Names this workflow uploads:
+#   deskhand-linux-x64.tar.gz
+#   deskhand-linux-arm64.tar.gz
+#   deskhand-chrome-extension.zip
+#   deskhand-zen-addon-unsigned.zip
 #
 # Run it against the DRAFT release before publishing it (a draft has no tag,
 # so nothing else fires):  gh workflow run release-assets.yml -f version=0.5.0
@@ -63,6 +73,22 @@ jobs:
           name: linux-${{ matrix.arch }}
           path: windows-linux/deskhand-linux-${{ matrix.arch }}.tar.gz
 
+  zen:
+    name: zen add-on (unsigned)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pack firefox-extension (unsigned)
+        run: |
+          # Unsigned on purpose. manifest.json is at the zip root. A temporary
+          # Zen add-on loaded from this zip disappears when Zen restarts.
+          (cd firefox-extension && zip -qr ../deskhand-zen-addon-unsigned.zip . -x background.test.mjs -x '*.DS_Store')
+      - uses: actions/upload-artifact@v5
+        with:
+          retention-days: 1
+          name: zen-addon-unsigned
+          path: deskhand-zen-addon-unsigned.zip
+
   extension:
     runs-on: ubuntu-latest
     steps:
@@ -81,7 +107,7 @@ jobs:
           path: deskhand-chrome-extension.zip
 
   upload:
-    needs: [linux, extension]
+    needs: [linux, extension, zen]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}

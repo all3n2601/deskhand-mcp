@@ -1822,8 +1822,14 @@ test('form snapshot refuses pending navigation before reading field values',asyn
 
 // ── runner ──────────────────────────────────────────────────────────────────
 
+const filter = process.env.DESKHAND_TEST_FILTER;
+const selected = filter ? checks.filter(([name]) => name.includes(filter)) : checks;
+if (filter && selected.length === 0) {
+  console.error(`no test matched ${JSON.stringify(filter)}`);
+  process.exit(1);
+}
 let failed = 0;
-for (const [name, body] of checks) {
+for (const [name, body] of selected) {
   try {
     await body();
     console.log(`ok   ${name}`);
@@ -1832,5 +1838,5 @@ for (const [name, body] of checks) {
     console.log(`FAIL ${name}\n     ${error.message}`);
   }
 }
-console.log(failed ? `\n${failed} failed` : `\n${checks.length} passed`);
+console.log(failed ? `\n${failed} failed` : `\n${selected.length} passed`);
 process.exit(failed ? 1 : 0);

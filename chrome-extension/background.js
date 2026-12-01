@@ -1704,7 +1704,11 @@ function prepareUploadInPage(identity) {
   return {ok:true, multiple:this.multiple, accept:this.accept, label:this.getAttribute('aria-label') || this.labels?.[0]?.innerText || ''};
 }
 function verifyUploadInPage() {
-  return { live:Array.from(this.files || [], f=>({name:f.name,size:f.size})), captured:this.__deskhandUploadRecord?.record.captured || [] };
+  return {
+    live: this.isConnected ? Array.from(this.files || [], f => ({ name: f.name, size: f.size })) : [],
+    captured: this.__deskhandUploadRecord?.record.captured || [],
+    connected: this.isConnected,
+  };
 }
 function cleanupUploadInPage() {
   const record = this.__deskhandUploadRecord;
@@ -1745,7 +1749,7 @@ async function uploadFileToInput(tabId, index, files, expectedFiles, identity, b
     const matches = list => Array.isArray(list) && list.every(f=>typeof f.name==='string' && Number.isSafeInteger(f.size)) && JSON.stringify(keys(list))===expected;
     const liveMatches = matches(observed?.live);
     if (!liveMatches && !matches(observed?.captured)) throw new Error("selection metadata did not match the requested names and byte sizes");
-    return {status:"selected",index,selectedCount:expectedFiles.length,files:expectedFiles,inputCleared:!liveMatches,multiple:prep.multiple,accept:prep.accept || null};
+    return {status:"selected",index,selectedCount:expectedFiles.length,files:expectedFiles,inputCleared:!liveMatches,inputReplaced:observed?.connected===false,multiple:prep.multiple,accept:prep.accept || null};
   } catch (error) {
     if (!attempted) throw error;
     return {status:"attachment_unverified",attachmentAttempted:true,index,message:"Attachment was attempted; inspect the application before any retry. " + (error?.message || "verification unavailable")};

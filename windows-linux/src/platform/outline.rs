@@ -173,20 +173,34 @@ pub struct Fingerprint {
 /// when the element can no longer be read at all.
 pub fn check_fresh(id: u32, recorded: &Fingerprint, current: Option<&Fingerprint>) -> Result<()> {
     let Some(current) = current else {
-        return Err(DesktopError::new(format!(
-            "e{id} no longer exists — the app changed; call get_app_state again"
-        )));
+        return Err(DesktopError::new(
+            crate::deep::Failure::new(
+                "stale_element",
+                format!("e{id} no longer exists — the app changed; call get_app_state again"),
+            )
+            .target(format!("e{id}"))
+            .hint("Call get_app_state again.")
+            .publish(),
+        ));
     };
     if current == recorded {
         return Ok(());
     }
-    Err(DesktopError::new(format!(
-        "e{id} changed since get_app_state (was {} \"{}\", now {} \"{}\"); call get_app_state again",
-        recorded.role,
-        truncate(&recorded.name, 80),
-        current.role,
-        truncate(&current.name, 80)
-    )))
+    Err(DesktopError::new(
+        crate::deep::Failure::new(
+            "stale_element",
+            format!(
+                "e{id} changed since get_app_state (was {} \"{}\", now {} \"{}\"); call get_app_state again",
+                recorded.role,
+                truncate(&recorded.name, 80),
+                current.role,
+                truncate(&current.name, 80)
+            ),
+        )
+        .target(format!("e{id}"))
+        .hint("Call get_app_state again.")
+        .publish(),
+    ))
 }
 
 /// Coordinate actions cannot reach a minimized window: its controls sit far
@@ -516,7 +530,7 @@ mod tests {
         let gone = check_fresh(3, &saved, None).unwrap_err().0;
         assert_eq!(
             gone,
-            "e3 no longer exists — the app changed; call get_app_state again"
+            "stale_element: e3 no longer exists — the app changed; call get_app_state again"
         );
 
         let renamed = Fingerprint {
@@ -526,7 +540,7 @@ mod tests {
         let changed = check_fresh(3, &saved, Some(&renamed)).unwrap_err().0;
         assert_eq!(
             changed,
-            "e3 changed since get_app_state (was Button \"Save\", now Button \"Save As\"); call get_app_state again"
+            "stale_element: e3 changed since get_app_state (was Button \"Save\", now Button \"Save As\"); call get_app_state again"
         );
 
         let retyped = Fingerprint {

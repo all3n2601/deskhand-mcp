@@ -77,14 +77,22 @@ final class Registry {
     static func fresh(_ id: String) -> Result<AXUIElement, String> {
         switch map[id] {
         case nil:
-            return .failure("error: unknown element_id \(id) — call get_app_state again to refresh ids")
+            return .failure(fail(
+                .staleElement,
+                "unknown element_id \(id) — call get_app_state again to refresh ids",
+                target: id,
+                recoveryHint: "Call get_app_state again."))
         case .text:
             return .failure("error: \(id) is text read by OCR — click it, then use type_text")
         case .element(let el, let listed):
             var role: AnyObject?
             let err = AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role)
             if err == .invalidUIElement {
-                return .failure("error: \(id) no longer exists — the app changed; call get_app_state again")
+                return .failure(fail(
+                    .staleElement,
+                    "\(id) no longer exists — the app changed; call get_app_state again",
+                    target: id,
+                    recoveryHint: "Call get_app_state again."))
             }
             // A busy app may not answer in time; that says nothing about the element.
             guard err == .success, let listed else { return .success(el) }
@@ -92,9 +100,11 @@ final class Registry {
                 role: (role as? String) ?? "AXUnknown",
                 name: axString(el, kAXTitleAttribute as String) ?? axString(el, kAXDescriptionAttribute as String))
             if now != listed {
-                return .failure(
-                    "error: \(id) changed since get_app_state (was \(listed.described), now \(now.described)); "
-                        + "call get_app_state again")
+                return .failure(fail(
+                    .staleElement,
+                    "\(id) changed since get_app_state (was \(listed.described), now \(now.described)); call get_app_state again",
+                    target: id,
+                    recoveryHint: "Call get_app_state again."))
             }
             return .success(el)
         }

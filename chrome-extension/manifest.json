@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Deskhand",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Lets Deskhand agents work in their own tab group in your signed-in browser, or drive a tab you already have open when you ask.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7R7pzQcIskPNaK0Nh/mMh1Rm7UVkG6fjL6CCImmjrCHr0mPrsRT67ICqVGGHL5gXKxxFjcjpWMXcw9fy5I7Q22IwzYa2qWX8kFn2UjkkkvRDJ0kW3VfarmIj0xR9oegy7Ps/rl33HdfgwSEEIJNjyfUkutB4uu3l4F+QEaMeT+O05icuLKi9iSKdXikNJXqXRqUL5oIkL602AKt6pWs7In4/Q3sWo7swerc+QXoeiUKQ4PIKng8lhqsFwIgl2lZmajieWvlxKko8fX7soEr8/vzKm38knpqPEAxXGGtBoRbqxc/eS1Z656QvW3YT0n6nIGedLesY2zVDEMYPzYCgWQIDAQAB",
   "minimum_chrome_version": "116",

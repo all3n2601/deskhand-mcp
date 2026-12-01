@@ -124,8 +124,11 @@ enum BackgroundOnly {
     static var isEnabled: Bool { envFlagEnabled("BACKGROUND_ONLY") }
 
     static func refusal(_ action: String) -> String {
-        "error: foreground_required: background-only mode refused to \(action) because it would interfere "
-            + "with the user's foreground work. Run a separate session without "
-            + "COMPUTER_USE_BACKGROUND_ONLY=1 only after the user grants a foreground handoff"
+        fail(
+            .foregroundRequired,
+            "background-only mode refused to \(action) because it would interfere with the user's foreground work. "
+                + "Run a separate session without COMPUTER_USE_BACKGROUND_ONLY=1 only after the user grants a foreground handoff",
+            background: true,
+            recoveryHint: "Run a separate session without COMPUTER_USE_BACKGROUND_ONLY=1 only after the user grants a foreground handoff.")
     }
 }

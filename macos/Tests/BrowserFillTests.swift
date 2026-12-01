@@ -28,6 +28,28 @@ import Testing
     #expect(editable.contains(" editable"), "\(editable)")
 }
 
+@Test func uploadTakenNamesTheFilesAndSaysTheUploadLikelyStarted() {
+    let emptied = describeUpload([
+        "status": "selected", "selectedCount": 1, "inputCleared": true,
+        "files": [["name": "resume.pdf", "size": 1200]],
+    ], tabId: 8)
+    #expect(emptied.contains("resume.pdf"), "\(emptied)")
+    #expect(emptied.contains("emptied the input"), "\(emptied)")
+    #expect(emptied.contains("upload has most likely started"), "\(emptied)")
+    #expect(!emptied.contains("received nothing"), "\(emptied)")
+    let replaced = describeUpload([
+        "status": "selected", "selectedCount": 1, "inputCleared": true, "inputReplaced": true,
+        "files": [["name": "resume.pdf", "size": 1200]],
+    ], tabId: 8)
+    #expect(replaced.contains("replaced the input"), "\(replaced)")
+    let selected = describeUpload([
+        "status": "selected", "selectedCount": 1,
+        "files": [["name": "resume.pdf", "size": 1200]],
+    ], tabId: 8)
+    #expect(selected.contains("website upload completion is not verified"), "\(selected)")
+    #expect(!selected.contains("most likely started"), "\(selected)")
+}
+
 @Test func formSnapshotLineShowsTheFormatADateFieldTakes() {
     let line = describeFormField(["index": 4, "name": "Start date", "type": "date", "value": "", "format": "YYYY-MM-DD"])
     #expect(line.contains("format=YYYY-MM-DD"), "\(line)")

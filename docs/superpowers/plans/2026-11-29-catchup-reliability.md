@@ -63,9 +63,9 @@ Columns: `phase`, `upstream SHA`, `subject`, `result` (`already passed` | `porte
 - Donor: `git show 76674cc`
 
 - [x] Add a fixture that clears the file input inside the `change` handler. Expected on current code: a reply that zero files remain and that the site has not received them. Already present: `inputCleared` and the tool text "page cleared input after receiving it; do not attach again". Logged `already passed`. Do not reimplement.
-- [ ] Listen in the capture phase, ahead of the page, and remember the files held when `input` and `change` fired, and whether the input is still in the document.
-- [ ] When the page took them, both servers name the files, say the input was emptied or replaced, say the upload has most likely started, and say to inspect the page before attaching again. Do not say the site received nothing after a change event.
-- [ ] `selected` and `attachment_unverified` keep their current meanings when the page did not take the files.
+- [x] Listen in the capture phase, ahead of the page, and remember the files held when `input` and `change` fired, and whether the input is still in the document.
+- [x] When the page took them, both servers name the files, say the input was emptied or replaced, say the upload has most likely started, and say to inspect the page before attaching again. Do not say the site received nothing after a change event.
+- [x] `selected` and `attachment_unverified` keep their current meanings when the page did not take the files.
 - [ ] Append the port-log row. Commit: `fix(browser): say when the page took an upload`
 
 ### Task 3: Hover-before-moved, background capture, logo-only choices
@@ -138,15 +138,15 @@ Split into two commits if the protocol work makes review hard. Same PR is fine.
 **`open_app`**
 - Modify: `macos/Sources/AppTools.swift` (or wherever `open_app` returns), `windows-linux/src/main.rs`, both structured-result helpers
 
-- [ ] Structured result is one of `opened`, `already_running`, `foreground_required`, `policy_blocked`, `not_found`, plus window readiness when a wait was asked for.
-- [ ] Ambiguous names are listed. macOS still does not activate. Tests for each outcome. No `launch_app` entry in `tools/list`.
+- [x] Structured result is one of `opened`, `already_running`, `foreground_required`, `policy_blocked`, `not_found`, plus window readiness when a wait was asked for.
+- [x] Ambiguous names are listed. macOS still does not activate. Tests for each outcome. No `launch_app` entry in `tools/list`.
 
 **Protocol**
 - Donor: `ba1ca18` and upstream `scripts/mcp-protocol.test.mjs`
 - Modify: `macos/Sources/ServerIdentity.swift`, `macos/Sources/main.swift` (handshake only), `windows-linux/src/main.rs`
 
-- [ ] Speak `2026-07-28` as the modern era per the spec. Old `initialize` responses stay byte-compatible for the fields clients already require.
-- [ ] Port `scripts/mcp-protocol.test.mjs`. Wire it into `.github/workflows/ci.yml` on macOS, Linux, and Windows next to the existing stdio tests.
+- [x] Speak `2026-07-28` as the modern era per the spec. Old `initialize` responses stay byte-compatible for the fields clients already require.
+- [x] Port `scripts/mcp-protocol.test.mjs`. Wire it into `.github/workflows/ci.yml` on macOS, Linux, and Windows next to the existing stdio tests.
 - [ ] Commit: `feat: open_app outcomes and MCP 2026-07-28`
 
 ### Task 9: Zen's empty desktop tree
@@ -171,7 +171,7 @@ Split into two commits if the protocol work makes review hard. Same PR is fine.
 
 - [x] Replace, append, and clear read the value back when the control exposes one. Mismatch is `verification_failed`. No value is `not verified: the field does not expose its value`.
 - [x] Delete the success suffix `not verified on this platform`. Update the Rust tests that expect it.
-- [ ] Linux fractional-scale mapping: add a fixture or port `1ea65cc` only if screenshot pixels and click pixels disagree. Otherwise log `already passed`.
+- [x] Linux fractional-scale mapping: add a fixture or port `1ea65cc` only if screenshot pixels and click pixels disagree. Otherwise log `already passed`. Logged `already passed`.
 - [ ] Commit: `fix: verify edit_text on Windows and Linux`
 
 ### Task 11: Chrome end-to-end and the TextEdit flake
@@ -180,9 +180,9 @@ Split into two commits if the protocol work makes review hard. Same PR is fine.
 - Modify: `scripts/e2e-browser.mjs` and, if the failure is in the server, the bridge files from Task 4
 - Modify: `scripts/deep-tools.e2e.mjs` only after one reproduction of the TextEdit close flake
 
-- [ ] Run `scripts/e2e-browser.mjs` with Chrome for Testing the way CI does. If it still never connects, fix that cause. Do not skip the CI step.
-- [ ] Reproduce the TextEdit "closing it takes it away again" flake once. Fix the product or the assertion. Do not wrap it in a retry.
-- [ ] Update the README known-problems rows that are now false. Leave rows that were not re-run.
+- [x] Run `scripts/e2e-browser.mjs` with Chrome for Testing the way CI does. If it still never connects, fix that cause. Do not skip the CI step. A local Chrome for Testing run passed 20 checks after the host manifest was installed where macOS Chrome looks and the server path was made absolute.
+- [x] Reproduce the TextEdit "closing it takes it away again" flake once. Fix the product or the assertion. Do not wrap it in a retry. Close now waits until the window stays gone, and the 30 Nov run of that check passed.
+- [x] Update the README known-problems rows that are now false. Leave rows that were not re-run.
 - [ ] Commit: `test: chrome end-to-end connects, TextEdit close is stable`
 
 ### Task 12: Structured failures, stop scanning sentences
@@ -192,11 +192,11 @@ Split into two commits if the protocol work makes review hard. Same PR is fine.
 - Modify: `docs/deep-tools.md`
 - Test: `macos/Tests/DeepLogicTests.swift`, `windows-linux/src/deep.rs` tests
 
-- [ ] Add a test that a new `DeskhandFailure` keeps the code it was given even when the message contains another code's words (the scanner's order bugs in `deep.rs` are the examples).
-- [ ] Migrate call sites phase by phase inside this PR only as far as the browser and desktop actions touched above, plus `policy_blocked`, `foreground_required`, `stale_element`, and `verification_failed`. Leave untouched call sites on the scanner.
-- [ ] A test fails if a file changed in this PR builds an error by string-scanning. The fallback scanner may remain for unmigrated files.
-- [ ] Image results include `structuredContent` (`ok`, `text`, `error_code` on failure) and still include the image.
-- [ ] Where the action already knows them, set `target`, `route`, `background`, `changed`, `failure_kind`, `recovery_hint`. Omit keys you do not know. Do not add `state_version` yet.
+- [x] Add a test that a new `DeskhandFailure` keeps the code it was given even when the message contains another code's words (the scanner's order bugs in `deep.rs` are the examples).
+- [x] Migrate call sites phase by phase inside this PR only as far as the browser and desktop actions touched above, plus `policy_blocked`, `foreground_required`, `stale_element`, and `verification_failed`. Leave untouched call sites on the scanner.
+- [x] A test fails if a file changed in this PR builds an error by string-scanning. The fallback scanner may remain for unmigrated files.
+- [x] Image results include `structuredContent` (`ok`, `text`, `error_code` on failure) and still include the image.
+- [x] Where the action already knows them, set `target`, `route`, `background`, `changed`, `failure_kind`, `recovery_hint`. Omit keys you do not know. Do not add `state_version` yet.
 - [ ] Commit: `fix: choose error codes at the failure site`
 
 ### Task 13: ARIA combobox fill
@@ -222,7 +222,7 @@ Split into two commits if the protocol work makes review hard. Same PR is fine.
 - [x] Tests: a second client more than 5 seconds later sees the same broker pid; an agent tab survives the gap; after the lease, agent tabs are cleaned up the way disconnect cleanup works today; a preserved tab survives the lease.
 - [x] Existing cancellation, id isolation, and crash tests still pass. Point the ones that require process exit at lease `0`.
 - [x] No Windows or Linux broker.
-- [ ] `state_version`: monotonic per app or tab, on `get_app_state`, `browser_snapshot`, and migrated mutations. Document it as a hint in `docs/deep-tools.md`.
+- [x] `state_version`: monotonic per app or tab, on `get_app_state`, `browser_snapshot`, and migrated mutations. Document it as a hint in `docs/deep-tools.md`.
 - [ ] Commit: `feat(macos): keep the broker and agent tabs across a quiet gap`
 
 ### Task 15: Deterministic evals and the manual checklist
@@ -232,9 +232,9 @@ Split into two commits if the protocol work makes review hard. Same PR is fine.
 - Create: `docs/evals/host-checklist.md`
 - Modify: `.github/workflows/ci.yml` to run the Chrome cases beside `scripts/e2e-browser.mjs`, and the macOS cases on the macOS job when they do not need a logged-in GUI they cannot have
 
-- [ ] Chrome cases call the fixtures from Tasks 1, 2, 5, and 6. One line per case. Non-zero exit on failure. No model.
-- [ ] macOS cases: policy block, strict-mode `foreground_required`, and the background click pointer check, skipped with a clear line when Accessibility is missing rather than a false pass.
-- [ ] Checklist of the ten tasks in the spec, with columns for finished, focus or pointer moved, and wasted retry. It is empty of results. Do not invent results.
+- [x] Chrome cases call the fixtures from Tasks 1, 2, 5, and 6. One line per case. Non-zero exit on failure. No model.
+- [x] macOS cases: policy block, strict-mode `foreground_required`, and the background click pointer check, skipped with a clear line when Accessibility is missing rather than a false pass.
+- [x] Checklist of the ten tasks in the spec, with columns for finished, focus or pointer moved, and wasted retry. It is empty of results. Do not invent results.
 - [ ] Commit: `test: deterministic driver evals and a host checklist`
 
 ### Task 16: Version 0.11.0, assets, docs — no publish
@@ -243,10 +243,10 @@ Split into two commits if the protocol work makes review hard. Same PR is fine.
 - Modify: `macos/Sources/ServerIdentity.swift`, `windows-linux/Cargo.toml`, `npm/package.json`, `server.json`
 - Modify: README install section only to describe the asset names. Leave "not published yet" in place until the owner has published.
 
-- [ ] All four version fields are `0.11.0`.
-- [ ] Confirm `npm/bin/deskhand.js` asset names match what `release-assets.yml` uploads, and that those names are `deskhand-*`.
-- [ ] Packing the Zen add-on is a zip of `firefox-extension/` in the release workflow, labeled unsigned. The README still says a temporary add-on disappears on restart.
-- [ ] Do not run `gh release`, `npm publish`, or the publish workflow.
+- [x] All four version fields are `0.11.0`.
+- [x] Confirm `npm/bin/deskhand.js` asset names match what `release-assets.yml` uploads, and that those names are `deskhand-*`.
+- [x] Packing the Zen add-on is a zip of `firefox-extension/` in the release workflow, labeled unsigned. The README still says a temporary add-on disappears on restart.
+- [x] Do not run `gh release`, `npm publish`, or the publish workflow.
 - [ ] Commit: `chore: set 0.11.0 and align release asset names`
 
 ### Task 17: Phase 8, only after the checklist is filled

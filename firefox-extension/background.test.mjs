@@ -55,7 +55,7 @@ const browser = {
   webNavigation: { getAllFrames: async ({ tabId }) => (tabId === 9 ? zenFrames : []) },
   runtime: {
     connectNative(host) { connectedHost = host; return port; },
-    getManifest() { return { version: "0.10.0" }; },
+    getManifest() { return { version: "0.11.0" }; },
     getURL(pathname) { return `moz-extension://fake/${pathname}`; },
     onStartup: { addListener() {} },
     onInstalled: { addListener() {} },
@@ -153,7 +153,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(sent.pop())), {
   result: {
     pong: true,
     browser: "zen",
-    version: "0.10.0",
+    version: "0.11.0",
     capabilities: ["glow-leases-v1", "startup-reconciliation-v1", "indicator-cleanup-v1", "page-read-v1", "page-act-v1"],
   },
 });

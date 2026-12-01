@@ -259,6 +259,7 @@ enum NativeHost {
     static func run() -> Never {
         let input = FileHandle.standardInput
         let output = FileHandle.standardOutput
+        fputs("deskhand: native host starting, bridge \(bridgeSocketPath)\n", stderr)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { exit(1) }
@@ -268,7 +269,10 @@ enum NativeHost {
         let connected = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, size) }
         }
-        guard connected == 0 else { exit(1) }
+        guard connected == 0 else {
+            fputs("deskhand: native host could not connect to \(bridgeSocketPath): \(String(cString: strerror(errno)))\n", stderr)
+            exit(1)
+        }
 
         // Socket → Chrome. Server speaks newline-delimited JSON.
         spawnBlockingThread("native-host.socket-reader") {
@@ -492,6 +496,7 @@ final class BrowserBridge {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) }
         }
         guard bound == 0, listen(fd, bridgeListenBacklog) == 0 else {
+            fputs("deskhand: could not listen on \(bridgeSocketPath): \(String(cString: strerror(errno)))\n", stderr)
             close(fd)
             flock(lockFd, LOCK_UN)
             close(lockFd)
@@ -677,6 +682,10 @@ final class BrowserBridge {
             peerClientIds.insert(minted)
         }
         let outcome: BridgeReply
+        // The peer's own deadline. A doctor ping waits 1s; using the 20s
+        // default here keeps the read loop inside the fresh-Chrome wait and
+        // the following Zen ping never starts.
+        let timeout = (object["timeout"] as? NSNumber)?.doubleValue ?? 20
         switch command {
         case "__zen_screenshot": outcome = zenDirect("screenshot")
         case "__zen_ping": outcome = zenDirect("ping", timeout: 1)
@@ -684,8 +693,8 @@ final class BrowserBridge {
             // The peer's own deadline, so a call that waits on the user (a
             // sign-in prompt) is not cut off at the default.
             outcome = zenDirect(params["command"] as? String ?? "", params["params"] as? [String: Any] ?? [:],
-                                timeout: params["timeout"] as? TimeInterval ?? 20)
-        default: outcome = performDirectCall(command, params)
+                                timeout: params["timeout"] as? TimeInterval ?? timeout)
+        default: outcome = performDirectCall(command, params, timeout: timeout)
         }
         switch outcome {
         case .success(let result):
@@ -930,7 +939,7 @@ final class BrowserBridge {
         lock.lock()
         rpcNextID += 1
         let id = rpcNextID
-        let payload: [String: Any] = ["id": id, "command": command, "params": params]
+        let payload: [String: Any] = ["id": id, "command": command, "params": params, "timeout": timeout]
         guard var data = try? JSONSerialization.data(withJSONObject: payload) else {
             lock.unlock()
             return .failure("could not encode the command")

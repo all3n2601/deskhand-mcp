@@ -31,13 +31,25 @@ func textResult(
     _ s: String,
     isError: Bool = false,
     operation: String? = nil,
-    sessionID: String? = nil
+    sessionID: String? = nil,
+    outcome: String? = nil,
+    windowReady: Bool? = nil,
+    stateVersion: Int? = nil
 ) -> [String: Any] {
-    var structured = structuredResult(s, isError: isError)
+    var structured: [String: Any]
+    if isError, let failure = takePublishedFailure(matching: s) {
+        structured = structuredResult(failure)
+    } else {
+        if !isError { clearPublishedFailure() }
+        structured = structuredResult(s, isError: isError)
+    }
     if isError {
         if let operation { structured["operation"] = operation }
         if let sessionID { structured["session_id"] = sessionID }
     }
+    if let outcome { structured["outcome"] = outcome }
+    if let windowReady { structured["window_ready"] = windowReady }
+    if let stateVersion { structured["state_version"] = stateVersion }
     return ["content": [["type": "text", "text": s]], "isError": isError, "structuredContent": structured]
 }
 
