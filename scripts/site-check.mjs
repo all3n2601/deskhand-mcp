@@ -189,7 +189,7 @@ const isExternal = (u) => /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(u.trim()) && !/^d
 // ---- the README is the source of truth for the tool names ----
 
 function readmeTools(readme) {
-  const afterHeading = readme.split(/^## Tools \(50\)[ \t]*$/m)[1];
+  const afterHeading = readme.split(/^## Tools \(55\)[ \t]*$/m)[1];
   if (!afterHeading) return null;
   const section = afterHeading.split(/^## /m)[0];
   const tools = [];
@@ -387,12 +387,12 @@ const pageText = collapse(textOf(html));
         name: collapse(textOf(m[1])),
       }))
     : [];
-  check(chips.length === 50, `#tool-grid must hold exactly 50 chips, found ${chips.length}`);
+  check(chips.length === 55, `#tool-grid must hold exactly 55 chips, found ${chips.length}`);
   check(chips.every((c) => /\bchip\b/.test(c.attrs.class ?? '')), 'every #tool-grid <li> needs class "chip"');
   check(chips.every((c) => AREAS.includes(c.attrs['data-area'])), `every chip needs data-area in ${AREAS.join('|')}`);
 
   const expected = readmeTools(readme);
-  check(expected !== null && expected.length === 50, `README's "## Tools (50)" table must list 50 tools (found ${expected?.length ?? 'no table'})`);
+  check(expected !== null && expected.length === 55, `README's "## Tools (55)" table must list 55 tools (found ${expected?.length ?? 'no table'})`);
   if (expected) {
     const got = chips.map((c) => `${c.attrs['data-area']}:${c.name}`);
     const want2 = expected.map((t) => `${t.area}:${t.name}`);
@@ -480,9 +480,7 @@ const pageText = collapse(textOf(html));
   const knownText = known ? flat(known.split(/^## /m)[0]) : '';
   // Each known problem: its heading as the page shows it, plus a phrase from its body.
   const PROBLEMS = [
-    ['Zen page content through desktop tools', "Whether this is a fault in Deskhand or a limit of Zen's accessibility tree when it is not the active app was not determined"],
-    ['Flaky TextEdit check', 'passed on one run and failed on the next'],
-    ['Chrome end-to-end test', 'The cause was not found'],
+    ['Zen page content through desktop tools', 'returns error: unsupported:'],
     ['Coordinate clicks without app', null],
   ];
   for (const [heading, phrase] of PROBLEMS) {

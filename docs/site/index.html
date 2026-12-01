@@ -291,12 +291,12 @@
           <h4>Zen as well as Chrome</h4>
           <p>The same <code>browser_*</code> tools, on macOS.</p>
           <div class="mini-table" aria-hidden="true">
-            <span><b>chrome</b><i>connected</i>0.10.0</span>
-            <span><b>zen</b><i>connected</i>0.10.0</span>
+            <span><b>chrome</b><i>connected</i>0.11.0</span>
+            <span><b>zen</b><i>connected</i>0.11.0</span>
           </div>
           <details class="evidence">
             <summary>Evidence</summary>
-            <p>The tools reach Zen through a Zen add-on. <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.10.0 (28 November 2026).</p>
+            <p>The tools reach Zen through a Zen add-on. On 1 December 2026, <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.11.0.</p>
           </details>
         </li>
         <li class="card">
@@ -345,8 +345,8 @@
     <section id="tools" class="section reveal" aria-labelledby="tools-title">
       <div class="section-head">
         <p class="label">Tools</p>
-        <h2 id="tools-title">Tools (50)</h2>
-        <p class="sub">Read from <code>tools/list</code> of the built binaries; Rust lists 46.</p>
+        <h2 id="tools-title">Tools (55)</h2>
+        <p class="sub">Read from <code>tools/list</code> of the built binaries; Rust lists 51.</p>
       </div>
 
       <div id="palette" class="palette">
@@ -354,17 +354,17 @@
 
         <div class="pal-js pal-search">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-          <label class="sr-only" for="tool-search">Search the 50 tools</label>
-          <input id="tool-search" type="search" placeholder="Search 50 tools…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="pal-results" aria-autocomplete="list">
-          <span id="pal-count" class="pal-count" role="status">6 of 50</span>
+          <label class="sr-only" for="tool-search">Search the 55 tools</label>
+          <input id="tool-search" type="search" placeholder="Search 55 tools…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="pal-results" aria-autocomplete="list">
+          <span id="pal-count" class="pal-count" role="status">6 of 55</span>
         </div>
 
         <div id="tool-filter" class="pal-js pal-cats" role="group" aria-label="Filter tools by area">
           <div class="cat" data-area="All">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
             <button type="button" data-area="All" aria-pressed="true">All</button>
-            <b class="cat-n" aria-hidden="true">50</b>
-            <span class="cat-eg" aria-hidden="true">macOS 50, Rust 46</span>
+            <b class="cat-n" aria-hidden="true">55</b>
+            <span class="cat-eg" aria-hidden="true">macOS 55, Rust 51</span>
           </div>
           <div class="cat" data-area="See">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -387,7 +387,7 @@
           <div class="cat" data-area="Browser">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.6 3.6 5.4 3.6 8.5s-1 5.9-3.6 8.5c-2.6-2.6-3.6-5.4-3.6-8.5s1-5.9 3.6-8.5Z"/></svg>
             <button type="button" data-area="Browser" aria-pressed="false">Browser</button>
-            <b class="cat-n" aria-hidden="true">19</b>
+            <b class="cat-n" aria-hidden="true">24</b>
             <span class="cat-eg" aria-hidden="true">browser_read, browser_fill</span>
           </div>
           <div class="cat" data-area="File picker">
@@ -452,7 +452,12 @@
             <li class="chip" data-area="Browser" data-pick data-desc="List a page's links, buttons and inputs, with click indices." data-eg='{ "tab_id": 7 }' data-note="tab_id comes from browser_open_tab or browser_list_tabs.">browser_snapshot</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="Read a page's form fields, without secret values.">browser_form_snapshot</li>
             <li class="chip" data-area="Browser" data-pick data-desc="Read a page's text in reading order." data-eg='{ "tab_id": 7 }' data-note="tab_id comes from browser_open_tab or browser_list_tabs.">browser_read</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="Capture one agent tab as Chrome renders it, without raising the window.">browser_screenshot</li>
             <li class="chip" data-area="Browser" data-desc="Click a page element by its snapshot index." data-eg='{ "tab_id": 7, "index": 4 }' data-note="index comes from browser_snapshot.">browser_click</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="Choose an option of a native select by its value or visible label.">browser_select_option</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="Rest the pointer on a page element so a hover menu can open.">browser_hover</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="Accept or dismiss the JavaScript dialog that is pausing a tab.">browser_handle_dialog</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="List uncaught exceptions, console errors and failed requests.">browser_page_errors</li>
             <li class="chip" data-area="Browser" data-desc="Type text into the focused field of an agent tab.">browser_type</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="Fill fields from a form snapshot. Does not submit.">browser_fill</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="Attach local files to a page's file input.">browser_upload_file</li>
@@ -469,9 +474,9 @@
           <p class="pal-legend"><span class="mac-key" aria-hidden="true">mac</span> macOS only. Every result carries <code>structuredContent</code>.</p>
           <details class="evidence pal-ev">
             <summary>Parity</summary>
-            <p>macOS only: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code>, <code>file_picker_choose</code>. <code>scripts/check-tool-parity.mjs</code> passes: 50 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
+            <p>macOS only: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code>, <code>file_picker_choose</code>. <code>scripts/check-tool-parity.mjs</code> passes: 55 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
           </details>
-          <button type="button" class="pal-js pal-more" aria-expanded="false" aria-controls="tool-grid">Show all 50</button>
+          <button type="button" class="pal-js pal-more" aria-expanded="false" aria-controls="tool-grid">Show all 55</button>
         </div>
       </div>
     </section>
@@ -641,7 +646,7 @@ command = "/path/to/deskhand"</code></pre>
         </details>
         <details class="qa">
           <summary><h3>Does it work on Windows and Linux?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
-          <p>The Rust server builds and its 196 unit tests pass on a Mac. Real desktops: unverified. It lists 46 tools.</p>
+          <p>The Rust server builds and its 212 unit tests pass on a Mac. Real desktops: unverified. It lists 51 tools.</p>
         </details>
         <details class="qa">
           <summary><h3>Can I keep it away from some apps?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
@@ -659,7 +664,7 @@ command = "/path/to/deskhand"</code></pre>
       <div class="section-head">
         <p class="label">Limits</p>
         <h2 id="limits-title">Honest limits</h2>
-        <p class="sub">Found verifying the README, 28 November 2026. Still open.</p>
+        <p class="sub">Rechecked 1 December 2026. These limits are still true.</p>
       </div>
 
       <div class="limit-lead">
@@ -667,10 +672,10 @@ command = "/path/to/deskhand"</code></pre>
         <div>
           <p class="limit-kind">Not verified</p>
           <h3>Windows and Linux on real desktops: not run.</h3>
-          <p>It builds, and 196 unit tests pass on a Mac. Real-desktop use is unverified.</p>
+          <p>It builds, and 212 unit tests pass on a Mac. Real-desktop use is unverified.</p>
           <details class="evidence">
             <summary>Detail</summary>
-            <p>The Rust server builds and its 196 unit tests pass on a Mac, but how well it works alongside you there is unverified. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer.</p>
+            <p>The Rust server builds and its 212 unit tests pass on a Mac, but how well it works alongside you there is unverified. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer.</p>
           </details>
         </div>
       </div>
@@ -684,24 +689,7 @@ command = "/path/to/deskhand"</code></pre>
               <p>Use <code>browser_*</code> for Zen pages.</p>
               <details class="evidence">
                 <summary>Detail</summary>
-                <p>Every check that read or edited Zen page content through the desktop tools failed; the <code>browser_*</code> tools worked, so use those. Whether this is a fault in Deskhand or a limit of Zen's accessibility tree when it is not the active app was not determined.</p>
-                <p>In <code>deep-tools.e2e.mjs</code>: <code>wait_for_state</code>, <code>get_media_state</code>, <code>media_control</code> and <code>edit_text</code> on a page in Zen. The window tree held only the window title (<code>windows=1</code>, no elements).</p>
-              </details>
-            </li>
-            <li>
-              <h4>Flaky TextEdit check</h4>
-              <p>It passed on one run and failed on the next.</p>
-              <details class="evidence">
-                <summary>Detail</summary>
-                <p>The check: "and closing it takes it away again".</p>
-              </details>
-            </li>
-            <li>
-              <h4>Chrome end-to-end test</h4>
-              <p>The cause was not found.</p>
-              <details class="evidence">
-                <summary>Detail</summary>
-                <p>The extension never connected. <code>scripts/e2e-browser.mjs</code> failed on three Chrome for Testing builds, including the <code>chrome@stable</code> build CI downloads; the server reported that Chrome's native host had not connected. The Chrome browser tools are verified only by <code>doctor</code> reporting a connected extension, not by exercising them.</p>
+                <p>A Zen or Firefox window whose accessibility tree has no elements returns <code>error: unsupported:</code> and says to read and edit the page with the <code>browser_*</code> tools. A window that does expose elements is read as usual. Taking focus to force a richer tree is not done.</p>
               </details>
             </li>
             <li>
