@@ -63,7 +63,9 @@ await sleep(500);
 
 const probe = await connect().catch((error) => fail(`the probe peer was refused (${error.code})`));
 const reply = await new Promise((resolve) => {
-  const timer = setTimeout(() => resolve(null), 5000);
+  // A fresh owner waits up to 10s for Chrome before answering, so the probe
+  // has to outlast that wait. No reply at all is still a failure.
+  const timer = setTimeout(() => resolve(null), 12000);
   let buffer = "";
   probe.on("data", (chunk) => {
     buffer += chunk;

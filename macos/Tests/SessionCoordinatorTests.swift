@@ -3,6 +3,15 @@ import Testing
 
 @testable import deskhand
 
+@Test func sessionLeaseDefaultsToFifteenMinutesAndClamps() {
+    #expect(brokerSessionLeaseSeconds(nil) == 900)
+    #expect(brokerSessionLeaseSeconds("0") == 0)
+    #expect(brokerSessionLeaseSeconds("60") == 60)
+    #expect(brokerSessionLeaseSeconds("30") == 60)
+    #expect(brokerSessionLeaseSeconds("86401") == 86_400)
+    #expect(brokerSessionLeaseSeconds("nope") == 900)
+}
+
 @Test func queuedCallTicketsCancelOnceAndNeverBegin() {
     let ticket = MCPCallTicket()
     #expect(ticket.requestCancellation())

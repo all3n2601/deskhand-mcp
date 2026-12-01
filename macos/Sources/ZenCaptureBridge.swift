@@ -206,11 +206,13 @@ func zenPageCaptureResult(_ payload: [String: Any], maxWidth: Int, encoding: Ima
     guard let data = encoding.encode(output) else { return nil }
     let title = (payload["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "active page"
     let url = payload["url"] as? String ?? ""
+    let text = "Zen page \"\(title)\" (web viewport only, not browser chrome or screen coordinates)\(url.isEmpty ? "" : ": \(url)")"
     return [
         "content": [
             ["type": "image", "data": data.base64EncodedString(), "mimeType": encoding.mimeType],
-            ["type": "text", "text": "Zen page \"\(title)\" (web viewport only, not browser chrome or screen coordinates)\(url.isEmpty ? "" : ": \(url)")"],
+            ["type": "text", "text": text],
         ],
         "isError": false,
+        "structuredContent": ["ok": true, "text": text],
     ]
 }

@@ -1,0 +1,617 @@
+// Deskhand site: small, dependency-free interactions. Everything here is an
+// enhancement: the page is complete without it. Each init* function is a no-op
+// when its elements are missing, and the bootstrap at the bottom runs them all.
+
+const safeStorage = {
+  get(key) {
+    try { return window.localStorage.getItem(key); } catch (e) { return null; }
+  },
+  set(key, value) {
+    try { window.localStorage.setItem(key, value); } catch (e) { /* storage blocked */ }
+  },
+};
+
+const reducedMotion = () =>
+  !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+// ---- copy buttons ----
+
+let copyStatusEl = null;
+function announce(message) {
+  if (!copyStatusEl) {
+    copyStatusEl = document.createElement('div');
+    copyStatusEl.setAttribute('role', 'status');
+    copyStatusEl.setAttribute('aria-live', 'polite');
+    copyStatusEl.style.cssText =
+      'position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0';
+    document.body.appendChild(copyStatusEl);
+  }
+  copyStatusEl.textContent = '';
+  // A change after the empty string makes screen readers repeat identical messages.
+  window.setTimeout(() => { copyStatusEl.textContent = message; }, 30);
+}
+
+function legacyCopy(text) {
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.setAttribute('aria-hidden', 'true');
+  area.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none';
+  document.body.appendChild(area);
+  const active = document.activeElement;
+  let ok = false;
+  try {
+    area.select();
+    area.setSelectionRange(0, text.length);
+    ok = !!document.execCommand && document.execCommand('copy');
+  } catch (e) {
+    ok = false;
+  }
+  area.remove();
+  if (active && typeof active.focus === 'function') active.focus({ preventScroll: true });
+  return ok;
+}
+
+function copyText(text) {
+  const viaClipboard = navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext;
+  if (viaClipboard) {
+    return navigator.clipboard.writeText(text).then(() => true, () => legacyCopy(text));
+  }
+  return Promise.resolve(legacyCopy(text));
+}
+
+function initCopyButtons(root) {
+  root.querySelectorAll('[data-copy]').forEach((button) => {
+    const original = button.textContent;
+    let timer = 0;
+    button.addEventListener('click', () => {
+      let target = null;
+      try { target = root.querySelector(button.getAttribute('data-copy')); } catch (e) { /* bad selector */ }
+      const text = target ? target.textContent.replace(/\s+$/, '') : '';
+      const done = (ok) => {
+        const label = ok ? 'Copied' : 'Copy failed';
+        button.textContent = label;
+        announce(label);
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => { button.textContent = original; }, 1500);
+      };
+      if (!text) { done(false); return; }
+      copyText(text).then(done, () => done(false));
+    });
+  });
+}
+
+// ---- tabs (ARIA tabs pattern) ----
+// The static HTML is plain buttons and stacked panels, each with its own heading,
+// so it is honest without script (CSS keeps the inert buttons out of sight until
+// the widget is enhanced). This adds the tab semantics, shows one panel at a time
+// and lets CSS hide the panel headings (the buttons name the panels then).
+// Used by the install tabs (#install-tabs) and the feature explorer (#feature-tabs).
+
+function setupTabs(root, container, storageKey) {
+  const list = container && container.querySelector('.tab-list');
+  if (!container || !list) return;
+  const tabs = Array.from(list.querySelectorAll('button[data-panel]'));
+  const panelOf = (tab) => root.getElementById(tab.getAttribute('data-panel'));
+  if (!tabs.length || tabs.some((t) => !panelOf(t))) return;
+  const vertical = list.getAttribute('data-orientation') === 'vertical';
+
+  list.setAttribute('role', 'tablist');
+  const label = list.getAttribute('data-label');
+  if (label) list.setAttribute('aria-label', label);
+  if (vertical) list.setAttribute('aria-orientation', 'vertical');
+  tabs.forEach((tab) => {
+    const panel = panelOf(tab);
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', panel.id);
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', tab.id);
+    panel.tabIndex = 0;
+  });
+
+  function select(tab, focus) {
+    tabs.forEach((t) => {
+      const on = t === tab;
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      t.tabIndex = on ? 0 : -1;
+      panelOf(t).hidden = !on;
+    });
+    if (focus) tab.focus();
+  }
+  const remember = (tab) => { if (storageKey) safeStorage.set(storageKey, tab.id); };
+
+  const saved = storageKey ? safeStorage.get(storageKey) : null;
+  select(tabs.find((t) => t.id === saved) || tabs[0], false);
+  container.classList.add('is-enhanced');
+
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => {
+      select(tab, false);
+      remember(tab);
+    });
+    tab.addEventListener('keydown', (event) => {
+      const last = tabs.length - 1;
+      const forward = vertical ? ['ArrowDown', 'ArrowRight'] : ['ArrowRight'];
+      const back = vertical ? ['ArrowUp', 'ArrowLeft'] : ['ArrowLeft'];
+      let next = -1;
+      if (forward.includes(event.key)) next = i === last ? 0 : i + 1;
+      else if (back.includes(event.key)) next = i === 0 ? last : i - 1;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = last;
+      if (next < 0) return;
+      event.preventDefault();
+      select(tabs[next], true);
+      remember(tabs[next]);
+    });
+  });
+}
+
+function initTabs(root) {
+  setupTabs(root, root.querySelector('#install-tabs'), 'deskhand-tab');
+}
+
+function initFeatureTabs(root) {
+  setupTabs(root, root.querySelector('#feature-tabs'), null);
+}
+
+// ---- tools palette ----
+// The static HTML lists all 55 tools in #tool-grid, grouped by area, with each
+// tool's one-line description and example call in data attributes. This turns the
+// panel into a command palette: a search box (combobox) over a results listbox,
+// area tiles (#tool-filter), a detail pane, and "Show all 55" for the full list.
+// Until it has finished, the palette keeps its no-script look (CSS keys the
+// search UI on .is-enhanced, added last).
+
+function initPalette(root) {
+  const palette = root.querySelector('#palette');
+  const grid = root.querySelector('#tool-grid');
+  const filter = root.querySelector('#tool-filter');
+  const input = root.querySelector('#tool-search');
+  const list = root.querySelector('#pal-results');
+  const detail = root.querySelector('#pal-detail');
+  const count = root.querySelector('#pal-count');
+  const empty = root.querySelector('#pal-empty');
+  const emptyQ = root.querySelector('#pal-empty-q');
+  if (!palette || !grid || !filter || !input || !list || !detail || !count || !empty) return;
+  const all = palette.querySelector('.pal-all');
+  const more = palette.querySelector('.pal-more');
+  const box = list.parentElement;
+
+  const tools = Array.from(grid.querySelectorAll('li.chip')).map((chip, i) => ({
+    i,
+    chip,
+    name: chip.textContent.trim(),
+    area: chip.getAttribute('data-area') || '',
+    desc: chip.getAttribute('data-desc') || '',
+    eg: chip.getAttribute('data-eg'),
+    note: chip.getAttribute('data-note'),
+    mac: chip.hasAttribute('data-macos'),
+    chrome: chip.hasAttribute('data-chrome'),
+    pick: chip.hasAttribute('data-pick'),
+  }));
+  if (!tools.length) return;
+  const total = tools.length;
+  const tiles = Array.from(filter.querySelectorAll('button[data-area]'));
+  let area = 'All';
+  let shown = [];
+  let active = -1;
+
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+
+  function compute() {
+    const q = input.value.trim().toLowerCase();
+    const pool = tools.filter((t) => area === 'All' || t.area === area);
+    if (!q) {
+      shown = area === 'All' ? pool.filter((t) => t.pick) : pool;
+      return q;
+    }
+    const qn = q.replace(/\s+/g, '_');
+    const words = q.split(/\s+/);
+    const rank = (t) => (t.name === qn ? 0 : t.name.startsWith(qn) ? 1 : t.name.includes(qn) ? 2 : 3);
+    shown = pool
+      .filter((t) => {
+        const hay = `${t.name} ${t.name.replace(/_/g, ' ')} ${t.desc} ${t.area}`.toLowerCase();
+        return t.name.includes(qn) || words.every((w) => hay.includes(w));
+      })
+      .sort((a, b) => rank(a) - rank(b) || a.i - b.i);
+    return q;
+  }
+
+  function nameNode(t, q) {
+    const span = el('span', 'row-name');
+    const qn = q.replace(/\s+/g, '_');
+    const at = qn ? t.name.indexOf(qn) : -1;
+    if (at < 0) {
+      span.textContent = t.name;
+    } else {
+      span.append(t.name.slice(0, at), el('mark', null, t.name.slice(at, at + qn.length)), t.name.slice(at + qn.length));
+    }
+    return span;
+  }
+
+  function renderDetail(t) {
+    detail.textContent = '';
+    if (!t) {
+      detail.removeAttribute('data-area');
+      detail.append(el('p', 'det-desc', 'Search by name or by what a tool does, such as "tab" or "text".'));
+      return;
+    }
+    detail.setAttribute('data-area', t.area);
+    detail.append(el('p', 'det-area', t.area), el('p', 'det-name', t.name), el('p', 'det-desc', t.desc));
+    const plat = el('p', 'det-plat');
+    plat.append(el('span', 'det-call-label', 'listed on'));
+    if (t.mac) plat.append(el('span', 'tag', 'macOS only'));
+    else plat.append(el('span', 'tag', 'macOS'), el('span', 'tag', 'Windows'), el('span', 'tag', 'Linux'));
+    if (t.chrome) plat.append(el('span', 'tag warn', 'Chrome debugging bridge only'));
+    detail.append(plat);
+    if (t.eg) {
+      const call = el('div', 'det-call');
+      const pre = el('pre');
+      pre.append(el('span', 'tool', t.name), ' ' + t.eg);
+      call.append(el('p', 'det-call-label', 'example call'), pre);
+      if (t.note) call.append(el('p', 'det-note', t.note));
+      detail.append(call);
+    }
+  }
+
+  function select(index, scroll) {
+    const rows = Array.from(list.children);
+    if (!rows.length) {
+      active = -1;
+      input.removeAttribute('aria-activedescendant');
+      renderDetail(null);
+      return;
+    }
+    active = (index + rows.length) % rows.length;
+    rows.forEach((row, i) => row.setAttribute('aria-selected', i === active ? 'true' : 'false'));
+    const row = rows[active];
+    input.setAttribute('aria-activedescendant', row.id);
+    renderDetail(shown[active]);
+    if (scroll) {
+      // Scroll inside the list only; never move the page.
+      const top = row.offsetTop;
+      const bottom = top + row.offsetHeight;
+      if (top < box.scrollTop + 4) box.scrollTop = top - 8;
+      else if (bottom > box.scrollTop + box.clientHeight - 4) box.scrollTop = bottom - box.clientHeight + 8;
+    }
+  }
+
+  function render() {
+    const q = compute();
+    list.textContent = '';
+    shown.forEach((t, i) => {
+      const row = el('li');
+      row.id = `opt-${t.name}`;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', 'false');
+      row.setAttribute('data-area', t.area);
+      row.append(nameNode(t, q), el('span', 'row-desc', t.desc));
+      if (t.mac) {
+        const mac = el('span', 'mac-key', 'mac');
+        mac.setAttribute('aria-label', 'macOS only');
+        row.append(mac);
+      }
+      row.addEventListener('click', () => {
+        select(i, false);
+        commit();
+      });
+      list.append(row);
+    });
+    const none = shown.length === 0;
+    empty.hidden = !none;
+    list.hidden = none;
+    if (emptyQ) emptyQ.textContent = input.value.trim();
+    const emptyArea = root.querySelector('#pal-empty-area');
+    if (emptyArea) emptyArea.textContent = area === 'All' ? '' : ` in ${area}`;
+    count.textContent = !q && area === 'All' ? `Suggested: ${shown.length} of ${total}` : `${shown.length} of ${total}`;
+    box.scrollTop = 0;
+    select(0, false);
+  }
+
+  function commit() {
+    const t = shown[active];
+    if (!t) return;
+    announce(`${t.name}: ${t.desc}`);
+    detail.classList.remove('is-picked');
+    void detail.offsetWidth; // restart the confirmation animation
+    detail.classList.add('is-picked');
+    // When the detail pane sits below the list (narrow screens), bring it into view.
+    const r = detail.getBoundingClientRect();
+    if (r.top > window.innerHeight - 80) detail.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }
+
+  function setArea(next) {
+    area = next;
+    tiles.forEach((b) => {
+      const on = b.getAttribute('data-area') === area;
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (b.parentElement) b.parentElement.classList.toggle('is-on', on);
+    });
+    tools.forEach((t) => { t.chip.hidden = area !== 'All' && t.area !== area; });
+    render();
+  }
+
+  tiles.forEach((b) => {
+    const a = b.getAttribute('data-area');
+    const n = a === 'All' ? total : tools.filter((t) => t.area === a).length;
+    b.setAttribute('aria-label', `${a}, ${n} tools`);
+    b.addEventListener('click', () => setArea(a));
+  });
+
+  input.addEventListener('input', render);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (shown.length) select(active + (event.key === 'ArrowDown' ? 1 : -1), true);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      commit();
+    } else if (event.key === 'Escape') {
+      if (input.value) {
+        event.preventDefault();
+        input.value = '';
+        render();
+      } else if (area !== 'All') {
+        event.preventDefault();
+        setArea('All');
+      }
+    }
+  });
+
+  const clear = empty.querySelector('.pal-clear');
+  if (clear) {
+    clear.addEventListener('click', () => {
+      input.value = '';
+      render();
+      input.focus();
+    });
+  }
+
+  // "Show all 55": the full list, names only; a name picks that tool above.
+  if (all && more) {
+    more.addEventListener('click', () => {
+      const open = all.hidden;
+      all.hidden = !open;
+      more.setAttribute('aria-expanded', open ? 'true' : 'false');
+      more.textContent = open ? 'Hide the full list' : `Show all ${total}`;
+    });
+    tools.forEach((t) => {
+      const b = el('button', 'chip-btn', t.name);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        input.value = t.name;
+        render();
+        commit();
+        input.focus({ preventScroll: true });
+        const body = palette.querySelector('.pal-body');
+        if (body && body.getBoundingClientRect().top < 0) body.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
+      });
+      t.chip.textContent = '';
+      t.chip.append(b);
+    });
+  }
+
+  render();
+  if (all && more) all.hidden = true;
+  palette.classList.add('is-enhanced');
+}
+
+// ---- theme ----
+
+function initTheme(root) {
+  const toggle = root.ownerDocument.getElementById('theme-toggle');
+  if (!toggle) return;
+  const query = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  const effective = () => {
+    const set = root.getAttribute('data-theme');
+    if (set === 'light' || set === 'dark') return set;
+    return query && query.matches ? 'dark' : 'light';
+  };
+  // aria-pressed means "dark theme is on"; the label stays constant.
+  const sync = () => {
+    toggle.setAttribute('aria-pressed', effective() === 'dark' ? 'true' : 'false');
+  };
+  toggle.addEventListener('click', () => {
+    const next = effective() === 'dark' ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    safeStorage.set('deskhand-theme', next);
+    sync();
+  });
+  if (query) {
+    if (query.addEventListener) query.addEventListener('change', sync);
+    else if (query.addListener) query.addListener(sync);
+  }
+  sync();
+}
+
+// ---- scroll reveals ----
+// CSS hides .reveal only under html.reveal-ready. That class is added here, last:
+// after everything already in or above the viewport has been marked visible and the
+// observer is watching the rest. If anything throws, every reveal is shown and the
+// class is removed, so the page is never left blank.
+
+function initReveals(root) {
+  const items = Array.from(root.querySelectorAll('.reveal'));
+  if (!items.length) return;
+  if (reducedMotion() || !('IntersectionObserver' in window)) {
+    items.forEach((el) => el.classList.add('is-visible'));
+    return;
+  }
+  const html = root.documentElement;
+  let observer = null;
+  try {
+    const limit = window.innerHeight || html.clientHeight;
+    const waiting = [];
+    items.forEach((el) => {
+      if (el.getBoundingClientRect().top <= limit) el.classList.add('is-visible');
+      else waiting.push(el);
+    });
+    if (waiting.length) {
+      observer = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
+        });
+      }, { rootMargin: '0px 0px -8% 0px' });
+      waiting.forEach((el) => observer.observe(el));
+    }
+    html.classList.add('reveal-ready');
+  } catch (e) {
+    if (observer) observer.disconnect();
+    html.classList.remove('reveal-ready');
+    items.forEach((el) => el.classList.add('is-visible'));
+  }
+}
+
+// ---- counters ----
+
+function initCounters(root) {
+  const counters = Array.from(root.querySelectorAll('[data-count]'));
+  if (!counters.length || reducedMotion() || !('IntersectionObserver' in window) || !window.requestAnimationFrame) return;
+  const DURATION = 900;
+
+  function run(el) {
+    const finalText = el.textContent;
+    const value = parseFloat(el.getAttribute('data-count'));
+    const dot = finalText.indexOf('.');
+    const decimals = dot < 0 ? 0 : finalText.length - dot - 1;
+    if (!isFinite(value)) return;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      el.textContent = finalText;
+    };
+    // rAF stops in background tabs; the timer guarantees the exact final text.
+    window.setTimeout(finish, DURATION + 250);
+    const start = performance.now();
+    const frame = (now) => {
+      if (finished) return;
+      const t = Math.max(0, Math.min((now - start) / DURATION, 1));
+      if (t >= 1) { finish(); return; }
+      const eased = 1 - Math.pow(1 - t, 3);
+      el.textContent = (value * eased).toFixed(decimals);
+      window.requestAnimationFrame(frame);
+    };
+    el.textContent = (0).toFixed(decimals);
+    window.requestAnimationFrame(frame);
+  }
+
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (!entry.isIntersecting) return;
+      observer.unobserve(entry.target);
+      run(entry.target);
+    });
+  }, { threshold: 0.4 });
+  counters.forEach((el) => observer.observe(el));
+}
+
+// ---- shared motion helpers ----
+
+const motionQuery = () => (window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null);
+const onQueryChange = (query, fn) => {
+  if (!query) return;
+  if (query.addEventListener) query.addEventListener('change', fn);
+  else if (query.addListener) query.addListener(fn);
+};
+
+// ---- terminal: replay the tool calls once ----
+// The static lines stay in the HTML. When the terminal first scrolls into view
+// they are cleared and replayed: prompt lines typed, results printed after a
+// beat. The original markup is always put back at the end, or on any error.
+
+function initTerminal(root) {
+  const term = root.querySelector('#terminal');
+  if (!term) return;
+  const query = motionQuery();
+  const reduce = () => !!(query && query.matches);
+  if (reduce() || !('IntersectionObserver' in window)) return;
+  const original = Array.from(term.childNodes, (n) => n.cloneNode(true));
+  const lines = Array.from(term.querySelectorAll('.line'));
+  if (!lines.length) return;
+
+  const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+  async function replay() {
+    term.style.minHeight = term.offsetHeight + 'px'; // no layout shift while it fills
+    const caret = document.createElement('span');
+    caret.className = 'term-caret';
+    term.textContent = '';
+    try {
+      for (let i = 0; i < lines.length; i += 1) {
+        if (reduce()) break;
+        const src = lines[i];
+        if (i > 0) term.appendChild(document.createTextNode('\n'));
+        const line = src.cloneNode(false);
+        term.appendChild(line);
+        const prompt = src.querySelector('.prompt');
+        if (prompt) {
+          line.appendChild(prompt.cloneNode(true));
+          const text = document.createTextNode('');
+          line.appendChild(text);
+          line.appendChild(caret);
+          await sleep(420);
+          for (const ch of src.textContent.slice(prompt.textContent.length)) {
+            if (reduce()) break;
+            text.nodeValue += ch;
+            await sleep(40 + Math.random() * 45);
+          }
+          await sleep(380);
+        } else {
+          line.appendChild(caret);
+          await sleep(src.classList.contains('dim') ? 200 : 520);
+          line.insertBefore(document.createTextNode(src.textContent), caret);
+          await sleep(500);
+        }
+      }
+    } finally {
+      term.textContent = '';
+      original.forEach((n) => term.appendChild(n));
+      term.style.removeProperty('min-height');
+    }
+  }
+
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some((e) => e.isIntersecting)) return;
+    observer.disconnect();
+    replay().catch(() => { /* finally already restored the full text */ });
+  }, { threshold: 0.5 });
+  observer.observe(term);
+}
+
+// ---- print ----
+// Closed <details> do not print their content in every browser, so open them all
+// for printing and put them back afterwards.
+
+function initPrint(root) {
+  let opened = [];
+  window.addEventListener('beforeprint', () => {
+    opened = Array.from(root.querySelectorAll('details:not([open])'));
+    opened.forEach((d) => { d.open = true; });
+  });
+  window.addEventListener('afterprint', () => {
+    opened.forEach((d) => { d.open = false; });
+    opened = [];
+  });
+}
+
+// ---- bootstrap ----
+// Later tasks add their own init* functions above and one call each below.
+
+function init() {
+  const root = document.documentElement;
+  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initPalette, initReveals, initCounters, initTerminal, initPrint];
+  steps.forEach((step) => {
+    try { step(step === initTheme ? root : document); } catch (e) { /* one feature failing must not stop the rest */ }
+  });
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+else init();

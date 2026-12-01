@@ -21,6 +21,35 @@ import Testing
     }
 }
 
+@Test func formSnapshotLineNotesWhetherAComboboxIsEditable() {
+    let selectOnly = describeFormField(["index": 2, "name": "School", "type": "combobox", "value": "State", "editable": false])
+    let editable = describeFormField(["index": 3, "name": "Country", "type": "combobox", "value": "", "editable": true])
+    #expect(selectOnly.contains("not editable"), "\(selectOnly)")
+    #expect(editable.contains(" editable"), "\(editable)")
+}
+
+@Test func uploadTakenNamesTheFilesAndSaysTheUploadLikelyStarted() {
+    let emptied = describeUpload([
+        "status": "selected", "selectedCount": 1, "inputCleared": true,
+        "files": [["name": "resume.pdf", "size": 1200]],
+    ], tabId: 8)
+    #expect(emptied.contains("resume.pdf"), "\(emptied)")
+    #expect(emptied.contains("emptied the input"), "\(emptied)")
+    #expect(emptied.contains("upload has most likely started"), "\(emptied)")
+    #expect(!emptied.contains("received nothing"), "\(emptied)")
+    let replaced = describeUpload([
+        "status": "selected", "selectedCount": 1, "inputCleared": true, "inputReplaced": true,
+        "files": [["name": "resume.pdf", "size": 1200]],
+    ], tabId: 8)
+    #expect(replaced.contains("replaced the input"), "\(replaced)")
+    let selected = describeUpload([
+        "status": "selected", "selectedCount": 1,
+        "files": [["name": "resume.pdf", "size": 1200]],
+    ], tabId: 8)
+    #expect(selected.contains("website upload completion is not verified"), "\(selected)")
+    #expect(!selected.contains("most likely started"), "\(selected)")
+}
+
 @Test func formSnapshotLineShowsTheFormatADateFieldTakes() {
     let line = describeFormField(["index": 4, "name": "Start date", "type": "date", "value": "", "format": "YYYY-MM-DD"])
     #expect(line.contains("format=YYYY-MM-DD"), "\(line)")
@@ -66,6 +95,13 @@ import Testing
     #expect(!stopped.contains("LEAKED"))
     let filled = describeFormFill(["status": "filled", "applied": [0, 1]], tabId: 3)
     #expect(filled == "filled 2 field(s) in tab 3; values retained; no validation errors; form was not submitted")
+    let replaced = describeFormFill([
+        "status": "filled",
+        "applied": [2],
+        "note": "the text reached the field, then the page replaced the element, so its value could not be read back — call browser_form_snapshot before filling again",
+    ], tabId: 3)
+    #expect(replaced.contains("filled 1 field(s) in tab 3"))
+    #expect(replaced.contains("call browser_form_snapshot before filling again"))
     let framed = describeFormSnapshot([
         "title": "Sibling A",
         "url": "https://jobs.example/frame-a?token=secret#resume",

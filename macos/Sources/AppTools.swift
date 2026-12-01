@@ -69,14 +69,40 @@ func toolOpenApp(_ args: [String: Any]) -> String {
     }
     let activate = (args["activate"] as? Bool) ?? false
     if activate, BackgroundOnly.isEnabled { return BackgroundOnly.refusal("open and activate an app") }
+    let waitMs = args["wait_for_window_ms"] as? Int
+    if args["wait_for_window_ms"] != nil && waitMs == nil {
+        return "error: invalid_arguments: wait_for_window_ms must be an integer from 0 to 30000"
+    }
+    if let waitMs, waitMs < 0 || waitMs > 30000 {
+        return "error: invalid_arguments: wait_for_window_ms must be an integer from 0 to 30000"
+    }
 
-    if let running = resolveApp(query)?.app {
+    let runningApps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+    let candidates = runningApps.map { app in
+        OpenCandidate(
+            name: app.localizedName ?? "?",
+            bundleID: app.bundleIdentifier ?? app.localizedName ?? "?",
+            pid: app.processIdentifier,
+            windows: axApplicationWindows(AXUIElementCreateApplication(app.processIdentifier)).count,
+            frontmost: app.isActive)
+    }
+    let running: NSRunningApplication?
+    switch chooseOpenTarget(query, candidates) {
+    case .several(let matches):
+        return ambiguousOpenMessage(query, matches)
+    case .none:
+        running = nil
+    case .one(let chosen):
+        running = runningApps.first { $0.processIdentifier == chosen.pid }
+    }
+
+    if let running {
         if let refusal = PolicyStore.checkApp(running) { return refusal }
         if activate {
             DispatchQueue.main.sync { running.activate(options: []) }
-            return "opened and activated \(running.localizedName ?? query) (already running, pid \(running.processIdentifier))"
+            return finishOpen("opened and activated \(running.localizedName ?? query) (already running, pid \(running.processIdentifier))", app: running, waitMs: waitMs)
         }
-        return "\(running.localizedName ?? query) is already running in the background (pid \(running.processIdentifier))"
+        return finishOpen("\(running.localizedName ?? query) is already running in the background (pid \(running.processIdentifier))", app: running, waitMs: waitMs)
     }
 
     guard let url = installedAppURL(query) else {
@@ -94,10 +120,21 @@ func toolOpenApp(_ args: [String: Any]) -> String {
         let app = try DispatchQueue.main.sync {
             try NSWorkspace.shared.launchApplication(at: url, options: options, configuration: [:])
         }
-        return "opened \(name) \(activate ? "and activated it" : "in the background") (pid \(app.processIdentifier))"
+        return finishOpen("opened \(name) \(activate ? "and activated it" : "in the background") (pid \(app.processIdentifier))", app: app, waitMs: waitMs)
     } catch {
         return "error: could not open \(name): \(error.localizedDescription)"
     }
+}
+
+private func finishOpen(_ text: String, app: NSRunningApplication, waitMs: Int?) -> String {
+    guard let waitMs else { return text }
+    let deadline = Date().addingTimeInterval(Double(waitMs) / 1000)
+    var appeared = !axApplicationWindows(AXUIElementCreateApplication(app.processIdentifier)).isEmpty
+    while !appeared && Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.05)
+        appeared = !axApplicationWindows(AXUIElementCreateApplication(app.processIdentifier)).isEmpty
+    }
+    return text + windowReadyLine(appeared: appeared, waitedMs: waitMs)
 }
 
 /// `max_width` for screenshot and zoom, bounded like the Rust server. 0 keeps
@@ -237,6 +274,8 @@ func toolGetAppState(_ args: [String: Any]) -> String {
     }
     if stillBuilding {
         header += "\nnote: this app builds its accessibility tree on request and is still doing so; call get_app_state again in a few seconds"
+    } else if let refusal = emptyAccessibilityTreeMessage(bundleIdentifier: app.bundleIdentifier, elementCount: walk.appControls) {
+        return refusal
     }
     if dialogOpen {
         header += "\n" + dialogNote(dialogNames)

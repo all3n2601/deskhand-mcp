@@ -234,7 +234,11 @@ func toolFilePickerChoose(_ args: [String: Any]) -> String {
     switch NativePickers.resolve(args) { case .failure(let e): return e; case .success(let a): app = a }
     guard let id = args["picker_id"] as? String, let lease = NativePickers.leases[id],
           var panel = NativePickers.live(lease, app: app) else {
-        return "error: stale_element: picker_id is missing, expired or no longer linked to this app; call file_picker_state"
+        return fail(
+            .staleElement,
+            "picker_id is missing, expired or no longer linked to this app; call file_picker_state",
+            target: args["picker_id"] as? String,
+            recoveryHint: "Call file_picker_state again.")
     }
     if let error = NativePickerRules.selectionError(candidateCount: NativePickers.panels(app: app, window: lease.windowScoped ? panel.windowIndex : nil).count) { return "error: \(error)" }
     if panel.ownerPID != app.processIdentifier {
@@ -245,20 +249,33 @@ func toolFilePickerChoose(_ args: [String: Any]) -> String {
     let deadline = Date().addingTimeInterval(seconds)
     if action == "cancel" {
         guard let cancel = NativePickers.button(panel.root, names: ["cancel"]), NativePickers.press(cancel) else {
-            return "error: verification_failed: picker Cancel control could not be pressed"
+            return fail(
+                .verificationFailed,
+                "picker Cancel control could not be pressed",
+                target: id,
+                route: "accessibility",
+                changed: false,
+                recoveryHint: "Read the picker again before cancelling it.")
         }
     } else if let file {
         if !NativePickers.exactSelectedFile(panel.root, expected: file) {
             if NativePickers.pathField(panel) == nil {
                 guard NativePickerRules.canUseKeyboard(backgroundOnly: BackgroundOnly.isEnabled,
                     appActive: app.isActive, windowFocused: NativePickers.focused(panel, app: app)) else {
-                    return "error: foreground_required: Go to Folder needs the requested picker already focused; no foreground switch was attempted. Use direct browser upload or let the user focus this picker"
+                    return fail(
+                        .foregroundRequired,
+                        "Go to Folder needs the requested picker already focused; no foreground switch was attempted. Use direct browser upload or let the user focus this picker",
+                        target: id,
+                        background: true,
+                        recoveryHint: "Use direct browser upload, or let the user focus this picker.")
                 }
                 if let error = pressKey("g", modifiers: ["command", "shift"], pid: panel.ownerPID) { return "error: \(error)" }
             }
             var field: AXUIElement?
             while Date() < deadline {
-                guard let current = NativePickers.live(lease, app: app) else { return "error: stale_element: picker disappeared during navigation" }
+                guard let current = NativePickers.live(lease, app: app) else {
+                    return fail(.staleElement, "picker disappeared during navigation", target: id, recoveryHint: "Call file_picker_state again.")
+                }
                 panel = current
                 field = NativePickers.pathField(panel)
                 if field != nil { break }
@@ -267,22 +284,42 @@ func toolFilePickerChoose(_ args: [String: Any]) -> String {
             guard let field else { return "error: timeout: Go to Folder field was not exposed; picker left open" }
             guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, file.path as CFString) == .success,
                   axString(field, kAXValueAttribute as String) == file.path else {
-                return "error: verification_failed: native path field did not retain the requested path; picker left open"
+                return fail(
+                    .verificationFailed,
+                    "native path field did not retain the requested path; picker left open",
+                    target: id,
+                    route: "accessibility",
+                    changed: false,
+                    recoveryHint: "Inspect the open picker before trying the path again.")
             }
             guard let current = NativePickers.live(lease, app: app),
                   let go = NativePickers.button(current.root, names: ["go"]), NativePickers.press(go) else {
-                return "error: verification_failed: Go control was not uniquely exposed; picker left open"
+                return fail(
+                    .verificationFailed,
+                    "Go control was not uniquely exposed; picker left open",
+                    target: id,
+                    route: "accessibility",
+                    changed: false,
+                    recoveryHint: "Inspect the open picker before trying again.")
             }
             var selected = false
             while Date() < deadline {
-                guard let current = NativePickers.live(lease, app: app) else { return "error: stale_element: picker disappeared before file verification" }
+                guard let current = NativePickers.live(lease, app: app) else {
+                    return fail(.staleElement, "picker disappeared before file verification", target: id, recoveryHint: "Call file_picker_state again.")
+                }
                 panel = current
                 selected = NativePickers.exactSelectedFile(panel.root, expected: file)
                 if selected { break }
                 usleep(100_000)
             }
             guard selected else {
-                return "error: verification_failed: exact selected file URL was not exposed; refusing to press Open. Picker left open for inspection or direct browser upload"
+                return fail(
+                    .verificationFailed,
+                    "exact selected file URL was not exposed; refusing to press Open. Picker left open for inspection or direct browser upload",
+                    target: id,
+                    route: "accessibility",
+                    changed: false,
+                    recoveryHint: "Inspect the open picker, or use direct browser upload.")
             }
         }
         // Re-read both selection and target immediately before the consequential
@@ -291,14 +328,26 @@ func toolFilePickerChoose(_ args: [String: Any]) -> String {
         if let error = NativePickers.siteRefusal(panel) { return error }
         guard let current = NativePickers.live(lease, app: app), NativePickers.exactSelectedFile(current.root, expected: file),
               let open = NativePickers.button(current.root, names: ["open", "choose", "select"]), NativePickers.press(open) else {
-            return "error: verification_failed: file selection or Open control changed; picker left open"
+            return fail(
+                .verificationFailed,
+                "file selection or Open control changed; picker left open",
+                target: id,
+                route: "accessibility",
+                changed: false,
+                recoveryHint: "Inspect the open picker before trying again.")
         }
     }
     while Date() < deadline {
         switch NativePickers.closurePresence(lease, app: app, deadline: deadline) {
         case .confirmedAbsent:
             guard NativePickers.panels(app: app, window: lease.windowScoped ? panel.windowIndex : nil).isEmpty else {
-                return "error: verification_failed: another Open panel remains; inspect before retrying"
+                return fail(
+                    .verificationFailed,
+                    "another Open panel remains; inspect before retrying",
+                    target: id,
+                    route: "accessibility",
+                    changed: false,
+                    recoveryHint: "Inspect the remaining Open panel before retrying.")
             }
             NativePickers.leases[id] = nil
             return action == "cancel" ? "cancelled: native picker closed" : "picker_completed: native picker closed after choosing the verified file. Verify the attachment and upload result on the application page; no form submission was performed"

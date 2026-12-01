@@ -494,6 +494,64 @@ function claimChildTab(tab) {
   }).catch(() => {});
 }
 
+const CLOSED_LOG_LIMIT = 50;
+const CLOSED_SHOWN_MS = 60 * 60_000;
+/** tabId already written to the closure log, so onRemoved does not write it again. */
+const closureNoted = new Set();
+let closedLog = [];
+
+function closerName(entry) {
+  const pid = /^mcp-\d+-(\d+)$/.exec(String(entry.processId || ""))?.[1];
+  const server = pid ? `MCP server pid ${pid}` : `MCP client ${entry.processId || "unknown"}`;
+  return entry.sessionId ? `${server}, session_id "${entry.sessionId}"` : server;
+}
+
+function closedAgo(at) {
+  const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
+  if (seconds < 90) return `${seconds}s`;
+  if (seconds < 5400) return `${Math.round(seconds / 60)}m`;
+  return `${Math.round(seconds / 3600)}h`;
+}
+
+function describeClosed(entry) {
+  const who = closerName(entry);
+  const how = {
+    close_tab: `closed by browser_close_tab from ${who}`,
+    close_all_tabs: `closed by browser_close_all_tabs from ${who}`,
+    server_exit: `closed by the cleanup of ${who}, which ran when that MCP server exited or lost its link to the browser bridge`,
+    outside: `closed outside the agent (by the user, by the page itself, or by Chrome) while ${who} owned it`,
+  }[entry.reason] ?? `closed (${entry.reason}) while ${who} owned it`;
+  return `${how}, ${closedAgo(entry.at)} ago`;
+}
+
+function noteClosed(clientId, tabId, reason) {
+  const state = clients.get(clientId);
+  const entry = {
+    tabId, title: "", url: "", at: Date.now(), reason,
+    processId: state?.processId ?? clientId,
+    sessionId: state?.sessionId ?? null,
+  };
+  closureNoted.add(tabId);
+  closedLog.push(entry);
+  if (closedLog.length > CLOSED_LOG_LIMIT) closedLog = closedLog.slice(-CLOSED_LOG_LIMIT);
+  return chrome.tabs.get(tabId).then((info) => {
+    entry.title = String(info?.title || "").slice(0, 80);
+    entry.url = String(info?.url || "").slice(0, 200);
+    return chrome.storage.session.set({ closedTabs: closedLog });
+  }).catch(() => {});
+}
+
+function recentClosures(clientId) {
+  const state = clients.get(clientId);
+  const cutoff = Date.now() - CLOSED_SHOWN_MS;
+  return closedLog.filter((entry) => entry.at >= cutoff && (
+    entry.processId === state?.processId || entry.processId === clientId || entry.sessionId === state?.sessionId
+  )).map((entry) => ({
+    tabId: entry.tabId, title: entry.title, url: entry.url, reason: entry.reason,
+    ago: closedAgo(entry.at), detail: describeClosed(entry),
+  }));
+}
+
 async function listTabs(clientId, all = false) {
   const state = clientState(clientId);
   const out = [];
@@ -517,7 +575,7 @@ async function listTabs(clientId, all = false) {
         attachable: isAttachable(tab.url),
       });
     }
-    return { groupId: state.groupId, tabs: out, clientId, scope: "all" };
+    return { groupId: state.groupId, tabs: out, clientId, scope: "all", recentlyClosed: recentClosures(clientId) };
   }
   // Snapshot first: the loop drops ids for tabs the user closed behind us.
   const known = Array.from(state.tabs);
@@ -536,7 +594,7 @@ async function listTabs(clientId, all = false) {
       forgetTab(clientId, tabId);
     }
   }
-  return { groupId: state.groupId, tabs: out, clientId, scope: "agent" };
+  return { groupId: state.groupId, tabs: out, clientId, scope: "agent", recentlyClosed: recentClosures(clientId) };
 }
 
 /// Chrome refuses a debugger attach on its own pages and on the Web Store, so
@@ -620,7 +678,7 @@ async function releaseTab(clientId, tabId) {
 
 /// Close a captured set of one client's agent tabs. Only mutates that client's
 /// ownership so a peer MCP client's tabs survive.
-async function closeOwnedTabs(clientId, ids, expectedGroupId) {
+async function closeOwnedTabs(clientId, ids, expectedGroupId, reason = "close_all_tabs") {
   const state = clients.get(clientId);
   let released = 0;
   let closed = 0;
@@ -653,6 +711,7 @@ async function closeOwnedTabs(clientId, ids, expectedGroupId) {
       continue;
     }
     closed += 1;
+    noteClosed(clientId, id, reason);
     if (state) state.tabs.delete(id);
     tabOwner.delete(id);
     attached.delete(id);
@@ -688,15 +747,225 @@ async function closeOwnedTabs(clientId, ids, expectedGroupId) {
   return { closed, released, clientId, warnings };
 }
 
-async function closeAllTabs(clientId) {
+async function closeAllTabs(clientId, reason = "close_all_tabs") {
   const state = clientState(clientId);
-  return closeOwnedTabs(clientId, Array.from(state.tabs), state.groupId);
+  return closeOwnedTabs(clientId, Array.from(state.tabs), state.groupId, reason);
 }
 
 function assertOwned(clientId, tabId) {
   if (tabOwner.get(tabId) !== clientId) {
-    throw new Error(`tab ${tabId} is not one of this agent's tabs`);
+    const entry = closedLog.findLast((logged) => logged.tabId === tabId);
+    const why = entry ? ` — it was ${describeClosed(entry)}` : "";
+    throw new Error(`tab ${tabId} is not one of this agent's tabs${why}`);
   }
+}
+
+// ── JavaScript dialogs and page problems ────────────────────────────────────
+// alert, confirm, prompt and beforeunload pause the page. Page reports them
+// and Page.handleJavaScriptDialog answers them without raising the tab.
+// A dialog that opened before attach is invisible. Runtime stays off except
+// during a page-errors call, which takes Chrome's replay and turns it off.
+
+const dialogs = new Map();
+const closedDialogs = new Map();
+const captures = new Map();
+const replays = new Map();
+let dialogCount = 0;
+const PAGE_PROBLEM_LIMIT = 50;
+const PAGE_PROBLEM_TEXT = 300;
+const DIALOG_MESSAGE_MAX = 2000;
+const REPLAY_SETTLE_MS = 100;
+
+function forgetPage(tabId) {
+  dialogs.delete(tabId);
+  closedDialogs.delete(tabId);
+  captures.delete(tabId);
+  replays.delete(tabId);
+}
+
+function publicDialog(dialog) {
+  return {
+    id: dialog.id, type: dialog.type, message: dialog.message,
+    ...(dialog.type === "prompt" ? { defaultPrompt: dialog.defaultPrompt } : {}),
+  };
+}
+
+function dialogLabel(dialog) {
+  return `JavaScript ${dialog.type} dialog ${dialog.id}: "${dialog.message}"`;
+}
+
+function dialogPendingError(tabId, dialog) {
+  return new Error(
+    `not started: tab ${tabId} is showing a ${dialogLabel(dialog)}. The page is paused until it is answered, ` +
+      `so nothing else can run in it: call browser_handle_dialog with dialog_id=${dialog.id} to accept or dismiss it`,
+  );
+}
+
+function requireNoDialog(tabId) {
+  const dialog = dialogs.get(tabId);
+  if (dialog) throw dialogPendingError(tabId, dialog);
+}
+
+function agoText(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 90) return `${seconds}s`;
+  if (seconds < 5400) return `${Math.floor(seconds / 60)}m`;
+  return `${Math.floor(seconds / 3600)}h`;
+}
+
+function redactUrl(url) {
+  const text = String(url ?? "");
+  if (!text) return "";
+  if (/^data:/i.test(text)) return `${text.slice(0, Math.min(60, text.search(/[,;]|$/)))},…`;
+  try {
+    const parsed = new URL(text);
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.href.slice(0, PAGE_PROBLEM_TEXT);
+  } catch {
+    return text.split(/[?#]/)[0].slice(0, PAGE_PROBLEM_TEXT);
+  }
+}
+
+function redactText(text) {
+  const plain = String(text ?? "")
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@"'<>]+@/gi, "$1")
+    .replace(/\b((?:https?|wss?|ftp|file|blob):\/\/?[^\s?#"'<>()]*)[?#][^\s"'<>()]*/gi, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain.length > PAGE_PROBLEM_TEXT ? `${plain.slice(0, PAGE_PROBLEM_TEXT - 1)}…` : plain;
+}
+
+function pageProblem(method, params) {
+  if (method === "Runtime.exceptionThrown") {
+    const details = params?.exceptionDetails ?? {};
+    const first = String(details.exception?.description ?? "").split("\n")[0];
+    const text = [details.text, first].filter(Boolean).join(" ") || "Uncaught exception";
+    return { kind: "exception", at: params.timestamp, text: redactText(text), url: redactUrl(details.url) || undefined };
+  }
+  if (method === "Runtime.consoleAPICalled") {
+    if (params?.type !== "error" && params?.type !== "assert") return null;
+    const parts = (params.args ?? []).map((arg) => arg.value !== undefined ? String(arg.value) : String(arg.description ?? ""));
+    return { kind: `console.${params.type}`, at: params.timestamp, text: redactText(parts.join(" ")), url: undefined };
+  }
+  if (method === "Log.entryAdded") {
+    const entry = params?.entry ?? {};
+    if (entry.level !== "error") return null;
+    if (entry.source === "network") {
+      const status = /status of (\d{3})/.exec(entry.text ?? "");
+      const failure = /(net::ERR_[A-Z0-9_]+)/.exec(entry.text ?? "");
+      const text = status ? `HTTP ${status[1]}` : failure ? failure[1] : redactText(entry.text);
+      return { kind: "request", at: entry.timestamp, text, url: redactUrl(entry.url) || undefined };
+    }
+    return { kind: "error", at: entry.timestamp, text: redactText(entry.text), url: redactUrl(entry.url) || undefined };
+  }
+  return null;
+}
+
+function recordProblem(capture, problem) {
+  if (!capture || !problem) return;
+  const at = Number.isFinite(problem.at) ? problem.at : Date.now();
+  const last = capture.entries.at(-1);
+  if (last && last.kind === problem.kind && last.text === problem.text && last.url === problem.url) {
+    last.repeats = (last.repeats ?? 1) + 1;
+    last.at = at;
+    return;
+  }
+  capture.entries.push({ ...problem, at });
+  if (capture.entries.length > PAGE_PROBLEM_LIMIT) {
+    capture.entries.shift();
+    capture.dropped += 1;
+  }
+}
+
+async function replayRuntime(tabId) {
+  if (dialogs.has(tabId)) {
+    return { failed: `exceptions and console errors cannot be read while the page waits on JavaScript dialog ${dialogs.get(tabId).id}` };
+  }
+  const replay = { since: -Infinity, entries: [], dropped: 0 };
+  replays.set(tabId, replay);
+  try {
+    await chrome.debugger.sendCommand({ tabId }, "Runtime.enable");
+    await new Promise((resolve) => setTimeout(resolve, REPLAY_SETTLE_MS));
+    return { replay };
+  } catch {
+    return { failed: "Chrome did not hand over the page's exceptions and console errors" };
+  } finally {
+    if (replays.get(tabId) === replay) replays.delete(tabId);
+    await chrome.debugger.sendCommand({ tabId }, "Runtime.disable").catch(() => {});
+  }
+}
+
+async function pageProblems(tabId) {
+  const capture = captures.get(tabId) ?? { since: Date.now(), entries: [], dropped: 0 };
+  const { replay, failed } = await replayRuntime(tabId);
+  const merged = [...capture.entries, ...(replay?.entries ?? [])].sort((a, b) => a.at - b.at);
+  const kept = merged.slice(-PAGE_PROBLEM_LIMIT);
+  const now = Date.now();
+  return {
+    tabId,
+    since: agoText(now - capture.since),
+    ...(failed ? { note: failed } : {}),
+    limit: PAGE_PROBLEM_LIMIT,
+    dropped: capture.dropped + (replay?.dropped ?? 0) + Math.max(0, merged.length - kept.length),
+    entries: kept.map((entry) => ({
+      kind: entry.kind, ago: agoText(now - entry.at), text: entry.text,
+      ...(entry.url ? { url: entry.url } : {}),
+      ...(entry.repeats ? { repeats: entry.repeats } : {}),
+    })),
+  };
+}
+
+chrome.debugger.onEvent?.addListener((source, method, params) => {
+  const tabId = source.tabId;
+  if (tabId === undefined || !attached.has(tabId)) return;
+  if (method === "Page.javascriptDialogOpening") {
+    const message = String(params?.message ?? "");
+    const dialog = {
+      id: `d${++dialogCount}`,
+      type: String(params?.type ?? "alert"),
+      message: message.length > DIALOG_MESSAGE_MAX ? `${message.slice(0, DIALOG_MESSAGE_MAX - 1)}…` : message,
+      defaultPrompt: String(params?.defaultPrompt ?? ""),
+    };
+    dialogs.set(tabId, dialog);
+    return;
+  }
+  if (method === "Page.javascriptDialogClosed") {
+    const dialog = dialogs.get(tabId);
+    if (dialog) {
+      dialogs.delete(tabId);
+      closedDialogs.set(tabId, { ...dialog, accepted: params?.result === true, byAgent: false });
+    }
+    return;
+  }
+  const problem = pageProblem(method, params);
+  if (method.startsWith("Runtime.")) recordProblem(replays.get(tabId), problem);
+  else recordProblem(captures.get(tabId), problem);
+});
+
+async function handleDialog(tabId, { action, promptText, dialogId }) {
+  if (action !== "accept" && action !== "dismiss") throw new Error("action must be accept or dismiss");
+  if (promptText !== undefined && typeof promptText !== "string") throw new Error("prompt_text must be a string");
+  const dialog = dialogs.get(tabId);
+  if (!dialog) {
+    const closed = closedDialogs.get(tabId);
+    if (dialogId !== undefined && closed?.id === dialogId) {
+      throw new Error(`dialog ${dialogId} is no longer open: it was already ${closed.accepted ? "accepted" : "dismissed"}. Nothing was answered`);
+    }
+    throw new Error(`tab ${tabId} has no JavaScript dialog open, so nothing was answered. A dialog that opened before the agent attached cannot be seen or answered`);
+  }
+  if (dialogId !== undefined && dialogId !== dialog.id) {
+    throw new Error(`dialog ${dialogId} is no longer open; tab ${tabId} now shows ${dialogLabel(dialog)}. Nothing was answered`);
+  }
+  const text = dialog.type === "prompt" && action === "accept" ? (promptText ?? dialog.defaultPrompt) : undefined;
+  await chrome.debugger.sendCommand({ tabId }, "Page.handleJavaScriptDialog", {
+    accept: action === "accept", ...(text !== undefined ? { promptText: text } : {}),
+  });
+  if (dialogs.get(tabId) === dialog) dialogs.delete(tabId);
+  closedDialogs.set(tabId, { ...dialog, accepted: action === "accept", byAgent: true });
+  return { tabId, action, dialog: publicDialog(dialog), ...(text !== undefined && promptText === undefined ? { promptDefault: true } : {}) };
 }
 
 // ── DevTools protocol ───────────────────────────────────────────────────────
@@ -705,13 +974,22 @@ async function attach(tabId) {
   if (attached.has(tabId)) return;
   await chrome.debugger.attach({ tabId }, "1.3");
   attached.add(tabId);
+  captures.set(tabId, { since: Date.now(), entries: [], dropped: 0 });
+  // Page reports JavaScript dialogs. Log reports failed requests. Runtime
+  // stays off until a page-errors call, so a page cannot see a debugger
+  // sitting on the console between calls.
+  await Promise.all(["Page.enable", "Log.enable"].map((method) =>
+    chrome.debugger.sendCommand({ tabId }, method).catch(() => {})));
 }
 
 // Chrome ends a session on its own when the user cancels the "is debugging
 // this browser" bar, DevTools takes the tab, or the renderer goes away.
 // Forget it, so the next command attaches again instead of failing forever.
 chrome.debugger.onDetach.addListener((source) => {
-  if (source.tabId !== undefined) attached.delete(source.tabId);
+  if (source.tabId !== undefined) {
+    attached.delete(source.tabId);
+    forgetPage(source.tabId);
+  }
 });
 
 /// Let go of a tab's debugger session, clearing Chrome's "is debugging this
@@ -731,6 +1009,8 @@ async function send(tabId, method, params = {}) {
   await attach(tabId);
   return chrome.debugger.sendCommand({ tabId }, method, params);
 }
+// Real mouse and key input exists only on the Chrome debugging transport.
+send.trustedInput = true;
 
 /** Shared by snapshots and explicit readiness checks, serialized into the page. */
 function isElementVisibleInPage(el) {
@@ -838,17 +1118,46 @@ const SNAPSHOT_JS = `((options = {}) => {
   // Accessibility-hidden/inert ancestors are not actionable. Do not use viewport
   // intersection here: indexed click scrolls reachable offscreen controls into view.
   const visible = ${isElementVisibleInPage.toString()};
+  // A dialog wrapper can have no box of its own while its content fills the
+  // window (Fluent UI). Measure, and judge visible, by the first sized descendant.
+  const drawn = new Map();
+  const drawnOf = (dialog) => {
+    if (drawn.has(dialog)) return drawn.get(dialog);
+    let at = { el: dialog, r: dialog.getBoundingClientRect() };
+    if (at.r.width < 2 || at.r.height < 2) {
+      for (const inner of dom.queryAll(dialog, '*')) {
+        const r = inner.getBoundingClientRect();
+        if (r.width >= 2 && r.height >= 2) { at = { el: inner, r }; break; }
+      }
+    }
+    drawn.set(dialog, at);
+    return at;
+  };
+  // A control drawn only as a picture has no text. Name it from an image alt,
+  // an SVG title, or a label inside it, so a logo-only choice is not blank.
+  const pictureName = (el) => {
+    let looked = 0;
+    for (const inner of dom.queryAll(el, 'img[alt],svg title,[aria-label],[title]')) {
+      if (++looked > 20) break;
+      const shown = inner.localName === 'title' ? inner.closest('svg') : inner;
+      if (!shown || !visible(shown)) continue;
+      const name = (inner.localName === 'title' ? inner.textContent
+        : inner.getAttribute('aria-label') || inner.getAttribute('alt') || inner.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
+      if (name) return name;
+    }
+    return '';
+  };
   // Native modal dialogs live in Chrome's top layer, above ordinary z-indexes.
   // For custom dialogs, use paint order at their visible centre, not DOM order
   // or raw z-index (which is only meaningful inside a stacking context).
   // Modeless native dialogs and explicit aria-modal=false keep page controls.
   const dialogs = Array.from(dom.queryAll(document, 'dialog:modal,[role=dialog]:not([aria-modal=false i]),[role=alertdialog]:not([aria-modal=false i]),[aria-modal=true i]')).filter((dialog) => {
-    if (!visible(dialog)) return false;
+    if (!visible(drawnOf(dialog).el)) return false;
     if (dialog.matches('dialog:modal,[aria-modal=true i]')) return true;
     // An implicit ARIA dialog is not automatically modal. Preserve full-page
     // overlays, but never let a corner widget or bottom banner hide the page.
     const x = innerWidth / 2, y = innerHeight / 2;
-    const r = dialog.getBoundingClientRect();
+    const r = drawnOf(dialog).r;
     if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return false;
     const painted = dom.stack(x, y);
     return !painted.length || dom.contains(dialog, painted[0]);
@@ -858,7 +1167,7 @@ const SNAPSHOT_JS = `((options = {}) => {
   const candidates = dialogs.filter((dialog) => !native.length || native.some((layer) => dom.contains(layer, dialog))).reverse();
   let modal = null;
   for (const candidate of candidates) {
-    const r = candidate.getBoundingClientRect();
+    const r = drawnOf(candidate).r;
     const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
     const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
     if (left >= right || top >= bottom) continue;
@@ -873,7 +1182,7 @@ const SNAPSHOT_JS = `((options = {}) => {
   // A background tab can lack a hit-test stack. Keep its visible dialog usable
   // rather than falling back to the background document and losing it again.
   if (!modal) modal = candidates.find((dialog) => {
-    const r = dialog.getBoundingClientRect();
+    const r = drawnOf(dialog).r;
     return r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
   }) || null;
   // A select, combobox or menu inside the modal often renders its options in a
@@ -896,7 +1205,7 @@ const SNAPSHOT_JS = `((options = {}) => {
       }
     } catch {}
   }
-  const bounds = modal ? modal.getBoundingClientRect() : null;
+  const bounds = modal ? drawnOf(modal).r : null;
   const inScope = (el) => {
     if (!modal || dom.contains(modal, el)) return true;
     if (floating.some((root) => dom.contains(root, el))) return true;
@@ -941,7 +1250,7 @@ const SNAPSHOT_JS = `((options = {}) => {
     // model as a label (browser_request_credentials fills these instead).
     const secret = (el.tagName === 'INPUT' && el.type === 'password') || (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/).some(token => ['current-password','new-password','one-time-code','cc-csc'].includes(token));
     const label = (el.getAttribute('aria-label') || (fileInput ? Array.from(el.labels || [], l => l.innerText).join(' ') : '') || (secret ? '' : el.innerText) || (secret || fileInput ? '' : el.value) ||
-                   el.getAttribute('title') || el.getAttribute('placeholder') || '')
+                   el.getAttribute('title') || el.getAttribute('placeholder') || pictureName(el) || '')
                   .replace(/\\s+/g, ' ').trim().slice(0, 90);
     const kind = el.tagName === 'INPUT' && el.type && el.type !== 'text' ? '[' + el.type + ']' : '';
     const row = {
@@ -967,6 +1276,9 @@ const SNAPSHOT_JS = `((options = {}) => {
 })()`;
 
 async function snapshot(tabId, { offset = 0, limit = 250 } = {}) {
+  // Zen loads this function without the Chrome dialog map.
+  const dialog = typeof dialogs !== "undefined" ? dialogs.get(tabId) : undefined;
+  if (dialog) return { jsDialog: publicDialog(dialog), title: "", url: "", elements: [] };
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 2147483647) throw new Error("offset must be an integer from 0 to 2147483647");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 250) throw new Error("limit must be an integer from 1 to 250");
   const res = await send(tabId, "Runtime.evaluate", {
@@ -1334,6 +1646,38 @@ async function evaluateValue(tabId, expression, failure) {
   return res?.result?.value || {};
 }
 
+/// How long a hover may take to reach the page. Chrome dispatches mouse moves
+/// with the next frame, so the move can land after Input.dispatchMouseEvent
+/// has answered. Reading the probe once at once then refuses a click that
+/// has not moved as "real input landed somewhere else".
+const HOVER_WAIT_MS = 400;
+const CLICK_HOVER_JS = `new Promise((done) => {
+  const probe = window.__cuClickProbe;
+  if (!probe) return done({ gone: true });
+  if (probe.seen.hover) return done({ ...probe.seen });
+  const types = ['pointerover', 'pointermove', 'mousemove'];
+  let timer;
+  const finish = () => {
+    clearTimeout(timer);
+    for (const type of types) removeEventListener(type, check, true);
+    done({ ...probe.seen });
+  };
+  const check = () => { if (probe.seen.hover) finish(); };
+  for (const type of types) addEventListener(type, check, true);
+  timer = setTimeout(finish, ${HOVER_WAIT_MS});
+})`;
+
+async function hoverSeen(tabId, failure) {
+  const res = await send(tabId, "Runtime.evaluate", {
+    expression: CLICK_HOVER_JS,
+    returnByValue: true,
+    userGesture: true,
+    awaitPromise: true,
+  });
+  if (res?.exceptionDetails) throw new Error(res.exceptionDetails.text || failure);
+  return res?.result?.value || {};
+}
+
 /** Resolve exactly the original node from the last observed document. */
 const UPLOAD_OBJECT_JS = (index, identity) => `(() => {
   const expected = ${JSON.stringify(identity)};
@@ -1360,7 +1704,11 @@ function prepareUploadInPage(identity) {
   return {ok:true, multiple:this.multiple, accept:this.accept, label:this.getAttribute('aria-label') || this.labels?.[0]?.innerText || ''};
 }
 function verifyUploadInPage() {
-  return { live:Array.from(this.files || [], f=>({name:f.name,size:f.size})), captured:this.__deskhandUploadRecord?.record.captured || [] };
+  return {
+    live: this.isConnected ? Array.from(this.files || [], f => ({ name: f.name, size: f.size })) : [],
+    captured: this.__deskhandUploadRecord?.record.captured || [],
+    connected: this.isConnected,
+  };
 }
 function cleanupUploadInPage() {
   const record = this.__deskhandUploadRecord;
@@ -1401,7 +1749,7 @@ async function uploadFileToInput(tabId, index, files, expectedFiles, identity, b
     const matches = list => Array.isArray(list) && list.every(f=>typeof f.name==='string' && Number.isSafeInteger(f.size)) && JSON.stringify(keys(list))===expected;
     const liveMatches = matches(observed?.live);
     if (!liveMatches && !matches(observed?.captured)) throw new Error("selection metadata did not match the requested names and byte sizes");
-    return {status:"selected",index,selectedCount:expectedFiles.length,files:expectedFiles,inputCleared:!liveMatches,multiple:prep.multiple,accept:prep.accept || null};
+    return {status:"selected",index,selectedCount:expectedFiles.length,files:expectedFiles,inputCleared:!liveMatches,inputReplaced:observed?.connected===false,multiple:prep.multiple,accept:prep.accept || null};
   } catch (error) {
     if (!attempted) throw error;
     return {status:"attachment_unverified",attachmentAttempted:true,index,message:"Attachment was attempted; inspect the application before any retry. " + (error?.message || "verification unavailable")};
@@ -1436,7 +1784,7 @@ async function clickElement(tabId, index) {
       // Hover first and check it reached the element: a press at a point the
       // page reads differently (zoom, a layout shift) would hit something else.
       await send(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0, pointerType: "mouse" });
-      if ((await evaluateValue(tabId, CLICK_PROBE_JS(false), "click failed")).hover) {
+      if ((await hoverSeen(tabId, "click failed")).hover) {
         const press = { x, y, button: "left", clickCount: 1, pointerType: "mouse" };
         await send(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", ...press, buttons: 1 });
         await send(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", ...press, buttons: 0 });
@@ -1464,6 +1812,131 @@ async function clickElement(tabId, index) {
     ...(route === "input" ? {} : { why }),
     target: describeTarget(index, found), cursor,
   };
+}
+
+/// Pointer arrival as page events when real input cannot reach a background tab.
+/// Handlers that open menus on hover respond. CSS :hover does not.
+const HOVER_EVENTS_JS = (index) => `(() => {
+  const el = (${pageDomInPage.toString()})().byIndex(${index});
+  if (!el) return { ok: false, reason: 'element ${index} is no longer on the page' };
+  const r = el.getBoundingClientRect();
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  const base = { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button: 0, buttons: 0 };
+  const pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1 };
+  const fire = (Type, type, init) => el.dispatchEvent(new Type(type, { ...base, ...init }));
+  fire(PointerEvent, 'pointerover', pointer);
+  fire(PointerEvent, 'pointerenter', { ...pointer, bubbles: false, cancelable: false });
+  fire(MouseEvent, 'mouseover', {});
+  fire(MouseEvent, 'mouseenter', { bubbles: false, cancelable: false });
+  fire(PointerEvent, 'pointermove', pointer);
+  fire(MouseEvent, 'mousemove', {});
+  return { ok: true };
+})()`;
+
+async function hoverElement(tabId, index) {
+  if (!Number.isInteger(index) || index < 0) {
+    throw new Error("index must be an element index from browser_snapshot");
+  }
+  const found = await evaluateValue(tabId, CLICK_TARGET_JS(index), "hover failed");
+  if (!found.ok) throw new Error(found.reason || "hover failed");
+  if (found.why === "another element covers it") {
+    await evaluateValue(tabId, CLICK_PROBE_JS(true), "hover failed").catch(() => {});
+    throw new Error(`not hovered: ${describeTarget(index, found)} cannot be reached — ${found.why}`);
+  }
+  const { x, y } = found;
+  let route = "page-events";
+  let why = found.why;
+  if (found.reachable) {
+    try {
+      await send(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0, pointerType: "mouse" });
+      const seen = await hoverSeen(tabId, "hover failed").catch(() => ({ gone: true }));
+      if (seen.hover || seen.gone) route = "input";
+      else why = "real input did not reach it";
+    } finally {
+      await evaluateValue(tabId, CLICK_PROBE_JS(true), "hover failed").catch(() => {});
+    }
+  }
+  if (route !== "input") {
+    const fired = await evaluateValue(tabId, HOVER_EVENTS_JS(index), "hover failed");
+    if (!fired.ok) throw new Error(fired.reason || "hover failed");
+  }
+  const cursor = await paintCursor(tabId, x, y);
+  await markTab(tabId);
+  return {
+    hovered: true, x, y, route,
+    ...(route === "input" ? {} : { why }),
+    target: describeTarget(index, found), cursor,
+  };
+}
+
+const SELECT_MAX_VALUES = 100;
+/// Choose a native select by value or visible label. Chrome draws the popup
+/// outside the page, so a snapshot and a click cannot reach the option.
+const SELECT_OPTION_JS = (index, wanted) => `(() => {
+  const dom = (${pageDomInPage.toString()})();
+  const el = dom.byIndex(${index});
+  if (!el) return { ok: false, reason: 'element ${index} is no longer on the page — call browser_snapshot again' };
+  const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
+  if (el.tagName !== 'SELECT') {
+    const role = el.getAttribute('role');
+    return { ok: false, reason: 'element ${index} is ' + el.tagName.toLowerCase() + (role ? '[role=' + role + ']' : '') +
+      ', not a native select. A custom dropdown is opened with browser_click, then its option is clicked' };
+  }
+  if (el.matches(':disabled')) return { ok: false, reason: 'element ${index} is disabled' };
+  const wanted = ${JSON.stringify(wanted)};
+  if (wanted.length > 1 && !el.multiple) {
+    return { ok: false, reason: 'element ${index} takes one choice (it has no multiple attribute) and ' + wanted.length + ' were given' };
+  }
+  const options = [...el.options];
+  const label = (option) => clean(option.label || option.text);
+  const pick = (value) => options.find((option) => option.value === value) ||
+    options.find((option) => label(option) === clean(value)) ||
+    options.find((option) => label(option).toLowerCase() === clean(value).toLowerCase());
+  const listed = () => options.slice(0, 40).map((option) => ({ value: option.value, label: label(option), disabled: option.disabled }));
+  const chosen = [];
+  const missing = [];
+  for (const value of wanted) {
+    const option = pick(value);
+    if (!option) missing.push(value);
+    else if (option.disabled) return { ok: false, reason: 'option "' + label(option) + '" of element ${index} is disabled' };
+    else if (!chosen.includes(option)) chosen.push(option);
+  }
+  if (missing.length) return { ok: false, missing, options: listed(), more: Math.max(0, options.length - 40) };
+  const before = options.map((option) => option.selected);
+  if (el.multiple) for (const option of options) option.selected = chosen.includes(option);
+  else chosen[0].selected = true;
+  const changed = options.some((option, at) => option.selected !== before[at]);
+  if (changed) {
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const name = clean(el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.getAttribute('name') || el.id).slice(0, 60);
+  return { ok: true, tag: 'select', label: name, changed, selected: [...el.selectedOptions].map(label) };
+})()`;
+
+async function selectOption(tabId, index, values) {
+  if (!Number.isInteger(index) || index < 0) {
+    throw new Error("index must be an element index from browser_snapshot");
+  }
+  const wanted = typeof values === "string" ? [values] : values;
+  if (!Array.isArray(wanted) || wanted.length === 0 || wanted.length > SELECT_MAX_VALUES ||
+      !wanted.every((value) => typeof value === "string")) {
+    throw new Error(`values must list 1 to ${SELECT_MAX_VALUES} option values or labels, as strings`);
+  }
+  const result = await evaluateValue(tabId, SELECT_OPTION_JS(index, wanted), "select failed");
+  if (!result.ok && result.missing) {
+    const options = (result.options || [])
+      .map((option) => `"${option.label}"${option.value !== option.label ? ` (value "${option.value}")` : ""}${option.disabled ? " disabled" : ""}`)
+      .join(", ");
+    throw new Error(
+      `nothing chosen: element ${index} has no option ${result.missing.map((value) => JSON.stringify(value)).join(" or ")}. ` +
+        `Its options: ${options || "none"}${result.more ? `, and ${result.more} more` : ""}`,
+    );
+  }
+  if (!result.ok) throw new Error(result.reason || "select failed");
+  await markTab(tabId);
+  return { selected: result.selected, changed: result.changed, target: describeTarget(index, result) };
 }
 
 function describeTarget(index, { tag, label }) {
@@ -1587,10 +2060,28 @@ async function pressKey(tabId, key) {
   return { pressed: key, focused: focus.focused ?? null, handledByPage: focus.handled === true };
 }
 
+/** A tiny screencast keeps a background tab composited so a capture can finish. */
+const SCREENCAST_HOLD = { format: "jpeg", quality: 1, maxWidth: 32, maxHeight: 32 };
+
 async function screenshot(tabId) {
-  // Page.captureScreenshot works on a background tab; captureVisibleTab does not.
-  const res = await send(tabId, "Page.captureScreenshot", { format: "png" });
-  return { data: res.data };
+  requireNoDialog(tabId);
+  // Page.captureScreenshot waits for a compositor frame. A tab Chrome is not
+  // showing often has none, so the first capture stalls. A running screencast
+  // makes Chrome keep drawing it. captureVisibleTab would photograph the user's
+  // screen instead, so it is not used.
+  const view = await evaluateValue(
+    tabId,
+    "({ width: innerWidth, height: innerHeight })",
+    "could not measure the page",
+  );
+  const cast = await send(tabId, "Page.startScreencast", SCREENCAST_HOLD).then(() => true, () => false);
+  try {
+    const res = await send(tabId, "Page.captureScreenshot", { format: "png" });
+    if (!res?.data) throw new Error("Chrome did not hand back a frame of this tab");
+    return { data: res.data, cssWidth: view.width, cssHeight: view.height };
+  } finally {
+    if (cast) await send(tabId, "Page.stopScreencast").catch(() => {});
+  }
 }
 
 async function navigate(tabId, url) {
@@ -2403,11 +2894,13 @@ function formEngine() {
     probe.value = value;
     return probe.value === value;
   };
+  const norm = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+  const shownText = (el) => {
+    const raw = el.tagName === "INPUT" || el.tagName === "TEXTAREA" ? el.value : (el.innerText || el.textContent || "");
+    return norm(raw).slice(0, 200);
+  };
   const classify = (el) => {
-    if (el.tagName === "BUTTON") return { type: "submit", kind: "submit" };
-    if (el.isContentEditable && el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") return { type: "contenteditable", kind: "custom" };
-    if (el.tagName === "TEXTAREA") return secretAuto(el) ? { type: "textarea", kind: "secret" } : { type: "textarea", kind: "text" };
-    if (el.tagName === "SELECT") return { type: "select", kind: el.multiple ? "select-multiple" : "select" };
+    const role = (el.getAttribute("role") || "").toLowerCase();
     if (el.tagName === "INPUT") {
       const type = (el.type || "text").toLowerCase();
       if (type === "password" || secretAuto(el)) return { type: type === "password" ? "password" : type, kind: "secret" };
@@ -2416,11 +2909,25 @@ function formEngine() {
       if (type === "submit" || type === "button" || type === "reset" || type === "image") return { type, kind: "submit" };
       if (type === "checkbox") return { type: "checkbox", kind: "checkbox" };
       if (type === "radio") return { type: "radio", kind: "radio" };
+    }
+    // A combobox is filled by its option text, not by writing the control.
+    // Native select, checkbox, radio, file and secret inputs stay what they are.
+    if (role === "combobox") {
+      return { type: "combobox", kind: "combobox", editable: el.tagName === "INPUT" || el.tagName === "TEXTAREA" };
+    }
+    if (el.tagName === "BUTTON") return { type: "submit", kind: "submit" };
+    // An inline editor is a real text field. It often stops being editable, or
+    // the page swaps the node, as soon as the text arrives. Filling it is
+    // still a text write; the readback decides whether the text stayed.
+    if (el.isContentEditable && el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") return { type: "contenteditable", kind: "contenteditable" };
+    if (el.tagName === "TEXTAREA") return secretAuto(el) ? { type: "textarea", kind: "secret" } : { type: "textarea", kind: "text" };
+    if (el.tagName === "SELECT") return { type: "select", kind: el.multiple ? "select-multiple" : "select" };
+    if (el.tagName === "INPUT") {
+      const type = (el.type || "text").toLowerCase();
       if (["text", "email", "search", "tel", "url", "number"].includes(type)) return { type, kind: "text" };
       if (DATE_FORMATS[type]) return { type, kind: "date" };
       return { type, kind: "custom" };
     }
-    const role = (el.getAttribute("role") || "").toLowerCase();
     return { type: role || el.tagName.toLowerCase(), kind: "custom" };
   };
   const fileVisible = (el) => {
@@ -2433,7 +2940,7 @@ function formEngine() {
   };
   const includeControl = (el, visible) => {
     if (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "hidden") return false;
-    if (el.tagName === "BUTTON" && (el.type || "submit") !== "submit") return false;
+    if (el.tagName === "BUTTON" && (el.type || "submit") !== "submit" && (el.getAttribute("role") || "").toLowerCase() !== "combobox") return false;
     if (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "file") return fileVisible(el);
     return visible(el);
   };
@@ -2475,7 +2982,7 @@ function formEngine() {
     }
     return { options, optionsTruncated };
   };
-  const describeField = (el, index, dom) => {
+  const describeField = (el, index, dom, trustedInput = true) => {
     const info = classify(el);
     if (info.kind === "omit") return null;
     const field = {
@@ -2496,6 +3003,17 @@ function formEngine() {
     } else if (info.kind === "file") field.unsupported = "file input";
     else if (info.kind === "submit") field.unsupported = "submit control";
     else if (info.kind === "custom") field.unsupported = "custom control";
+    else if (info.kind === "combobox") {
+      field.editable = info.editable === true;
+      field.value = shownText(el);
+      if (el.disabled || el.getAttribute("aria-disabled") === "true") {
+        field.disabled = true;
+        field.unsupported = "disabled control";
+      } else if (el.readOnly || el.getAttribute("aria-readonly") === "true") {
+        field.readOnly = true;
+        field.unsupported = "read-only control";
+      } else if (trustedInput !== true) field.unsupported = "needs real browser input";
+    }
     else if (el.disabled) {
       field.disabled = true;
       field.unsupported = "disabled control";
@@ -2503,6 +3021,7 @@ function formEngine() {
       field.readOnly = true;
       field.unsupported = "read-only control";
     } else if (info.kind === "text") field.value = String(el.value ?? "").slice(0, 4000);
+    else if (info.kind === "contenteditable") field.value = String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 4000);
     else if (info.kind === "date") {
       field.value = String(el.value ?? "");
       field.format = DATE_FORMATS[info.type];
@@ -2530,7 +3049,7 @@ function formEngine() {
     if (!el || el !== matches[0] || !el.isConnected || el.ownerDocument !== document) return null;
     return el;
   };
-  const snapshot = (dom, visible) => {
+  const snapshot = (dom, visible, trustedInput = true) => {
     const snapshotId = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16)).join("-");
     const url = location.href.split("#")[0];
     const nodes = new Map();
@@ -2540,7 +3059,7 @@ function formEngine() {
     catalog(dom, visible).forEach((el, index) => {
       el.setAttribute("data-cu-form", String(index));
       nodes.set(index, el);
-      const field = describeField(el, index, dom);
+      const field = describeField(el, index, dom, trustedInput === true);
       if (field) fields.push(field);
     });
     let frames = 0;
@@ -2555,7 +3074,7 @@ function formEngine() {
     }
     return result;
   };
-  const validate = (snapshotId, entries, dom) => {
+  const validate = (snapshotId, entries, dom, _visible, trustedInput = true) => {
     const state = document.__deskhandFormSnapshot;
     if (!state || state.snapshotId !== snapshotId || state.url !== location.href.split("#")[0]) {
       return { ok: false, error: "stale form snapshot — call browser_form_snapshot" };
@@ -2584,6 +3103,12 @@ function formEngine() {
       else if (info.kind === "file") errors.push("index " + entry.index + " is a file input — use browser_upload_file, not browser_fill");
       else if (info.kind === "submit") errors.push("index " + entry.index + " is a submit control — browser_fill does not submit");
       else if (info.kind === "custom" || info.kind === "omit") errors.push("index " + entry.index + " is an unsupported custom control");
+      else if (info.kind === "combobox") {
+        if (el.disabled || el.getAttribute("aria-disabled") === "true") errors.push("index " + entry.index + " is disabled");
+        else if (el.readOnly || el.getAttribute("aria-readonly") === "true") errors.push("index " + entry.index + " is read-only");
+        else if (trustedInput !== true) errors.push("index " + entry.index + " needs real browser input");
+        else if (typeof entry.value !== "string" || !norm(entry.value)) errors.push("index " + entry.index + " combobox needs the option text");
+      }
       else if (el.disabled) errors.push("index " + entry.index + " is disabled");
       else if (el.readOnly && info.kind !== "checkbox" && info.kind !== "radio") errors.push("index " + entry.index + " is read-only");
       else if (info.kind === "checkbox") {
@@ -2603,9 +3128,9 @@ function formEngine() {
       } else if (info.kind === "date") {
         if (typeof entry.value !== "string") errors.push("index " + entry.index + " needs a string");
         else if (!acceptsDateValue(info.type, entry.value)) errors.push("index " + entry.index + " " + info.type + " input needs " + DATE_FORMATS[info.type] + " or an empty string");
-      } else if (info.kind === "text") {
+      } else if (info.kind === "text" || info.kind === "contenteditable") {
         if (typeof entry.value !== "string") errors.push("index " + entry.index + " needs a string");
-        else if (el.maxLength > 0 && entry.value.length > el.maxLength) errors.push("index " + entry.index + " is longer than maxlength");
+        else if (info.kind === "text" && el.maxLength > 0 && entry.value.length > el.maxLength) errors.push("index " + entry.index + " is longer than maxlength");
       } else errors.push("index " + entry.index + " is an unsupported custom control");
     }
     return errors.length ? { ok: false, error: errors.join("; ") } : { ok: true };
@@ -2627,6 +3152,21 @@ function formEngine() {
       if (!setter) throw new Error("native setter unavailable");
       const wanted = new Set(value);
       for (const opt of el.options) setter.call(opt, wanted.has(opt.value));
+      dispatchInput(el);
+      return;
+    }
+    if (info.kind === "contenteditable") {
+      const doc = el.ownerDocument;
+      el.focus();
+      const selection = doc.getSelection?.();
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      // insertText fires the input event an inline editor listens for. A page
+      // that removes contenteditable inside that event has still taken the text.
+      if (doc.execCommand?.("insertText", false, value) === true) return;
+      el.textContent = value;
       dispatchInput(el);
       return;
     }
@@ -2655,11 +3195,44 @@ function formEngine() {
     if (!plan.ok) return { status: "stopped", reason: plan.error };
     const before = new Set(catalog(dom, visible));
     const info = classify(el);
+    if (info.kind === "combobox") return { status: "stopped", reason: "combobox is applied by the browser input path" };
+    let reached = false;
+    const onInput = (event) => { if (event.target === el) reached = true; };
+    const view = info.kind === "contenteditable" ? el.ownerDocument.defaultView : null;
+    view?.addEventListener("input", onInput, true);
     try { writeControl(el, info, entry.value); }
-    catch { return { status: "unknown", reason: "native setter failed" }; }
+    catch {
+      view?.removeEventListener("input", onInput, true);
+      return { status: "unknown", reason: "native setter failed" };
+    }
     // Drain event microtasks and the next timer turn before deciding values stuck.
     // Longer remote work is not implied complete by this bounded observation.
     await new Promise(resolve => setTimeout(resolve, 0));
+    view?.removeEventListener("input", onInput, true);
+    if (info.kind === "contenteditable") {
+      const norm = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
+      const shown = (node) => norm(node ? (node.innerText || node.textContent) : "");
+      const expected = norm(entry.value);
+      const observed = shown(el);
+      const sameNode = resolve(snapshotId, entry.index, dom) === el && el.isConnected
+        && document.__deskhandFormSnapshot?.nodes?.get(entry.index) === el;
+      const taken = "the text reached the field, then the page replaced the element, so its value could not be read back — call browser_form_snapshot before filling again";
+      const locked = "the text reached the field, then the page stopped editing it — call browser_form_snapshot before filling again";
+      if (sameNode && observed === expected) {
+        const result = { status: "applied" };
+        if (!el.isContentEditable) { result.matches = null; result.note = locked; }
+        const message = validationText(el, dom);
+        if (message) result.validation = message;
+        return result;
+      }
+      // The editor is gone, but the input event ran or the text is still on
+      // the node we wrote. That is a fill that landed, not a missing field.
+      if (!sameNode && (reached || observed === expected)) {
+        return { status: "applied", matches: null, note: taken };
+      }
+      if (sameNode) return { status: "mismatch", expected: entry.value, observed };
+      return { status: "unknown", reason: "field node changed during fill" };
+    }
     if (classify(el).kind === "secret") return {status:"unknown", reason:"field became secure during fill"};
     if (resolve(snapshotId, entry.index, dom) !== el) return {status:"unknown",reason:"target identity changed during fill"};
     if (!el.isConnected || document.__deskhandFormSnapshot?.nodes?.get(entry.index) !== el) {
@@ -2683,12 +3256,90 @@ function formEngine() {
     }
     return result;
   };
-  return { snapshot, validate, apply };
+  const centre = (node) => {
+    const rect = node.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  };
+  const prepareCombobox = (snapshotId, index, dom, visible) => {
+    const el = resolve(snapshotId, index, dom);
+    if (!el || classify(el).kind !== "combobox") return { ok: false, reason: "target identity changed" };
+    el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return { ok: false, reason: "combobox has no visible box" };
+    window.__deskhandListboxes = new Set(dom.queryAll(document, "[role=listbox]").filter((box) => {
+      try { return visible(box); } catch { return false; }
+    }));
+    return { ok: true, ...centre(el), editable: el.tagName === "INPUT" || el.tagName === "TEXTAREA", original: shownText(el) };
+  };
+  const controlledPopup = (el, dom, visible) => {
+    const ids = `${el.getAttribute("aria-controls") || ""} ${el.getAttribute("aria-owns") || ""}`.split(/\s+/).filter(Boolean);
+    for (const id of ids) {
+      const node = dom.byId(el, id);
+      if (!node) continue;
+      try { if (visible(node)) return node; } catch { /* a detached id is not the popup */ }
+    }
+    const seen = window.__deskhandListboxes;
+    return dom.queryAll(document, "[role=listbox]").find((box) => {
+      try { return visible(box) && !(seen && seen.has(box)); } catch { return false; }
+    }) || null;
+  };
+  const scanCombobox = (snapshotId, index, dom, visible) => {
+    const el = resolve(snapshotId, index, dom);
+    if (!el) return { ok: false, options: [], open: false };
+    const popup = controlledPopup(el, dom, visible);
+    if (!popup) return { ok: true, options: [], open: false };
+    const nodes = [];
+    if (popup.getAttribute("role") === "option") nodes.push(popup);
+    for (const opt of popup.querySelectorAll("[role=option]")) nodes.push(opt);
+    const options = [];
+    let truncated = false;
+    for (const opt of nodes) {
+      if (opt.getAttribute("aria-disabled") === "true" || opt.disabled) continue;
+      try { if (!visible(opt)) continue; } catch { continue; }
+      if (options.length >= 40) { truncated = true; break; }
+      opt.scrollIntoView({ block: "nearest", inline: "nearest" });
+      options.push({ text: norm(opt.innerText || opt.textContent || "").slice(0, 200), ...centre(opt) });
+    }
+    return { ok: true, options, truncated, open: true };
+  };
+  const readCombobox = (snapshotId, index, dom, visible, expected) => {
+    const el = resolve(snapshotId, index, dom);
+    if (!el) return { ok: false, observed: "", closed: false };
+    const shown = shownText(el);
+    const wanted = norm(expected).toLowerCase();
+    let selected = false;
+    for (const opt of dom.queryAll(document, "[role=option]")) {
+      if (opt.getAttribute("aria-selected") === "true" && norm(opt.innerText || opt.textContent).toLowerCase() === wanted) selected = true;
+    }
+    const popup = controlledPopup(el, dom, visible);
+    const expanded = el.getAttribute("aria-expanded");
+    const open = expanded === "true" || !!popup;
+    return { ok: shown.toLowerCase() === wanted || selected, observed: shown, closed: !open };
+  };
+  const comboboxFocused = (snapshotId, index, dom) => {
+    const el = resolve(snapshotId, index, dom);
+    if (!el) return { ok: false };
+    if (document.activeElement !== el) el.focus();
+    if (typeof el.setSelectionRange === "function") el.setSelectionRange(0, String(el.value || "").length);
+    return { ok: true, focused: document.activeElement === el };
+  };
+  const fieldKind = (snapshotId, index, dom) => {
+    const el = resolve(snapshotId, index, dom);
+    if (!el) return { kind: "missing" };
+    const info = classify(el);
+    return { kind: info.kind, editable: info.editable === true };
+  };
+  return { snapshot, validate, apply, prepareCombobox, scanCombobox, readCombobox, comboboxFocused, fieldKind };
 }
 
-const FORM_SNAPSHOT_JS = `(() => (${formEngine.toString()})().snapshot((${pageDomInPage.toString()})(), ${isElementVisibleInPage.toString()}))()`;
-const FORM_VALIDATE_JS = (snapshotId, entries) => `(() => (${formEngine.toString()})().validate(${JSON.stringify(snapshotId)}, ${JSON.stringify(entries)}, (${pageDomInPage.toString()})(), ${isElementVisibleInPage.toString()}))()`;
+const FORM_SNAPSHOT_JS = (trustedInput) => `(() => (${formEngine.toString()})().snapshot((${pageDomInPage.toString()})(), ${isElementVisibleInPage.toString()}, ${trustedInput === true}))()`;
+const FORM_VALIDATE_JS = (snapshotId, entries, trustedInput) => `(() => (${formEngine.toString()})().validate(${JSON.stringify(snapshotId)}, ${JSON.stringify(entries)}, (${pageDomInPage.toString()})(), ${isElementVisibleInPage.toString()}, ${trustedInput === true}))()`;
 const FORM_APPLY_JS = (snapshotId, entry) => `(() => (${formEngine.toString()})().apply(${JSON.stringify(snapshotId)}, ${JSON.stringify(entry)}, (${pageDomInPage.toString()})(), ${isElementVisibleInPage.toString()}))()`;
+const FORM_KIND_JS = (snapshotId, index) => `(() => (${formEngine.toString()})().fieldKind(${JSON.stringify(snapshotId)}, ${JSON.stringify(index)}, (${pageDomInPage.toString()})()))()`;
+const FORM_COMBO_PREPARE_JS = (snapshotId, index) => `(() => (${formEngine.toString()})().prepareCombobox(${JSON.stringify(snapshotId)}, ${JSON.stringify(index)}, (${pageDomInPage.toString()})(), ${isElementVisibleInPage.toString()}))()`;
+const FORM_COMBO_SCAN_JS = (snapshotId, index) => `(() => (${formEngine.toString()})().scanCombobox(${JSON.stringify(snapshotId)}, ${JSON.stringify(index)}, (${pageDomInPage.toString()})(), ${isElementVisibleInPage.toString()}))()`;
+const FORM_COMBO_READ_JS = (snapshotId, index, expected) => `(() => (${formEngine.toString()})().readCombobox(${JSON.stringify(snapshotId)}, ${JSON.stringify(index)}, (${pageDomInPage.toString()})(), ${isElementVisibleInPage.toString()}, ${JSON.stringify(expected)}))()`;
+const FORM_COMBO_FOCUS_JS = (snapshotId, index) => `(() => (${formEngine.toString()})().comboboxFocused(${JSON.stringify(snapshotId)}, ${JSON.stringify(index)}, (${pageDomInPage.toString()})()))()`;
 
 function fillValueAllowed(value) {
   if (typeof value === "string") return value.length <= 20000;
@@ -2697,12 +3348,96 @@ function fillValueAllowed(value) {
 }
 
 async function formSnapshot(tabId, transport = send) {
-  const res = await transport(tabId, "Runtime.evaluate", { expression: FORM_SNAPSHOT_JS, returnByValue: true });
+  const res = await transport(tabId, "Runtime.evaluate", { expression: FORM_SNAPSHOT_JS(transport.trustedInput === true), returnByValue: true });
   if (res?.exceptionDetails) throw new Error(res.exceptionDetails.text || "form snapshot failed");
   const value = res?.result?.value;
   if (!value?.snapshotId || !Array.isArray(value.fields)) throw new Error("form snapshot failed");
   for (const field of value.fields) if (field?.secret) delete field.value;
   return value;
+}
+
+function matchingOptions(options, wanted) {
+  const target = String(wanted ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  return (options || []).filter((option) => String(option?.text ?? "").replace(/\s+/g, " ").trim().toLowerCase() === target);
+}
+
+async function trustedClick(tabId, transport, x, y) {
+  await transport(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0, pointerType: "mouse" });
+  const press = { x, y, button: "left", clickCount: 1, pointerType: "mouse" };
+  await transport(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", ...press, buttons: 1 });
+  await transport(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", ...press, buttons: 0 });
+}
+
+async function pressEscape(tabId, transport) {
+  const spec = { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 };
+  await transport(tabId, "Input.dispatchKeyEvent", { type: "rawKeyDown", ...spec });
+  await transport(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...spec });
+}
+
+async function dismissCombobox(tabId, transport, evaluate) {
+  // A trusted Escape in headless Chrome is handled by the browser and navigates
+  // to chrome://settings/help. Automated Chrome still gets a key on the focused
+  // control; the user's Chrome gets the trusted key.
+  if (await evaluate("navigator.webdriver === true")) {
+    await evaluate(`(() => { const target = document.activeElement || document.body || document; target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true })); return true; })()`);
+    return;
+  }
+  await pressEscape(tabId, transport);
+}
+
+async function applyCombobox(tabId, snapshotId, entry, transport, evaluate) {
+  const prepared = await evaluate(FORM_COMBO_PREPARE_JS(snapshotId, entry.index));
+  if (!prepared?.ok) return { status: "unknown", reason: prepared?.reason || "combobox target missing" };
+  await trustedClick(tabId, transport, prepared.x, prepared.y);
+  if (prepared.editable) {
+    const focused = await evaluate(FORM_COMBO_FOCUS_JS(snapshotId, entry.index));
+    // insertText goes to the focused node. Selecting the whole page would
+    // replace the document, so an unfocused combobox is not typed into.
+    if (!focused?.focused) return { status: "unknown", reason: "combobox did not take focus" };
+    await transport(tabId, "Input.insertText", { text: entry.value });
+  }
+  const started = Date.now();
+  let lastKey = null;
+  let stableSince = Date.now();
+  let latest = [];
+  let matches = [];
+  while (Date.now() - started < 2000) {
+    const scan = await evaluate(FORM_COMBO_SCAN_JS(snapshotId, entry.index));
+    const options = Array.isArray(scan?.options) ? scan.options : [];
+    const key = JSON.stringify(options.map((option) => option.text));
+    if (key !== lastKey) {
+      lastKey = key;
+      stableSince = Date.now();
+    }
+    latest = options;
+    matches = matchingOptions(options, entry.value);
+    const stableFor = Date.now() - stableSince;
+    if (matches.length === 1 && stableFor >= 120) break;
+    if (options.length > 0 && matches.length !== 1 && stableFor >= 350) break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  if (matches.length !== 1) {
+    await dismissCombobox(tabId, transport, evaluate);
+    const listed = latest.slice(0, 40).map((option) => option.text);
+    const why = matches.length === 0 ? "no matching option" : "several matching options";
+    const typed = prepared.editable ? "; the typed filter text may remain" : "";
+    return {
+      status: "stopped",
+      reason: `${why}; options: ${listed.map((text) => JSON.stringify(text)).join(", ") || "none"}; value was ${JSON.stringify(prepared.original)}${typed}`,
+      options: listed,
+      original: prepared.original,
+    };
+  }
+  await trustedClick(tabId, transport, matches[0].x, matches[0].y);
+  const closeStarted = Date.now();
+  let read = null;
+  do {
+    read = await evaluate(FORM_COMBO_READ_JS(snapshotId, entry.index, entry.value));
+    if (read?.ok || read?.closed || Date.now() - closeStarted > 1000) break;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  } while (true);
+  if (!read?.ok) return { status: "mismatch", expected: entry.value, observed: read?.observed ?? "" };
+  return { status: "applied" };
 }
 
 async function fillFormFields(tabId, snapshotId, entries, transport = send, beforeEach = async () => {}) {
@@ -2726,7 +3461,8 @@ async function fillFormFields(tabId, snapshotId, entries, transport = send, befo
   };
   const blocked = await guard();
   if (blocked) throw new Error(blocked);
-  const planned = await evaluate(FORM_VALIDATE_JS(snapshotId, entries));
+  const trustedInput = transport.trustedInput === true;
+  const planned = await evaluate(FORM_VALIDATE_JS(snapshotId, entries, trustedInput));
   if (!planned || planned.ok !== true) throw new Error(planned?.error || "form plan was not valid");
   const applied = [];
   const validation = [];
@@ -2737,7 +3473,12 @@ async function fillFormFields(tabId, snapshotId, entries, transport = send, befo
       return { status: "stopped", reason: changed, applied, remaining: entries.slice(i).map((entry) => entry.index), validation, rollback: false };
     }
     let outcome;
-    try { outcome = await evaluate(FORM_APPLY_JS(snapshotId, entries[i])); }
+    try {
+      const described = await evaluate(FORM_KIND_JS(snapshotId, entries[i].index));
+      outcome = described?.kind === "combobox"
+        ? await applyCombobox(tabId, snapshotId, entries[i], transport, evaluate)
+        : await evaluate(FORM_APPLY_JS(snapshotId, entries[i]));
+    }
     catch (error) {
       return { status: "unknown", applied, remaining: entries.slice(i).map((entry) => entry.index), stoppedAt: entries[i].index, message: error?.message || "form fill failed", rollback: false };
     }
@@ -2748,10 +3489,26 @@ async function fillFormFields(tabId, snapshotId, entries, transport = send, befo
       return { status: "stopped", reason: "value not retained", applied, remaining: entries.slice(i).map((entry) => entry.index), mismatch: { index: entries[i].index, expected: outcome.expected, observed: outcome.observed }, validation, rollback: false };
     }
     if (outcome.status !== "applied") {
-      return { status: "stopped", reason: outcome.reason || outcome.status, applied, remaining: entries.slice(i).map((entry) => entry.index), validation, rollback: false };
+      return {
+        status: "stopped",
+        reason: outcome.reason || outcome.status,
+        applied,
+        remaining: entries.slice(i).map((entry) => entry.index),
+        ...(Array.isArray(outcome.options) ? { options: outcome.options } : {}),
+        ...(outcome.original !== undefined ? { original: outcome.original } : {}),
+        validation,
+        rollback: false,
+      };
     }
     applied.push(entries[i].index);
     if (outcome.validation) validation.push({ index: entries[i].index, message: outcome.validation });
+    if (outcome.note) {
+      const remaining = entries.slice(i + 1).map((entry) => entry.index);
+      if (remaining.length) {
+        return { status: "stopped", reason: outcome.note, applied, remaining, note: outcome.note, matches: null, validation, rollback: false };
+      }
+      return { status: "filled", applied, count: applied.length, note: outcome.note, matches: null, ...(validation.length ? { validation } : {}) };
+    }
     if (outcome.structureChanged) {
       return { status: "stopped", reason: "structure changed", applied, remaining: entries.slice(i + 1).map((entry) => entry.index), newFields: outcome.newFields || [], validation, rollback: false };
     }
@@ -3140,9 +3897,11 @@ async function frameSnapshot(tabId, frameId, transport = send, options = {}) {
   const contextId = context.value?.executionContextId;
   if (!Number.isInteger(contextId)) throw new Error("frame document is not inspectable");
   await assertFrameDocument(tabId, found.frame, contextId, transport);
-  const state = await formSnapshot(tabId, (id, method, params = {}) => (
+  const reading = (id, method, params = {}) => (
     method === "Runtime.evaluate" ? transport(id, method, { ...params, contextId }) : transport(id, method, params)
-  ));
+  );
+  reading.trustedInput = transport.trustedInput === true;
+  const state = await formSnapshot(tabId, reading);
   if (String(state.url || "").split("#")[0] !== found.frame.childUrl) throw new Error("stale frame — the frame document changed");
   const after = await findFrame(tabId, frameId, transport, options);
   if (!after.frame || !sameFrame(after.frame, found.frame)) throw new Error("stale frame — the frame document changed");
@@ -3173,6 +3932,7 @@ async function frameFill(tabId, frameId, snapshotId, entries, expected, transpor
     }
     return transport(id, method, params);
   };
+  evaluating.trustedInput = transport.trustedInput === true;
   return fillFormFields(tabId, snapshotId, entries, evaluating, async () => {
     contextId = await refresh();
   });
@@ -3251,6 +4011,7 @@ const handlers = {
     // Closing a tab the user opened would destroy their work, so an adopted tab
     // is released instead. The reply says which happened.
     if (clientState(clientId).adopted.has(p.tabId)) return releaseTab(clientId, p.tabId);
+    noteClosed(clientId, p.tabId, "close_tab");
     await chrome.tabs.remove(p.tabId);
     forgetTab(clientId, p.tabId);
     await persistOwnedState();
@@ -3279,10 +4040,38 @@ const handlers = {
     await checkTab(clientId, p.tabId, p.sites, "read", p.backgroundOnly === true);
     return readPage(p.tabId, { query: p.query, maxChars: p.maxChars, offset: p.offset, includeLinks: p.includeLinks });
   },
+  handle_dialog: async (p) => {
+    const clientId = requireClientId(p);
+    assertOwned(clientId, p.tabId);
+    return handleDialog(p.tabId, { action: p.action, promptText: p.promptText, dialogId: p.dialogId });
+  },
+  page_errors: async (p) => {
+    const clientId = requireClientId(p);
+    assertOwned(clientId, p.tabId);
+    await checkTab(clientId, p.tabId, p.sites, "read errors in", p.backgroundOnly === true);
+    return pageProblems(p.tabId);
+  },
+  hover: async (p) => {
+    const clientId = requireClientId(p);
+    assertOwned(clientId, p.tabId);
+    requireNoDialog(p.tabId);
+    await checkTab(clientId, p.tabId, p.sites, "hover in", p.backgroundOnly === true);
+    if (!Number.isInteger(p.index) || p.index < 0) {
+      throw new Error("index must be an element index from browser_snapshot");
+    }
+    return hoverElement(p.tabId, p.index);
+  },
+  select_option: async (p) => {
+    const clientId = requireClientId(p);
+    assertOwned(clientId, p.tabId);
+    await checkTab(clientId, p.tabId, p.sites, "choose in", p.backgroundOnly === true);
+    return selectOption(p.tabId, p.index, p.values);
+  },
   click: async (p) => {
     validateReadiness(p, true);
     const clientId = requireClientId(p);
     assertOwned(clientId, p.tabId);
+    requireNoDialog(p.tabId);
     await checkTab(clientId, p.tabId, p.sites, "click in", p.backgroundOnly === true);
     noteAgentInput(clientId, p.tabId);
     const result = p.index !== undefined ? await clickElement(p.tabId, p.index) : await clickAt(p.tabId, p.x, p.y);
@@ -3447,7 +4236,7 @@ async function handleCommand(msg, replyPort) {
       const keys = new Set([...clients.keys(), ...commandQueues.keys()]);
       const owned = [...keys].filter((key) => key === processId ||
         clients.get(key)?.processId === processId);
-      const results = await Promise.all(owned.map((key) => enqueue(key, () => closeAllTabs(key))));
+      const results = await Promise.all(owned.map((key) => enqueue(key, () => closeAllTabs(key, "server_exit"))));
       return reply(replyPort, id, { closed: results.reduce((n, r) => n + r.closed, 0),
         released: results.reduce((n, r) => n + r.released, 0), warnings: results.flatMap(r=>r.warnings || []) });
     }
@@ -3485,8 +4274,10 @@ chrome.tabs.onCreated.addListener(claimChildTab);
 chrome.tabs.onRemoved.addListener((tabId) => {
   siteFavicons.delete(tabId);
   agentInputAt.delete(tabId);
-  if (!tabOwner.has(tabId) && !attached.has(tabId)) return;
   const clientId = tabOwner.get(tabId);
+  if (clientId && !closureNoted.has(tabId)) void noteClosed(clientId, tabId, "outside");
+  closureNoted.delete(tabId);
+  if (!tabOwner.has(tabId) && !attached.has(tabId)) return;
   if (clientId) {
     const state = clients.get(clientId);
     state?.tabs.delete(tabId);

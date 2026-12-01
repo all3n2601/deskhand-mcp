@@ -55,6 +55,53 @@ func classifiesErrors(text: String, code: String) {
     #expect(errorCode("error: timeout: \"x\" did not appear; last read:\nerror: no running app matching y") == "timeout")
 }
 
+@Test func typedFailureKeepsItsCodeWhenTheMessageUsesOtherCodesWords() {
+    let message = "not_found after an unsupported policy block"
+    let text = fail(
+        .staleElement,
+        message,
+        target: "e4",
+        route: "accessibility",
+        background: false,
+        changed: false,
+        recoveryHint: "Call get_app_state again.")
+    let result = textResult(text, isError: true)
+    let structured = result["structuredContent"] as? [String: Any]
+    #expect(structured?["error_code"] as? String == "stale_element")
+    #expect(structured?["failure_kind"] as? String == "stale_element")
+    #expect(structured?["target"] as? String == "e4")
+    #expect(structured?["route"] as? String == "accessibility")
+    #expect(structured?["background"] as? Bool == false)
+    #expect(structured?["changed"] as? Bool == false)
+    #expect(structured?["recovery_hint"] as? String == "Call get_app_state again.")
+    #expect(structured?["text"] as? String == "error: stale_element: \(message)")
+    #expect(errorCode(message) == "not_found")
+    #expect(structured?["state_version"] == nil)
+}
+
+@Test func imageResultKeepsTheImageAndNamesATypedFailure() {
+    let shot = CaptureShot(
+        data: Data([1, 2, 3]),
+        mimeType: "image/png",
+        frame: CGRect(x: 0, y: 0, width: 10, height: 10),
+        pixelWidth: 10,
+        pixelHeight: 10,
+        title: nil)
+    let failure = DeskhandFailure(
+        code: .staleElement,
+        message: "not_found after an unsupported policy block",
+        target: "e4")
+    let result = imageResult(shot, label: "display 0", failure: failure)
+    let content = result["content"] as? [[String: Any]]
+    #expect(content?.first?["type"] as? String == "image")
+    #expect(result["isError"] as? Bool == true)
+    let structured = result["structuredContent"] as? [String: Any]
+    #expect(structured?["ok"] as? Bool == false)
+    #expect(structured?["error_code"] as? String == "stale_element")
+    #expect(structured?["failure_kind"] as? String == "stale_element")
+    #expect(structured?["text"] as? String != nil)
+}
+
 @Test func structuredResultCarriesTextAndCodeOnlyOnError() {
     let ok = structuredResult("pressed e1", isError: false)
     #expect(ok["ok"] as? Bool == true)
@@ -90,6 +137,15 @@ func classifiesErrors(text: String, code: String) {
 }
 
 // MARK: - outline lines
+
+@Test func anEmptyGeckoWindowTellsTheAgentToUseBrowserTools() {
+    let message = "error: unsupported: this window has no accessibility elements; read and edit the page with the browser tools"
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: "app.zen-browser.zen", elementCount: 0) == message)
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: "org.mozilla.firefox", elementCount: 0) == message)
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: "com.apple.TextEdit", elementCount: 0) == nil)
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: "app.zen-browser.zen", elementCount: 4) == nil)
+    #expect(emptyAccessibilityTreeMessage(bundleIdentifier: nil, elementCount: 0) == nil)
+}
 
 @Test func parsesOutlineLines() {
     #expect(parseOutlineLine("    [e12] Button \"Pause (k)\"") == OutlineElement(id: "e12", role: "Button", label: "Pause (k)", value: nil))
@@ -406,4 +462,47 @@ func refusesURLsABrowserCouldReadAsAnotherHost(raw: String) {
     let ellipsis = MenuShortcut.Found(element: any, path: ["File", "Save As…"], enabled: true,
                                       siblings: ["Save As…", "Save As..."])
     #expect(ellipsis.swapsVariants)
+}
+
+@Test func openAppNamesItsOutcomeAndRefusesAnAmbiguousName() {
+    #expect(openAppOutcome("opened TextEdit in the background (pid 1)").outcome == "opened")
+    #expect(openAppOutcome("TextEdit is already running in the background (pid 1)").outcome == "already_running")
+    #expect(openAppOutcome("error: foreground_required: background-only mode refused to open and activate an app").outcome == "foreground_required")
+    #expect(openAppOutcome("error: Notes is blocked by the user's Computer Use policy — do not try to reach it another way").outcome == "policy_blocked")
+    #expect(openAppOutcome("error: no installed app matching Zed — pass an app name, bundle id, or .app path").outcome == "not_found")
+    let ready = openAppOutcome("opened TextEdit in the background (pid 1)\na window appeared")
+    #expect(ready.outcome == "opened")
+    #expect(ready.windowReady == true)
+    #expect(openAppOutcome("opened TextEdit in the background (pid 1)\nno window appeared within 200 ms").windowReady == false)
+    #expect(openAppOutcome("TextEdit is already running").windowReady == nil)
+
+    let notes = OpenCandidate(name: "Notes", bundleID: "com.apple.Notes", pid: 1, windows: 1, frontmost: true)
+    let notepad = OpenCandidate(name: "Notepad", bundleID: "com.example.Notepad", pid: 2, windows: 0, frontmost: false)
+    let chromeA = OpenCandidate(name: "Google Chrome", bundleID: "com.google.Chrome", pid: 3, windows: 2, frontmost: false)
+    let chromeB = OpenCandidate(name: "Google Chrome", bundleID: "com.google.Chrome", pid: 4, windows: 1, frontmost: true)
+    if case .none = chooseOpenTarget("Zed", [notes, notepad]) {
+    } else {
+        Issue.record("an unknown name matches nothing running")
+    }
+    if case .several(let matches) = chooseOpenTarget("note", [notes, notepad]) {
+        #expect(matches.map(\.pid) == [1, 2])
+        #expect(ambiguousOpenMessage("note", matches).contains("not_found"))
+        #expect(ambiguousOpenMessage("note", matches).contains("Notes (pid 1)"))
+    } else {
+        Issue.record("a shared fragment must list both apps")
+    }
+    var versions = StateVersionBook()
+    #expect(versions.observe("app:TextEdit", outline: "one") == 1)
+    #expect(versions.observe("app:TextEdit", outline: "one") == 1)
+    #expect(versions.observe("app:TextEdit", outline: "two") == 2)
+    #expect(versions.mutated("app:TextEdit") == 3)
+    #expect(versions.observe("app:TextEdit", outline: "three") == 3)
+    #expect(versions.observe("tab:4", outline: "page") == 1)
+    #expect(versions.mutated("tab:4") == 2)
+
+    if case .one(let chosen) = chooseOpenTarget("chrome", [chromeA, chromeB]) {
+        #expect(chosen.pid == 4)
+    } else {
+        Issue.record("two processes of one app are that app")
+    }
 }

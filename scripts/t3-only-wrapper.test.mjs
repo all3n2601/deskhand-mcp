@@ -28,6 +28,9 @@ function launch(overrides = {}) {
     COMPUTER_USE_AGENT_CURSOR: "0",
     COMPUTER_USE_USE_INDICATOR: "0",
     COMPUTER_USE_BROWSER: "0",
+    // The default lease keeps the broker for 15 minutes. This check needs the
+    // old exit, which removes the socket about five seconds after the client leaves.
+    COMPUTER_USE_SESSION_LEASE_SECS: "0",
     ...overrides,
   };
   delete env.T3CODE_THREAD_ID;

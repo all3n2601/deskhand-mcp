@@ -179,8 +179,14 @@ func pressMenuItem(_ element: AXUIElement, pid: pid_t, listedEnabled: Bool, desc
     var out = describe
     if !changed {
         if !listedEnabled {
-            return "error: verification_failed: \(describe), but nothing changed: the menu lists it as disabled and "
-                + "\(name) ignored it. A background app enables some commands only once it is in front"
+            return fail(
+                .verificationFailed,
+                "\(describe), but nothing changed: the menu lists it as disabled and \(name) ignored it. A background app enables some commands only once it is in front",
+                target: name,
+                route: "accessibility",
+                background: true,
+                changed: false,
+                recoveryHint: "Bring \(name) to the front, or choose a command it lists as enabled.")
         }
         out += "; its windows look the same (fine for commands such as Copy, which change nothing visible)"
     }

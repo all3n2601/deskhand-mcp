@@ -70,6 +70,7 @@ func describeFormField(_ field: [String: Any]) -> String {
     if let checked = field["checked"] as? Bool { line += " checked=\(checked ? "true" : "false")" }
     if let option = field["option"] { let rendered = formText(option); if !rendered.isEmpty { line += " option=\(rendered)" } }
     if let format = field["format"] as? String, !format.isEmpty { line += " format=\(format)" }
+    if let editable = field["editable"] as? Bool { line += editable ? " editable" : " not editable" }
     if field["required"] as? Bool == true { line += " required" }
     if field["invalid"] as? Bool == true { line += " invalid" }
     if let validation = field["validation"] as? String, !validation.isEmpty { line += " validation=\(formText(validation))" }
@@ -166,6 +167,7 @@ func describeFormFill(_ payload: [String: Any], tabId: Int) -> String {
             line += "; no validation errors"
         }
         line += "; form was not submitted"
+        if let note = payload["note"] as? String, !note.isEmpty { line += "; \(note)" }
     } else if status == "stopped" {
         line = "stopped in tab \(tabId); \(appliedText); \(remainingText)"
         if let reason = payload["reason"] as? String, !reason.isEmpty, reason != "value not retained" { line += "; \(reason)" }

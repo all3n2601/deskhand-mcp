@@ -212,13 +212,22 @@ func captureMappingText(_ shot: CaptureShot, label: String) -> String {
         + "target is listed there; use zoom on a region to read small text."
 }
 
-func imageResult(_ shot: CaptureShot, label: String) -> [String: Any] {
+func imageResult(_ shot: CaptureShot, label: String, failure: DeskhandFailure? = nil) -> [String: Any] {
+    let text = captureMappingText(shot, label: label)
+    var structured: [String: Any]
+    if let failure {
+        structured = structuredResult(failure)
+        structured["text"] = text
+    } else {
+        structured = ["ok": true, "text": text]
+    }
     return [
         "content": [
             ["type": "image", "data": shot.data.base64EncodedString(), "mimeType": shot.mimeType],
-            ["type": "text", "text": captureMappingText(shot, label: label)],
+            ["type": "text", "text": text],
         ],
-        "isError": false,
+        "isError": failure != nil,
+        "structuredContent": structured,
     ]
 }
 

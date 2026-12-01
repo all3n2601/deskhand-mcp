@@ -9,6 +9,15 @@ private var brokerSocketPath: String {
 }
 
 private var brokerLockPath: String { brokerSocketPath + ".lock" }
+
+/// How long the broker keeps agent tabs after the last client leaves.
+/// `0` is the old behavior: clean up immediately and exit about five seconds later.
+/// Anything else is clamped to 60…86400 seconds. The default is 15 minutes.
+func brokerSessionLeaseSeconds(_ raw: String?) -> TimeInterval {
+    if raw == "0" { return 0 }
+    guard let raw, let parsed = Int(raw) else { return 900 }
+    return TimeInterval(min(max(parsed, 60), 86_400))
+}
 private var brokerWorkerSocketPath: String {
     let candidate = Identity.current.supportDirectory.appendingPathComponent("broker-worker.sock").path
     if candidate.utf8.count <= 100 { return candidate }
@@ -180,7 +189,9 @@ final class BrokerRuntime {
     private var pending: [Int: BrokerPending] = [:]
     private var clients = Set<Int32>()
     private var clientSessions: [Int32: Set<String>] = [:]
+    private var deferredSessions = Set<String>()
     private var idleGeneration: UInt64 = 0
+    private let leaseLogLock = NSLock()
 
     func startWorker() -> Bool {
         // A crashed worker can make several adapters retry at once. Only one
@@ -460,13 +471,41 @@ final class BrokerRuntime {
                 "params": ["requestId": requestID],
             ])
         }
-        for session in sessions { cleanup(session: session) }
         close(fd)
-        if isIdle {
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { [weak self] in
-                self?.exitIfIdle(generation: generation)
+        let lease = brokerSessionLeaseSeconds(ProcessInfo.processInfo.environment["COMPUTER_USE_SESSION_LEASE_SECS"])
+        if lease == 0 {
+            for session in sessions { cleanup(session: session) }
+            if isIdle {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { [weak self] in
+                    self?.exitIfIdle(generation: generation)
+                }
             }
+            return
         }
+        // Another client is still here, or a later one may arrive. Hold this
+        // adapter's sessions until the broker has been idle for the lease.
+        lock.lock()
+        deferredSessions.formUnion(sessions)
+        lock.unlock()
+        noteLease("hold", sessions)
+        guard isIdle else { return }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + lease) { [weak self] in
+            self?.expireLease(generation: generation)
+        }
+    }
+
+    /// The quiet gap ended with nobody connected. Close agent tabs the way a
+    /// disconnect used to, and leave the broker and its worker running.
+    private func expireLease(generation: UInt64) {
+        lock.lock()
+        let idle = clients.isEmpty && idleGeneration == generation
+            && !pending.values.contains { $0.clientFD != nil }
+        let sessions = idle ? deferredSessions : []
+        if idle { deferredSessions.removeAll() }
+        lock.unlock()
+        guard idle else { return }
+        for session in sessions { cleanup(session: session) }
+        noteLease("clean", sessions)
     }
 
     private func cleanup(session: String) {
@@ -478,6 +517,21 @@ final class BrokerRuntime {
                 "arguments": ["session_id": session],
             ],
         ])
+    }
+
+    private func noteLease(_ action: String, _ sessions: Set<String>) {
+        guard !sessions.isEmpty else { return }
+        let path = Identity.current.supportDirectory.appendingPathComponent("broker-lease.log").path
+        let text = sessions.sorted().map { "\(action) \($0)\n" }.joined()
+        leaseLogLock.lock()
+        defer { leaseLogLock.unlock() }
+        if !FileManager.default.fileExists(atPath: path) {
+            FileManager.default.createFile(atPath: path, contents: nil)
+        }
+        guard let handle = FileHandle(forWritingAtPath: path) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: Data(text.utf8))
     }
 
     private func sendToClient(_ fd: Int32, _ object: [String: Any]) {

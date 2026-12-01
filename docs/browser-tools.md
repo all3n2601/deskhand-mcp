@@ -2,6 +2,24 @@
 
 How the `browser_*` tools wait for page UI, scope snapshots, and recover safely. See the [README](../README.md#browser-control-chrome-and-zen) for setup.
 
+## Tab screenshot
+
+`browser_screenshot` returns an image of one agent tab as Chrome renders that tab, including its frames, while the tab stays in the background. It does not select the tab, raise the window, or capture the screen. The text gives the page size in CSS pixels. `browser_click` x and y use that same space. Zen returns `unsupported`.
+
+## JavaScript dialogs and page errors
+
+`browser_handle_dialog` answers an `alert`, `confirm`, `prompt`, or leave-page dialog in an agent tab. While one is open, `browser_snapshot` returns the dialog's type, message, and `dialog_id` instead of the page, and other commands on that tab refuse. `accept` presses OK and `dismiss` presses Cancel. A prompt without `prompt_text` accepts its default. A stale `dialog_id` is refused. `browser_page_errors` lists uncaught exceptions, console errors, and failed requests since the agent attached. URLs lose query, fragment, and credentials. Zen returns `unsupported` for both.
+
+## Hover
+
+`browser_hover` rests on a `browser_snapshot` index and presses nothing. A visible tab gets a real mouse move, so CSS `:hover` applies. A background tab gets page events, so hover listeners run and CSS `:hover` does not. A covered target is refused. Zen returns `unsupported`.
+
+## Native selects
+
+`browser_select_option` chooses a native `<select>` by its `browser_snapshot` index and an option value or visible label. Chrome draws that popup outside the page, so clicking it does not reach the option. The page receives `input` and `change` only when the choice actually changes. A missing or disabled option changes nothing. Several values require `multiple`. Custom dropdowns stay on `browser_click`. Zen returns `unsupported`.
+
+A snapshot names a control that is only a picture from the image `alt`, an SVG `<title>`, or a label inside it. A dialog whose own box is empty is scoped by the first descendant that has a size.
+
 ## Readiness and safe re-observation
 
 `browser_click`, `browser_type`, `browser_press_key`, and `browser_navigate` accept

@@ -12,6 +12,49 @@ struct ResolvedApp {
     let note: String?
 }
 
+/// One running app, reduced to the fields `open_app` uses to refuse a guess.
+struct OpenCandidate {
+    let name: String
+    let bundleID: String
+    let pid: Int32
+    let windows: Int
+    let frontmost: Bool
+}
+
+enum OpenChoice {
+    case none
+    case one(OpenCandidate)
+    case several([OpenCandidate])
+}
+
+/// Nothing running, one app, or several different apps. Several processes of
+/// one bundle count as that app. A shared name is listed and none is launched.
+func chooseOpenTarget(_ query: String, _ apps: [OpenCandidate]) -> OpenChoice {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return .none }
+    let lowered = trimmed.lowercased()
+    if let pid = Int32(trimmed), let app = apps.first(where: { $0.pid == pid }) {
+        return .one(app)
+    }
+    let exactName = Int32(trimmed) != nil
+    var matches = apps.filter { $0.bundleID.lowercased() == lowered || $0.name.lowercased() == lowered }
+    if matches.isEmpty && !exactName {
+        matches = apps.filter { $0.name.lowercased().contains(lowered) }
+    }
+    let bundles = Set(matches.map { $0.bundleID.lowercased() })
+    if bundles.count > 1 { return .several(matches) }
+    guard let chosen = matches.first(where: { $0.frontmost && $0.windows > 0 })
+        ?? matches.first(where: { $0.windows > 0 })
+        ?? matches.first
+    else { return .none }
+    return .one(chosen)
+}
+
+func ambiguousOpenMessage(_ query: String, _ matches: [OpenCandidate]) -> String {
+    let listed = matches.map { "\($0.name) (pid \($0.pid))" }.joined(separator: ", ")
+    return "error: not_found: '\(query)' matches several apps: \(listed) — pass an exact name, bundle id, or pid"
+}
+
 /// Resolve an app by name, bundle id, or pid.
 ///
 /// A single bundle id can have several running instances — Chrome routinely does.

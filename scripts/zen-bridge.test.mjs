@@ -12,6 +12,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 
 const binary = process.argv[2];
+let serverVersion = "";
 if (!binary) {
   console.error("usage: node scripts/zen-bridge.test.mjs <server binary>");
   process.exit(2);
@@ -58,7 +59,7 @@ const zenAnswers = {
   ping: () => ({
     pong: true,
     browser: "zen",
-    version: "0.10.0",
+    version: serverVersion,
     capabilities: ["glow-leases-v1", "startup-reconciliation-v1"],
   }),
   list_tabs: () => ({
@@ -140,6 +141,7 @@ try {
     clientInfo: { name: "zen-bridge-test", version: "0" },
   });
   assert.equal(initialized.result.serverInfo.title, "Deskhand");
+  serverVersion = initialized.result.serverInfo.version;
   await waitForSocket();
 
   let current = await fakeHost();

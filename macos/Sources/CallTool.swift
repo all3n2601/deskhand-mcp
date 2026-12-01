@@ -112,6 +112,9 @@ func callTool(
     // list_displays / browser_* do not need Accessibility — Screen
     // Recording / Chrome bridge only. Keep them ahead of the AX gate so
     // the Screen Recording-only flow can still recover (Bot finding).
+    if name == "browser_screenshot" {
+        return toolBrowserScreenshot(args)
+    }
     if name == "list_displays" || name.hasPrefix("browser_") || name.hasPrefix("clipboard_") {
         let out = dispatch(name, args)
         return textResult(
@@ -129,9 +132,53 @@ func callTool(
     }
     if name == "observe_app" { return observeAppResult(args) }
     let out = dispatch(name, args)
+    let failed = out.hasPrefix("error:")
+    let version = failed ? nil : stateVersion(name: name, args: args, text: out)
+    if name == "open_app" {
+        let report = openAppOutcome(out)
+        return textResult(
+            out,
+            isError: failed,
+            operation: name,
+            outcome: report.outcome,
+            windowReady: report.windowReady,
+            stateVersion: version)
+    }
     return textResult(
         out,
-        isError: out.hasPrefix("error:"),
+        isError: failed,
         operation: name,
-        sessionID: args["session_id"] as? String)
+        sessionID: args["session_id"] as? String,
+        stateVersion: version)
+}
+
+private let stateVersionsLock = NSLock()
+private var stateVersions = StateVersionBook()
+
+private let desktopMutations: Set<String> = [
+    "click", "type_text", "press_key", "scroll", "right_click", "drag", "set_value", "select_text",
+    "edit_text", "open_app", "activate_app", "media_control",
+]
+private let browserMutations: Set<String> = [
+    "browser_click", "browser_type", "browser_fill", "browser_press_key", "browser_navigate",
+    "browser_select_option", "browser_upload_file", "browser_handle_dialog",
+]
+
+private func stateVersion(name: String, args: [String: Any], text: String) -> Int? {
+    stateVersionsLock.lock()
+    defer { stateVersionsLock.unlock() }
+    if name == "get_app_state", let app = args["app"] as? String {
+        return stateVersions.observe("app:\(app)", outline: text)
+    }
+    if name == "browser_snapshot", let tab = args["tab_id"] as? Int {
+        return stateVersions.observe("tab:\(tab)", outline: text)
+    }
+    if desktopMutations.contains(name) {
+        let key = (args["app"] as? String).map { "app:\($0)" } ?? stateVersions.lastApp
+        if let key { return stateVersions.mutated(key) }
+    }
+    if browserMutations.contains(name), let tab = args["tab_id"] as? Int {
+        return stateVersions.mutated("tab:\(tab)")
+    }
+    return nil
 }

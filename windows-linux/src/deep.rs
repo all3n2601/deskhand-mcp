@@ -5,6 +5,8 @@
 //! Messages here carry no `error: ` prefix; `call_tool` adds it, as it does to
 //! every other `DesktopError`.
 
+use std::cell::RefCell;
+
 use serde_json::{Value, json};
 
 // ------------------------------------------------------------ structured results
@@ -85,6 +87,282 @@ pub fn error_is_retryable(code: &str) -> bool {
 }
 
 /// The `structuredContent` of a text result.
+/// `open_app`'s structured outcome. `None` when the sentence is not one of the
+/// five results (for example a launch error on a host that cannot start apps).
+pub fn open_app_outcome(text: &str) -> Option<&'static str> {
+    if text.contains("foreground_required") {
+        Some("foreground_required")
+    } else if text.contains("Computer Use policy") || text.contains("policy_blocked") {
+        Some("policy_blocked")
+    } else if text.contains("not_found")
+        || text.contains("no installed app matching")
+        || text.contains("matches several")
+    {
+        Some("not_found")
+    } else if text.contains("already running") {
+        Some("already_running")
+    } else if text.starts_with("opened ") {
+        Some("opened")
+    } else {
+        None
+    }
+}
+
+pub fn window_ready_line(appeared: bool, waited_ms: u64) -> String {
+    if appeared {
+        "\na window appeared".to_string()
+    } else {
+        format!("\nno window appeared within {waited_ms} ms")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCandidate {
+    pub name: String,
+    pub id: String,
+    pub pid: u32,
+    pub windows: usize,
+    pub frontmost: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenChoice {
+    None,
+    One(OpenCandidate),
+    Several(Vec<OpenCandidate>),
+}
+
+/// Nothing running, one app (several processes of that app count as one), or
+/// several different apps. A numeric pid that is live wins. A number that is
+/// not a pid matches an exact name only.
+pub fn choose_open_target(query: &str, apps: &[OpenCandidate]) -> OpenChoice {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return OpenChoice::None;
+    }
+    if let Ok(pid) = trimmed.parse::<u32>()
+        && let Some(app) = apps.iter().find(|app| app.pid == pid)
+    {
+        return OpenChoice::One(app.clone());
+    }
+    let lowered = trimmed.to_lowercase();
+    let exact_only = trimmed.parse::<u32>().is_ok();
+    let mut matches: Vec<&OpenCandidate> = apps
+        .iter()
+        .filter(|app| {
+            app.id.eq_ignore_ascii_case(trimmed) || app.name.eq_ignore_ascii_case(trimmed)
+        })
+        .collect();
+    if matches.is_empty() && !exact_only {
+        matches = apps
+            .iter()
+            .filter(|app| app.name.to_lowercase().contains(&lowered))
+            .collect();
+    }
+    let mut ids: Vec<&str> = matches.iter().map(|app| app.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() > 1 {
+        return OpenChoice::Several(matches.into_iter().cloned().collect());
+    }
+    let chosen = matches
+        .iter()
+        .find(|app| app.frontmost && app.windows > 0)
+        .or_else(|| matches.iter().find(|app| app.windows > 0))
+        .or_else(|| matches.first());
+    match chosen {
+        Some(app) => OpenChoice::One((*app).clone()),
+        None => OpenChoice::None,
+    }
+}
+
+pub fn ambiguous_open_message(query: &str, matches: &[OpenCandidate]) -> String {
+    let listed = matches
+        .iter()
+        .map(|app| format!("{} (pid {})", app.name, app.pid))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "not_found: '{query}' matches several apps: {listed} — pass an exact name, bundle id, or pid"
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StateEntry {
+    version: u64,
+    hash: Option<u64>,
+}
+
+/// A hint, not a lock. See `docs/deep-tools.md`.
+#[derive(Debug, Default)]
+pub struct StateVersionBook {
+    entries: std::collections::HashMap<String, StateEntry>,
+    pub last_app: Option<String>,
+}
+
+pub fn state_versions() -> &'static std::sync::Mutex<StateVersionBook> {
+    static BOOK: std::sync::OnceLock<std::sync::Mutex<StateVersionBook>> =
+        std::sync::OnceLock::new();
+    BOOK.get_or_init(|| std::sync::Mutex::new(StateVersionBook::default()))
+}
+
+impl StateVersionBook {
+    pub fn observe(&mut self, key: &str, outline: &str) -> u64 {
+        if let Some(app) = key.strip_prefix("app:") {
+            self.last_app = Some(format!("app:{app}"));
+        }
+        let hash = outline_hash(outline);
+        let entry = self.entries.entry(key.to_string()).or_insert(StateEntry {
+            version: 0,
+            hash: None,
+        });
+        if entry.version == 0 {
+            entry.version = 1;
+            entry.hash = Some(hash);
+        } else if entry.hash.is_none() {
+            entry.hash = Some(hash);
+        } else if entry.hash != Some(hash) {
+            entry.version += 1;
+            entry.hash = Some(hash);
+        }
+        entry.version
+    }
+
+    pub fn mutated(&mut self, key: &str) -> u64 {
+        if key.starts_with("app:") {
+            self.last_app = Some(key.to_string());
+        }
+        let entry = self.entries.entry(key.to_string()).or_insert(StateEntry {
+            version: 0,
+            hash: None,
+        });
+        entry.version = if entry.version == 0 {
+            1
+        } else {
+            entry.version + 1
+        };
+        entry.hash = None;
+        entry.version
+    }
+}
+
+fn outline_hash(text: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// A failure whose code was chosen at the return. The message may contain
+/// another code's words; `structured_failure` does not scan it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub code: &'static str,
+    pub message: String,
+    pub target: Option<String>,
+    pub route: Option<&'static str>,
+    pub background: Option<bool>,
+    pub changed: Option<bool>,
+    pub recovery_hint: Option<String>,
+}
+
+thread_local! {
+    static PUBLISHED_FAILURE: RefCell<Option<Failure>> = const { RefCell::new(None) };
+}
+
+impl Failure {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            target: None,
+            route: None,
+            background: None,
+            changed: None,
+            recovery_hint: None,
+        }
+    }
+
+    pub fn target(mut self, target: impl Into<String>) -> Self {
+        self.target = Some(target.into());
+        self
+    }
+
+    pub fn route(mut self, route: &'static str) -> Self {
+        self.route = Some(route);
+        self
+    }
+
+    pub fn background(mut self, background: bool) -> Self {
+        self.background = Some(background);
+        self
+    }
+
+    pub fn changed(mut self, changed: bool) -> Self {
+        self.changed = Some(changed);
+        self
+    }
+
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.recovery_hint = Some(hint.into());
+        self
+    }
+
+    pub fn text(&self) -> String {
+        format!("error: {}: {}", self.code, self.message)
+    }
+
+    /// Message for `DesktopError`. `call_tool` adds the `error: ` prefix.
+    /// The next matching `text_result` uses this failure instead of scanning.
+    pub fn publish(self) -> String {
+        let message = format!("{}: {}", self.code, self.message);
+        PUBLISHED_FAILURE.with(|slot| *slot.borrow_mut() = Some(self));
+        message
+    }
+}
+
+/// Take the published failure when `text` is exactly its tool text.
+/// Any other pending failure is dropped, so a discarded error cannot attach
+/// to a later call on this thread.
+pub fn take_published(text: &str) -> Option<Failure> {
+    PUBLISHED_FAILURE.with(|slot| {
+        let failure = slot.borrow_mut().take()?;
+        (failure.text() == text).then_some(failure)
+    })
+}
+
+pub fn clear_published() {
+    PUBLISHED_FAILURE.with(|slot| *slot.borrow_mut() = None);
+}
+
+pub fn structured_failure(failure: &Failure) -> Value {
+    let mut out = json!({
+        "ok": false,
+        "text": failure.text(),
+        "error_code": failure.code,
+        "failure_kind": failure.code,
+        "retryable": error_is_retryable(failure.code),
+    });
+    if let Some(target) = &failure.target {
+        out["target"] = json!(target);
+    }
+    if let Some(route) = failure.route {
+        out["route"] = json!(route);
+    }
+    if let Some(background) = failure.background {
+        out["background"] = json!(background);
+    }
+    if let Some(changed) = failure.changed {
+        out["changed"] = json!(changed);
+    }
+    if let Some(hint) = &failure.recovery_hint {
+        out["recovery_hint"] = json!(hint);
+    }
+    out
+}
+
 pub fn structured_result(text: &str, is_error: bool) -> Value {
     let mut out = json!({ "ok": !is_error, "text": text });
     if is_error {
@@ -641,6 +919,8 @@ pub struct EditPlan {
     pub id: String,
     pub mode: EditMode,
     pub text: String,
+    /// When false the write is reported without a read-back.
+    pub verify: bool,
 }
 
 pub fn plan_edit(args: &Value) -> Result<EditPlan, String> {
@@ -671,12 +951,16 @@ pub fn plan_edit(args: &Value) -> Result<EditPlan, String> {
             .ok_or_else(|| "missing required argument 'text'".to_string())?
             .to_string(),
     };
-    // `verify` needs no check: Windows and Linux cannot read the field back
-    // reliably, and say so in the result either way.
+    let verify = match args.get("verify") {
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err("invalid_arguments: verify must be a boolean".to_string()),
+        None => true,
+    };
     Ok(EditPlan {
         id: id.to_string(),
         mode,
         text,
+        verify,
     })
 }
 
@@ -873,6 +1157,31 @@ mod tests {
                 "text": "error: e4 no longer exists"
             })
         );
+    }
+
+    #[test]
+    fn a_typed_failure_keeps_its_code_when_the_message_uses_other_codes_words() {
+        let message = "not_found after an unsupported policy block";
+        let failure = Failure::new("stale_element", message)
+            .target("e4")
+            .route("accessibility")
+            .background(false)
+            .changed(false)
+            .hint("Call get_app_state again.");
+        let result = structured_failure(&failure);
+        assert_eq!(result["error_code"], json!("stale_element"));
+        assert_eq!(result["failure_kind"], json!("stale_element"));
+        assert_eq!(result["target"], json!("e4"));
+        assert_eq!(result["route"], json!("accessibility"));
+        assert_eq!(result["background"], json!(false));
+        assert_eq!(result["changed"], json!(false));
+        assert_eq!(result["recovery_hint"], json!("Call get_app_state again."));
+        assert_eq!(
+            result["text"],
+            json!(format!("error: stale_element: {message}"))
+        );
+        assert_eq!(error_code(message), "not_found");
+        assert!(result.get("state_version").is_none());
     }
 
     #[test]
@@ -1333,14 +1642,18 @@ mod tests {
             EditPlan {
                 id: "e3".into(),
                 mode: EditMode::Replace,
-                text: "hi".into()
+                text: "hi".into(),
+                verify: true
             }
         );
         let clear = plan_edit(
             &json!({ "element_id": "e3", "mode": "CLEAR", "text": "ignored", "verify": false }),
         )
         .unwrap();
-        assert_eq!((clear.mode, clear.text.as_str()), (EditMode::Clear, ""));
+        assert_eq!(
+            (clear.mode, clear.text.as_str(), clear.verify),
+            (EditMode::Clear, "", false)
+        );
         assert_eq!(
             plan_edit(&json!({ "element_id": "e3", "mode": "prepend", "text": "x" })).unwrap_err(),
             "invalid_arguments: mode must be replace, append or clear"
@@ -1423,5 +1736,77 @@ mod tests {
             format_window_line(1, &line(true, false, false)),
             "window 1: \"Google Forms\" at (0, 25) size 1440×875 minimized"
         );
+    }
+
+    fn candidate(name: &str, id: &str, pid: u32, windows: usize, frontmost: bool) -> OpenCandidate {
+        OpenCandidate {
+            name: name.into(),
+            id: id.into(),
+            pid,
+            windows,
+            frontmost,
+        }
+    }
+
+    #[test]
+    fn open_app_names_its_outcome_and_refuses_an_ambiguous_name() {
+        assert_eq!(
+            open_app_outcome("opened TextEdit in the background (pid 1)"),
+            Some("opened")
+        );
+        assert_eq!(
+            open_app_outcome("TextEdit is already running in the background (pid 1)"),
+            Some("already_running")
+        );
+        assert_eq!(
+            open_app_outcome("error: foreground_required: refused"),
+            Some("foreground_required")
+        );
+        assert_eq!(
+            open_app_outcome("error: Notes is blocked by the user's Computer Use policy"),
+            Some("policy_blocked")
+        );
+        assert_eq!(
+            open_app_outcome("error: no installed app matching Zed"),
+            Some("not_found")
+        );
+        assert_eq!(open_app_outcome("error: could not open Zed: denied"), None);
+        assert!(window_ready_line(true, 200).contains("a window appeared"));
+        assert!(window_ready_line(false, 200).contains("no window appeared within 200 ms"));
+
+        let notes = candidate("Notes", "notes", 1, 1, true);
+        let notepad = candidate("Notepad", "notepad", 2, 0, false);
+        assert!(matches!(
+            choose_open_target("Zed", &[notes.clone(), notepad.clone()]),
+            OpenChoice::None
+        ));
+        match choose_open_target("note", &[notes, notepad.clone()]) {
+            OpenChoice::Several(matches) => {
+                let message = ambiguous_open_message("note", &matches);
+                assert!(message.contains("not_found"), "{message}");
+                assert!(message.contains("Notes (pid 1)"), "{message}");
+                assert!(message.contains("Notepad (pid 2)"), "{message}");
+            }
+            other => panic!("expected several apps, got {other:?}"),
+        }
+        let chrome_a = candidate("Google Chrome", "chrome", 3, 2, false);
+        let chrome_b = candidate("Google Chrome", "chrome", 4, 1, true);
+        match choose_open_target("chrome", &[chrome_a, chrome_b]) {
+            OpenChoice::One(chosen) => assert_eq!(chosen.pid, 4),
+            other => panic!("two processes of one app are that app, got {other:?}"),
+        }
+        let _ = notepad;
+    }
+
+    #[test]
+    fn state_version_is_a_hint_that_moves_on_a_changed_outline_or_a_mutation() {
+        let mut book = StateVersionBook::default();
+        assert_eq!(book.observe("app:TextEdit", "one"), 1);
+        assert_eq!(book.observe("app:TextEdit", "one"), 1);
+        assert_eq!(book.observe("app:TextEdit", "two"), 2);
+        assert_eq!(book.mutated("app:TextEdit"), 3);
+        assert_eq!(book.observe("app:TextEdit", "three"), 3);
+        assert_eq!(book.observe("tab:4", "page"), 1);
+        assert_eq!(book.mutated("tab:4"), 2);
     }
 }

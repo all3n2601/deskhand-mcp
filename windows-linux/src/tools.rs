@@ -24,7 +24,7 @@ pub fn browser_control_enabled() -> bool {
 }
 
 /// Returned in the `initialize` result; identical in the Swift server.
-pub const SERVER_INSTRUCTIONS: &str = "Deskhand operates this computer's desktop apps and, through the browser_* tools, the user's signed-in Chrome. For ordinary web form fields, use browser_form_snapshot then browser_fill with that snapshot_id; browser_fill replaces independent values, verifies them, and does not submit. For an inspectable same-origin frame, call browser_frames and pass that frame_id to browser_form_snapshot and browser_fill; cross-origin, opaque, and closed-shadow frames stay unsupported, and file upload inside a frame is unsupported. browser_snapshot and browser_read remain for general page structure; browser_type still only inserts into the focused control and is not a verified batch fill. Prefer browser_upload_file for known attachments; attachment_unverified means inspect before retrying. Native file_picker_state/file_picker_choose are macOS recovery only. Agent-created tabs close on provider disconnect; adopted tabs are released. For native apps, look, act, verify: call list_apps to find the app, use open_app with activate omitted when it is not running, then get_app_state (narrow it with query) before acting, and act on element ids such as e12 rather than screen coordinates. Ids belong to one snapshot, so call get_app_state again after the UI changes. Use structured state to verify results; use screenshot only for content the tree cannot describe, and zoom to read small text. Where the platform allows, input is delivered to the target app in the background and the agent has its own pointer, so the user can keep working; call activate_app only when a keystroke needs keyboard focus. For web pages prefer the browser_* tools, which work in the agent's own tab group, and release any tab adopted with browser_use_tab when done. For concurrent tasks sharing this MCP server, pass a distinct session_id on every browser call for each task; keep it stable, including cleanup. Separate sessions share website logins and cookies. Desktop apps and clipboard are not session-isolated. Pass return_state on an action to get current state back in the same call. Use run_steps for several actions you already know, like click, type, press return: one call, stopping at the first that fails. For delayed browser UI, use wait_for_selector with return_state and inspect readiness; a loaded tab is not SPA readiness. A timeout does not undo the action: re-observe with browser_snapshot and the same wait before repeating a non-idempotent action. Use browser_read to read a page's text. Never ask for, or type, a password or code yourself: browser_request_credentials lets the user enter it without you seeing it. If an action returns foreground_required, background-only mode refused an interfering fallback; do not work around it or activate the target another way. The user's Computer Use policy can block apps and sites or require their approval; when a call says so, do not work around it. Ask the user before anything irreversible, such as sending, deleting, purchasing or submitting forms on their behalf.";
+pub const SERVER_INSTRUCTIONS: &str = "Deskhand operates this computer's desktop apps and, through the browser_* tools, the user's signed-in Chrome. For ordinary web form fields, use browser_form_snapshot then browser_fill with that snapshot_id; browser_fill replaces independent values, including a contenteditable editor, verifies them, and does not submit. If the page locks or replaces that editor after the text arrives, the result says so. For an inspectable same-origin frame, call browser_frames and pass that frame_id to browser_form_snapshot and browser_fill; cross-origin, opaque, and closed-shadow frames stay unsupported, and file upload inside a frame is unsupported. browser_snapshot and browser_read remain for general page structure; browser_type still only inserts into the focused control and is not a verified batch fill. Prefer browser_upload_file for known attachments; attachment_unverified means inspect before retrying. Native file_picker_state/file_picker_choose are macOS recovery only. Agent-created tabs close on provider disconnect; adopted tabs are released. For native apps, look, act, verify: call list_apps to find the app, use open_app with activate omitted when it is not running, then get_app_state (narrow it with query) before acting, and act on element ids such as e12 rather than screen coordinates. Ids belong to one snapshot, so call get_app_state again after the UI changes. Use structured state to verify results; use screenshot only for content the tree cannot describe, and zoom to read small text. Where the platform allows, input is delivered to the target app in the background and the agent has its own pointer, so the user can keep working; call activate_app only when a keystroke needs keyboard focus. For web pages prefer the browser_* tools, which work in the agent's own tab group, and release any tab adopted with browser_use_tab when done. For concurrent tasks sharing this MCP server, pass a distinct session_id on every browser call for each task; keep it stable, including cleanup. Separate sessions share website logins and cookies. Desktop apps and clipboard are not session-isolated. Pass return_state on an action to get current state back in the same call. Use run_steps for several actions you already know, like click, type, press return: one call, stopping at the first that fails. For delayed browser UI, use wait_for_selector with return_state and inspect readiness; a loaded tab is not SPA readiness. A timeout does not undo the action: re-observe with browser_snapshot and the same wait before repeating a non-idempotent action. Use browser_read to read a page's text. Never ask for, or type, a password or code yourself: browser_request_credentials lets the user enter it without you seeing it. If an action returns foreground_required, background-only mode refused an interfering fallback; do not work around it or activate the target another way. The user's Computer Use policy can block apps and sites or require their approval; when a call says so, do not work around it. Ask the user before anything irreversible, such as sending, deleting, purchasing or submitting forms on their behalf.";
 
 /// Tools only the macOS server implements. The schemas stay in `all_tool_defs`
 /// so the parity check can compare them with the Swift ones, but this server
@@ -81,7 +81,7 @@ fn all_tool_defs() -> Value {
         },
         {
             "name": "open_app",
-            "description": "Launch an installed application, in the background by default so the user's foreground app keeps focus. Pass an app name, bundle id, or executable/app path. If it is already running, the call returns its pid without changing focus. Set activate only when the task truly requires the app in front; background-only mode refuses that option. Follow with get_app_state after the app finishes launching.",
+            "description": "Launch an installed application, in the background by default so the user's foreground app keeps focus. Pass an app name, bundle id, or executable/app path. If it is already running, the call returns its pid without changing focus. Set activate only when the task truly requires the app in front; background-only mode refuses that option. Follow with get_app_state after the app finishes launching. The structured result outcome is opened, already_running, foreground_required, policy_blocked, or not_found. A name that matches several apps is listed and not launched. wait_for_window_ms reports whether a window appeared.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -93,6 +93,12 @@ fn all_tool_defs() -> Value {
                         "type": "boolean",
                         "description": "Also bring the app to the foreground (default false). This interrupts the user's current app and is refused in background-only mode.",
                         "default": false
+                    },
+                    "wait_for_window_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 30000,
+                        "description": "After a successful open, wait up to this many milliseconds for a window (0 checks once, maximum 30000). The result then says whether one appeared. Omit it to skip the check."
                     }
                 },
                 "required": ["app"]
@@ -1342,6 +1348,33 @@ fn all_tool_defs() -> Value {
             }
         },
         {
+            "name": "browser_screenshot",
+            "description": "See one of the agent's tabs as an image while it stays in the background: the visible part of the page as Chrome renders it for that tab alone. The tab is not selected, its window is not raised, and the screen is not captured. The result text gives the page size in CSS pixels, which is the space browser_click x and y use. Read-only. Zen is unsupported.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session."
+                    },
+                    "tab_id": {
+                        "type": "integer",
+                        "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+                    }
+                },
+                "required": ["tab_id"]
+            },
+            "annotations": {
+                "title": "Screenshot a browser tab",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }
+        },
+        {
             "name": "browser_click",
             "description": "Click in one of the agent's tabs, either an element by its index from browser_snapshot (preferred) or a point given in page coordinates. Pass index or x and y, not both. Works on a background tab. A tab the click opens (a target=_blank link or a popup) becomes one of the agent's tabs; find it with browser_list_tabs. Use click for native app windows. A click can submit forms or follow links, so snapshot first.",
             "inputSchema": {
@@ -1393,6 +1426,146 @@ fn all_tool_defs() -> Value {
                 "readOnlyHint": false,
                 "destructiveHint": true,
                 "idempotentHint": false,
+                "openWorldHint": true
+            }
+        },
+        {
+            "name": "browser_select_option",
+            "description": "Choose an option of a native select in one of the agent's tabs, by the select's browser_snapshot index and the option's value or visible label. Chrome draws that dropdown outside the page, so browser_snapshot and browser_click cannot reach the option. The selection changes and the page gets input and change events only when the choice changed. A label matches the whole option, ignoring case only when nothing matched exactly. Several values are allowed only on a select with multiple. A missing or disabled option changes nothing and the error lists the options. Works in a background tab. A custom dropdown is still opened with browser_click. Zen is unsupported.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session."
+                    },
+                    "tab_id": {
+                        "type": "integer",
+                        "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+                    },
+                    "index": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Index of the select from the latest browser_snapshot of this tab"
+                    },
+                    "values": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "description": "Option values or visible labels to select. One entry for a normal select. Several only when the select allows multiple."
+                    }
+                },
+                "required": ["tab_id", "index", "values"]
+            },
+            "annotations": {
+                "title": "Choose a select option",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }
+        },
+        {
+            "name": "browser_hover",
+            "description": "Rest the agent's pointer on an element in one of the agent's tabs, by its browser_snapshot index, so a menu or tooltip that appears on hover can open. Nothing is pressed. In a tab Chrome is showing, this is a real mouse move and CSS :hover applies. In a background tab the move is delivered as page events, so hover listeners run and CSS :hover does not. If another element covers the target, the call fails and names that. Zen is unsupported.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session."
+                    },
+                    "tab_id": {
+                        "type": "integer",
+                        "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+                    },
+                    "index": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Element index from the latest browser_snapshot of this tab"
+                    }
+                },
+                "required": ["tab_id", "index"]
+            },
+            "annotations": {
+                "title": "Hover a page element",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }
+        },
+        {
+            "name": "browser_handle_dialog",
+            "description": "Answer the JavaScript dialog (alert, confirm, prompt, or leave-page) open in one of the agent's tabs. While one is open the page is paused: browser_snapshot shows the dialog instead of the page, and other browser commands on the tab say a dialog is open. accept presses OK and dismiss presses Cancel. prompt_text is entered into a prompt before accepting it; without it, a prompt is accepted with its default text. Pass dialog_id from the snapshot so a dialog that replaced the one you read is refused. A dialog that opened before the agent attached cannot be seen or answered. Accepting a confirm can submit, delete, or leave a page, so read the message first. Zen is unsupported.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session."
+                    },
+                    "tab_id": {
+                        "type": "integer",
+                        "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["accept", "dismiss"],
+                        "description": "accept presses OK. dismiss presses Cancel."
+                    },
+                    "dialog_id": {
+                        "type": "string",
+                        "description": "dialog id from browser_snapshot, such as d1. Required to avoid answering a dialog that replaced the one you read."
+                    },
+                    "prompt_text": {
+                        "type": "string",
+                        "description": "Text to enter when accepting a prompt. Omit to accept the dialog's default text."
+                    }
+                },
+                "required": ["tab_id", "action", "dialog_id"]
+            },
+            "annotations": {
+                "title": "Answer a JavaScript dialog",
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            }
+        },
+        {
+            "name": "browser_page_errors",
+            "description": "List problems the page in one of the agent's tabs has reported: uncaught exceptions and console errors Chrome still holds, and failed requests since the agent attached (network errors and HTTP status 400 and above), oldest first, at most 50. URLs have query, fragment, and credentials removed. Headers, cookies, and bodies are never read. Read-only. Zen is unsupported.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session."
+                    },
+                    "tab_id": {
+                        "type": "integer",
+                        "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+                    }
+                },
+                "required": ["tab_id"]
+            },
+            "annotations": {
+                "title": "Read page errors",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
                 "openWorldHint": true
             }
         },
@@ -1852,7 +2025,7 @@ mod tests {
             .map(|tool| tool["name"].as_str().expect("tool has a name"))
             .collect();
 
-        assert_eq!(names.len(), 50, "tool count drifted from the macOS server");
+        assert_eq!(names.len(), 55, "tool count drifted from the macOS server");
         for expected in [
             "list_apps",
             "open_app",
@@ -1892,7 +2065,12 @@ mod tests {
             "browser_snapshot",
             "browser_frames",
             "browser_read",
+            "browser_screenshot",
             "browser_click",
+            "browser_select_option",
+            "browser_hover",
+            "browser_handle_dialog",
+            "browser_page_errors",
             "browser_type",
             "browser_form_snapshot",
             "browser_fill",

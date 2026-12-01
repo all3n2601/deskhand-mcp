@@ -1795,6 +1795,21 @@ impl Desktop for LinuxDesktop {
         Ok(format!("set e{element} to \"{}\"", truncate(value, 80)))
     }
 
+    fn read_value(&mut self, element: u32) -> Result<Option<String>> {
+        self.ensure_accessibility();
+        let Ok(reference) = self.element(element) else {
+            return Ok(None);
+        };
+        let Ok(text) = self.text_proxy(&reference) else {
+            return Ok(None);
+        };
+        let count = block_on(text.character_count()).unwrap_or(0).max(0);
+        match block_on(text.get_text(0, count)) {
+            Ok(value) => Ok(Some(value)),
+            Err(_) => Ok(None),
+        }
+    }
+
     fn select_text(&mut self, element: u32, start: usize, length: Option<usize>) -> Result<String> {
         self.ensure_accessibility();
         let reference = self.element(element)?;

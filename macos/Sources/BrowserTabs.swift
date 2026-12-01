@@ -130,9 +130,14 @@ func toolBrowserOpenTab(_ args: [String: Any]) -> String {
     // Site rules are enforced by the extension; the accessibility fallback
     // cannot tell which page a window ends up on, so it must not run under them.
     let policy = PolicyStore.current()
-    if let error = policy.error { return "error: \(error) — fix it before using the browser" }
+    if let error = policy.error {
+        return fail(.policyBlocked, "\(error) — fix it before using the browser", recoveryHint: "Fix the policy file before using the browser.")
+    }
     if policy.hasSiteRules {
-        return "error: the user's Computer Use policy has site rules, which need the Chrome extension — ask the user to install it (see chrome-extension in the README)"
+        return fail(
+            .policyBlocked,
+            "the user's Computer Use policy has site rules, which need the Chrome extension — ask the user to install it (see chrome-extension in the README)",
+            recoveryHint: "Ask the user to install the Chrome extension.")
     }
     return Chrome.preservingFocus {
         switch Chrome.ensureAgentWindow() {

@@ -33,7 +33,7 @@ Deskhand MCP (Deskhand for short; the repository and package name are `deskhand-
 - [Browser control: Chrome and Zen](#browser-control-chrome-and-zen)
 - [Working alongside you](#working-alongside-you)
 - [Apps and sites the agent may use](#apps-and-sites-the-agent-may-use)
-- [Tools](#tools-50)
+- [Tools](#tools-55)
 - [Measurements](#measurements)
 - [What was verified](#what-was-verified)
 - [Known problems](#known-problems)
@@ -66,9 +66,9 @@ These are properties of Deskhand that were checked in this repository and on thi
 - **Policy you control.** A `policy.json` can block apps and sites. Checked live: a blocked app made `get_app_state`, `screenshot` and `activate_app` all return `policy_blocked`, and an invalid policy file blocked everything instead of being ignored.
 - **Machine-readable errors.** Results carry `structuredContent` with an `error_code` (seen live: `policy_blocked`, `foreground_required`, `not_found`), so an agent can branch without parsing prose.
 - **Verified edits.** `edit_text` reads the value back. Checked live: `appended to e3 via accessibility; verified: value is now "hello  world"`.
-- **One shared runtime for many sessions.** A per-user broker multiplexes every agent session onto one worker and one browser bridge. The broker test suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation and idle shutdown.
-- **Zen as well as Chrome.** The same `browser_*` tools drive Zen on macOS through a Zen add-on. `deskhand doctor` on this Mac reported both extensions connected, at version 0.10.0.
-- **Identical tool surface per platform.** `scripts/check-tool-parity.mjs` passes: 50 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.
+- **One shared runtime for many sessions.** A per-user broker multiplexes every agent session onto one worker and one browser bridge. It stays up after the last client leaves. Agent tabs stay until the session lease ends (15 minutes by default, `COMPUTER_USE_SESSION_LEASE_SECS`; `0` exits after a few seconds). The broker test suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation, idle shutdown, and the lease.
+- **Zen as well as Chrome.** The same `browser_*` tools drive Zen on macOS through a Zen add-on. On 1 December 2026, `deskhand doctor` on this Mac reported both extensions connected, at version 0.11.0.
+- **Identical tool surface per platform.** `scripts/check-tool-parity.mjs` passes: 55 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.
 - **A health check that names the fault.** `deskhand doctor` prints permissions, bridge state, extension capabilities and versions, and native hosts as JSON.
 
 ### Compare it yourself
@@ -84,7 +84,7 @@ If you are choosing between computer-use servers, these are the questions this R
 
 ## Quick start
 
-There are no release binaries yet, and nothing is published to npm. `deskhand` on npm is an unrelated project, and `deskhand-mcp` is not published yet, so do not use `npx`. Build from a checkout:
+There are no release binaries yet, and nothing is published to npm. `deskhand` on npm is an unrelated project, and `deskhand-mcp` is not published yet, so do not use `npx`. The asset names a release uses are `deskhand-macos-universal.zip`, `deskhand-windows-x64.zip`, `deskhand-linux-x64.tar.gz`, and `deskhand-linux-arm64.tar.gz`. Build from a checkout:
 
 ```sh
 # macOS (macOS 14+; Swift 5.9 or newer, built here with Swift 6.4.2 in about 24 seconds)
@@ -130,7 +130,7 @@ command = "/path/to/deskhand"
 The `browser_*` tools drive your real, signed-in browsers over native messaging. Chrome is the default; pass `browser: "zen"` for Zen (macOS).
 
 - **Chrome:** load `chrome-extension/` as an unpacked extension, then run `deskhand install-native-host` (or `sh chrome-extension/install.sh`; `COMPUTER_USE_PATH` points it at the binary).
-- **Zen:** run `deskhand install-native-host`, then load `firefox-extension/manifest.json` from `about:debugging#/runtime/this-firefox`. A temporary add-on disappears when Zen restarts; a permanent install needs a Mozilla-signed build, which does not exist yet.
+- **Zen:** run `deskhand install-native-host`, then load `firefox-extension/manifest.json` from `about:debugging#/runtime/this-firefox`. A temporary add-on disappears when Zen restarts; a permanent install needs a Mozilla-signed build, which does not exist yet. The release workflow packs `firefox-extension/` as `deskhand-zen-addon-unsigned.zip`. That zip is unsigned, so loading it is still a temporary add-on and it still disappears when Zen restarts.
 
 The agent works in its own tabs and leaves yours alone unless you hand one over with `browser_use_tab`. Tabs Zen has unloaded are listed and marked as unreadable until you open them (seen live in `browser_list_tabs`).
 
@@ -142,7 +142,7 @@ The install steps above were not re-run from scratch for this README; both exten
 
 Coordinate actions given without an `app` are delivered to the window under that point. Observed live: `click` at (400, 400) with no `app` returned `clicked at (400, 400) in background`, so aim coordinates carefully, or pass `app`. A drag that leaves its source window is refused, with an error telling the caller what to pass (`PointerTools.swift:236`).
 
-**Windows and Linux.** The Rust server builds and its 196 unit tests pass on this Mac, but it was not run against a Windows or Linux desktop, so how well it works alongside you there is unverified here. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer; see [docs/reliability.md](docs/reliability.md) and [docs/deep-tools.md](docs/deep-tools.md).
+**Windows and Linux.** The Rust server builds and its 212 unit tests pass on this Mac, but it was not run against a Windows or Linux desktop, so how well it works alongside you there is unverified here. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer; see [docs/reliability.md](docs/reliability.md) and [docs/deep-tools.md](docs/deep-tools.md).
 
 ### Strict background-only mode
 
@@ -164,16 +164,16 @@ Put a `policy.json` in the support directory, or point `COMPUTER_USE_POLICY` at 
 - `ask` and the site rules exist in the source (`Policy.swift`) and are documented in the policy header; they were not exercised in this verification run.
 - This is a guard rail for an agent that follows its instructions, not a sandbox: a coordinate click lands wherever it points, and a whole-display screenshot shows every window.
 
-## Tools (50)
+## Tools (55)
 
-macOS lists 50 tools. The Rust server lists 46: `manage_window`, `menu_action`, `file_picker_state` and `file_picker_choose` are macOS only. Both lists were read from `tools/list` of the built binaries.
+macOS lists 55 tools. The Rust server lists 51: `manage_window`, `menu_action`, `file_picker_state` and `file_picker_choose` are macOS only. Both lists were read from `tools/list` of the built binaries.
 
 | Area | Tools |
 | ---- | ----- |
 | See | `list_apps`, `get_app_state`, `observe_app`, `list_windows`, `get_media_state`, `screenshot`, `zoom`, `list_displays`, `wait_for_state` |
 | Act | `open_app`, `open_resource`, `click`, `right_click`, `hover`, `drag`, `scroll`, `type_text`, `set_value`, `edit_text`, `select_text`, `press_key`, `manage_window`, `media_control`, `menu_action`, `activate_app`, `wait`, `run_steps` |
 | Clipboard | `clipboard_read`, `clipboard_write` |
-| Browser | `browser_open_tab`, `browser_list_tabs`, `browser_use_tab`, `browser_release_tab`, `browser_select_tab`, `browser_close_tab`, `browser_close_all_tabs`, `browser_preserve_tab`, `browser_navigate`, `browser_snapshot`, `browser_form_snapshot`, `browser_read`, `browser_click`, `browser_type`, `browser_fill`, `browser_upload_file`, `browser_press_key`, `browser_frames`, `browser_request_credentials` |
+| Browser | `browser_open_tab`, `browser_list_tabs`, `browser_use_tab`, `browser_release_tab`, `browser_select_tab`, `browser_close_tab`, `browser_close_all_tabs`, `browser_preserve_tab`, `browser_navigate`, `browser_snapshot`, `browser_form_snapshot`, `browser_read`, `browser_screenshot`, `browser_click`, `browser_select_option`, `browser_hover`, `browser_handle_dialog`, `browser_page_errors`, `browser_type`, `browser_fill`, `browser_upload_file`, `browser_press_key`, `browser_frames`, `browser_request_credentials` |
 | File picker (macOS) | `file_picker_state`, `file_picker_choose` |
 
 Every result carries `structuredContent`. `run_steps` runs a list of known actions in one call and stops at the first failure; its test passes. Per-tool behavior: [docs/deep-tools.md](docs/deep-tools.md) and [docs/browser-tools.md](docs/browser-tools.md). The agent-side operating loop is in [skills/deskhand/SKILL.md](skills/deskhand/SKILL.md).
@@ -194,35 +194,33 @@ These include the round trip through the Zen extension and its native host.
 
 ## What was verified
 
-Run on 28 November 2026, commit `8206eef`, macOS 27.0.1, Apple M4 Pro.
+The timing table above is from 28 November 2026, commit `8206eef`. The checks in this table were run again on 1 December 2026 on this Mac (macOS 27, Apple M4 Pro), except the rows that name 30 November.
 
 | Check | Result |
 | ----- | ------ |
 | `swift build -c release` | passes |
-| `cargo build --release` | passes (9 dead-code warnings: Windows and Linux code compiled on a Mac) |
-| `swift test` | 61 tests pass |
-| `cargo test` | 196 pass |
-| `cargo fmt --check` | clean |
+| `cargo build --release` | passes (dead-code warnings: Windows and Linux code compiled on a Mac) |
+| `swift test` | 68 tests pass |
+| `cargo test --locked` | 212 pass |
+| `cargo fmt --check` | clean on 30 Nov 2026 |
 | `cargo clippy -D warnings` | fails on this Mac with dead-code errors in platform-gated code. CI runs clippy on Ubuntu and Windows only |
 | Tool parity, T3 wrapper, Zen page-script freshness, extension builder, `snapshot-cleanup`, `draft-preservation`, `bridge-peers` | pass |
 | `run_steps`, `broker`, `lifecycle-process`, `zen-bridge` (against the built binary) | pass |
-| Chrome extension tests (fake Chrome) | 102 pass |
+| Chrome extension tests (fake Chrome) | 106 pass |
 | Zen extension tests (fake Firefox) | pass |
-| `deskhand doctor` | runs; Chrome and Zen extensions connected, version 0.10.0 |
-| `tools/list` | 50 tools (Swift), 46 (Rust) |
+| `deskhand doctor` | Chrome and Zen extensions connected, version 0.11.0 |
+| `tools/list` | 55 tools (Swift), 51 (Rust) |
 | Strict mode, policy block, invalid policy, pointer and focus unchanged | behaved as described above |
-| `scripts/deep-tools.e2e.mjs` (live, TextEdit and Zen) | **84 pass, 17 fail**: see [Known problems](#known-problems) |
-| `scripts/e2e-browser.mjs` (throwaway Chrome for Testing) | **did not complete**: see [Known problems](#known-problems) |
+| `scripts/deep-tools.e2e.mjs` (live, TextEdit and Zen) | **85 pass** on 30 Nov 2026. Zen's empty accessibility tree is reported as unsupported and the test stops there |
+| `scripts/e2e-browser.mjs` (throwaway Chrome for Testing) | **20 pass** on 30 Nov 2026. The extension connects when the native-host manifest is in Chrome's real support directory and the server path is absolute |
 | Windows and Linux on real desktops | **not run** |
 | Install steps for Chrome and Zen from scratch | **not run** |
 
 ## Known problems
 
-Found while verifying this README. They are open, and not fixed in this change.
+These limits are still true.
 
-- **Zen page content through desktop tools.** In `deep-tools.e2e.mjs`, every check that reads or edits Zen page content through the desktop tools failed: `wait_for_state`, `get_media_state`, `media_control` and `edit_text` on a page in Zen. The window tree held only the window title (`windows=1`, no elements). The `browser_*` tools on the same browser worked in the measurements above, so use those for Zen page content. Whether this is a fault in Deskhand or a limit of Zen's accessibility tree when it is not the active app was not determined.
-- **Flaky TextEdit check.** "and closing it takes it away again" passed on one run and failed on the next.
-- **Chrome end-to-end test.** `scripts/e2e-browser.mjs` failed on three Chrome for Testing builds, including the `chrome@stable` build CI downloads: the extension never connected, with the server reporting that Chrome's native host had not connected. The test sets up an isolated profile and host manifest itself. The cause was not found, so the Chrome browser tools are verified here only by `doctor` reporting a connected extension, not by exercising them.
+- **Zen page content through desktop tools.** A Zen or Firefox window whose accessibility tree has no elements returns `error: unsupported:` and says to read and edit the page with the `browser_*` tools. A window that does expose elements is read as usual. Taking focus to force a richer tree is not done.
 - **Coordinate clicks without `app`** go to the window under the point (see [Working alongside you](#working-alongside-you)).
 
 ## Environment flags
@@ -278,12 +276,12 @@ Edit tool definitions with `scripts/tool-defs.mjs`, which rewrites the Swift and
 
 ## Roadmap
 
-- [ ] Understand and fix the Zen desktop-tool failures and the Chrome end-to-end connection failure listed under [Known problems](#known-problems)
-- [ ] `browser_fill` for ARIA comboboxes. [Design](docs/superpowers/specs/2026-11-23-aria-combobox-fill-design.md); not implemented
+- [x] An empty Zen accessibility tree returns `error: unsupported:` and points at the `browser_*` tools. The Chrome end-to-end test passes when the native host is registered in Application Support and the server path is absolute
+- [x] `browser_fill` for ARIA comboboxes. [Design](docs/superpowers/specs/2026-11-23-aria-combobox-fill-design.md)
 - [ ] Signed release binaries, and publishing to npm as `deskhand-mcp` (`deskhand` on npm is an unrelated project)
 - [ ] A Mozilla-signed Zen add-on, so it survives a Zen restart
-- [ ] Keep the broker running between sessions, and keep agent tabs across a server restart
-- [ ] Measure Windows, Linux and the Chrome tools on Deskhand
+- [x] Keep the broker running between sessions. Agent tabs stay until the idle lease; `browser_preserve_tab` hands a tab to the user and the lease does not close it
+- [ ] Measure Windows and Linux on real desktops
 - [ ] See the [Codex parity map](docs/codex-computer-use-parity.md) for further gaps
 
 ## Contributing

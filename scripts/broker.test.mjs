@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -20,6 +20,8 @@ const environment = {
   COMPUTER_USE_AGENT_CURSOR: "0",
   COMPUTER_USE_USE_INDICATOR: "0",
   COMPUTER_USE_BROWSER: "0",
+  // The idle-exit assertions below need the old five-second shutdown.
+  COMPUTER_USE_SESSION_LEASE_SECS: "0",
 };
 
 function adapter() {
@@ -207,3 +209,82 @@ for (let tick = 0; tick < 100; tick++) {
 await assert.rejects(stat(socket), "the idle broker exits and removes its socket");
 await rm(support, { recursive: true, force: true });
 console.log("broker tests passed: multiplexing, id isolation, cancellation isolation, duplicate ids, worker restart, session isolation, disconnect cancellation, idle shutdown");
+
+const leaseSupport = await mkdtemp(path.join(os.tmpdir(), "deskhand-broker-lease-"));
+const leaseSocket = path.join(leaseSupport, "broker.sock");
+const leaseLog = path.join(leaseSupport, "broker-lease.log");
+const leaseEnvironment = {
+  ...process.env,
+  COMPUTER_USE_SUPPORT_DIR: leaseSupport,
+  COMPUTER_USE_AGENT_CURSOR: "0",
+  COMPUTER_USE_USE_INDICATOR: "0",
+  COMPUTER_USE_BROWSER: "0",
+  COMPUTER_USE_SESSION_LEASE_SECS: "60",
+};
+function leaseAdapter() {
+  const child = spawn(binary, ["broker-adapter"], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: leaseEnvironment,
+  });
+  const pending = new Map();
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    pending.get(JSON.stringify(message.id))?.(message);
+    pending.delete(JSON.stringify(message.id));
+  });
+  const request = (id, method, params = {}) => new Promise((resolve) => {
+    pending.set(JSON.stringify(id), resolve);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  return { child, request, exited };
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const first = leaseAdapter();
+await first.request(1, "initialize", initialize);
+const listed = await first.request("lease-list", "tools/call", {
+  name: "browser_list_tabs",
+  arguments: { session_id: "kept-open" },
+});
+const preserved = await first.request("lease-preserve", "tools/call", {
+  name: "browser_preserve_tab",
+  arguments: { tab_id: 7, session_id: "handed-over" },
+});
+assert.equal(listed.result.isError, true);
+assert.equal(preserved.result.isError, true);
+const leaseDaemon = await waitForProcess(
+  (process) => process.ppid === first.child.pid && process.command.includes("broker-daemon"),
+  "the leased broker",
+);
+first.child.stdin.end();
+await first.exited;
+await sleep(6000);
+const duringGap = (await processTable()).find((process) => process.pid === leaseDaemon.pid);
+assert.ok(duringGap, "the broker is still alive more than 5 seconds after the last client");
+await stat(leaseSocket);
+const held = await readFile(leaseLog, "utf8");
+assert.match(held, /^hold /m);
+assert.doesNotMatch(held, /^clean /m, "agent sessions are not cleaned up during the quiet gap");
+const second = leaseAdapter();
+const laterInit = await second.request(1, "initialize", initialize);
+assert.equal(laterInit.result.serverInfo.title, "Deskhand");
+const sameDaemon = (await processTable()).find((process) => process.pid === leaseDaemon.pid);
+assert.ok(sameDaemon, "a later client attaches to the same broker");
+second.child.stdin.end();
+await second.exited;
+let cleaned = "";
+for (let tick = 0; tick < 80; tick++) {
+  cleaned = await readFile(leaseLog, "utf8").catch(() => "");
+  if (/^clean /m.test(cleaned)) break;
+  await sleep(1000);
+}
+assert.match(cleaned, /^clean /m, "the lease eventually runs the same session cleanup");
+const holds = [...held.matchAll(/^hold (\S+)/gm)].map((match) => match[1]);
+const cleans = [...cleaned.matchAll(/^clean (\S+)/gm)].map((match) => match[1]);
+assert.equal(holds.length, 2, "the open session and the preserved session are both held");
+assert.deepEqual(cleans, holds.slice().sort(), "cleanup names the sessions that were held, and does not run early");
+assert.ok((await processTable()).some((process) => process.pid === leaseDaemon.pid), "the lease does not exit the broker");
+await stat(leaseSocket);
+process.kill(leaseDaemon.pid, "SIGTERM");
+await rm(leaseSupport, { recursive: true, force: true });
+console.log("broker lease test passed: same broker after 6s, sessions held through the gap, cleanup after the lease, broker still up");

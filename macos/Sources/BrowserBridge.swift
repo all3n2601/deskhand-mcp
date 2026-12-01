@@ -259,6 +259,7 @@ enum NativeHost {
     static func run() -> Never {
         let input = FileHandle.standardInput
         let output = FileHandle.standardOutput
+        fputs("deskhand: native host starting, bridge \(bridgeSocketPath)\n", stderr)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { exit(1) }
@@ -268,7 +269,10 @@ enum NativeHost {
         let connected = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, size) }
         }
-        guard connected == 0 else { exit(1) }
+        guard connected == 0 else {
+            fputs("deskhand: native host could not connect to \(bridgeSocketPath): \(String(cString: strerror(errno)))\n", stderr)
+            exit(1)
+        }
 
         // Socket → Chrome. Server speaks newline-delimited JSON.
         spawnBlockingThread("native-host.socket-reader") {
@@ -492,6 +496,7 @@ final class BrowserBridge {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) }
         }
         guard bound == 0, listen(fd, bridgeListenBacklog) == 0 else {
+            fputs("deskhand: could not listen on \(bridgeSocketPath): \(String(cString: strerror(errno)))\n", stderr)
             close(fd)
             flock(lockFd, LOCK_UN)
             close(lockFd)
@@ -677,6 +682,10 @@ final class BrowserBridge {
             peerClientIds.insert(minted)
         }
         let outcome: BridgeReply
+        // The peer's own deadline. A doctor ping waits 1s; using the 20s
+        // default here keeps the read loop inside the fresh-Chrome wait and
+        // the following Zen ping never starts.
+        let timeout = (object["timeout"] as? NSNumber)?.doubleValue ?? 20
         switch command {
         case "__zen_screenshot": outcome = zenDirect("screenshot")
         case "__zen_ping": outcome = zenDirect("ping", timeout: 1)
@@ -684,8 +693,8 @@ final class BrowserBridge {
             // The peer's own deadline, so a call that waits on the user (a
             // sign-in prompt) is not cut off at the default.
             outcome = zenDirect(params["command"] as? String ?? "", params["params"] as? [String: Any] ?? [:],
-                                timeout: params["timeout"] as? TimeInterval ?? 20)
-        default: outcome = performDirectCall(command, params)
+                                timeout: params["timeout"] as? TimeInterval ?? timeout)
+        default: outcome = performDirectCall(command, params, timeout: timeout)
         }
         switch outcome {
         case .success(let result):
@@ -864,10 +873,22 @@ final class BrowserBridge {
             + "repeating anything that is not safe to repeat"
         lock.lock()
         let owns = listenFD >= 0
+        let fresh = owns && hostConnections == 0 && ownedSince.map { Date().timeIntervalSince($0) < 75 } == true
+        let freshAgo = ownedSince.map { ago($0) } ?? "?"
         lock.unlock()
         let what: String
         let next: String
         switch link {
+        case .noHost where fresh:
+            what = "this MCP server (pid \(me)) took the browser bridge \(freshAgo) ago, and Chrome's extension has "
+                + "not connected to it yet"
+            next = "this is expected right after a server starts or restarts: the extension reconnects on its own, "
+                + "at the latest about a minute after the bridge changed hands. Wait 30 seconds and retry; "
+                + "browser_list_tabs shows when it is back. Do not end processes or reload the extension for this. "
+                + "If it still fails after a minute, \(reinstall). If this server or the bridge owner restarted, "
+                + "tabs opened before it are still open but may no longer belong to this session: browser_list_tabs "
+                + "with all=true lists them, and browser_use_tab takes one back instead of opening the page again. "
+                + meanwhile
         case .noHost where owns:
             what = "this MCP server (pid \(me)) owns the browser bridge, but Chrome's native host is not connected "
                 + "to it — \(hostHistory())"
@@ -918,7 +939,7 @@ final class BrowserBridge {
         lock.lock()
         rpcNextID += 1
         let id = rpcNextID
-        let payload: [String: Any] = ["id": id, "command": command, "params": params]
+        let payload: [String: Any] = ["id": id, "command": command, "params": params, "timeout": timeout]
         guard var data = try? JSONSerialization.data(withJSONObject: payload) else {
             lock.unlock()
             return .failure("could not encode the command")
@@ -965,7 +986,21 @@ final class BrowserBridge {
 
         lock.lock()
         guard clientFD >= 0 else {
+            let fresh = hostConnections == 0 && ownedSince.map { Date().timeIntervalSince($0) < 75 } == true
             lock.unlock()
+            if fresh {
+                let limit = min(10, timeout / 2)
+                let start = Date()
+                while Date().timeIntervalSince(start) < limit {
+                    lock.lock()
+                    let ready = clientFD >= 0
+                    lock.unlock()
+                    if ready {
+                        return performDirectCall(command, params, timeout: max(0.2, timeout - Date().timeIntervalSince(start)))
+                    }
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
             return .link(.noHost)
         }
         nextID += 1

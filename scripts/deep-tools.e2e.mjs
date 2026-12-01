@@ -82,8 +82,9 @@ async function expectError(name, tool, args, code, needle) {
 const idOf = (text, pattern) => (text.match(new RegExp(`\\[(e\\d+)\\] ${pattern}`)) ?? [])[1];
 
 async function frontmost() {
-  const r = await call("get_app_state", { app: "frontmost", max_elements: 1 });
-  return r.text.split(" [")[0];
+  const text = (await call("list_apps", {})).text;
+  const line = text.split("\n").find((row) => row.includes("FRONTMOST"));
+  return (line ?? text.split("\n")[0] ?? "").split("  [")[0];
 }
 
 const before = await frontmost();
@@ -228,7 +229,8 @@ try {
   const closeUntitled = async () => {
     const list = (await call("list_windows", { app: "TextEdit" })).text;
     const index = (list.match(/window (\d+): "Untitled[^"]*"/) ?? [])[1];
-    if (index !== undefined) await call("manage_window", { app: "TextEdit", window: Number(index), action: "close" });
+    if (index === undefined) return `no Untitled window was listed:\n${list}`;
+    return (await call("manage_window", { app: "TextEdit", window: Number(index), action: "close" })).text;
   };
   r = await call("menu_action", { app: "TextEdit", path: "File > Close" });
   const closed = (await windowCount()) === count;
@@ -239,8 +241,9 @@ try {
   r = await call("press_key", { app: "TextEdit", key: "n", modifiers: ["cmd"] });
   check("press_key cmd+n in a background app runs File > New through the menu",
     !r.isError && r.text.includes("(File > New)") && (await windowCount()) === count + 1, r.text);
-  await closeUntitled();
-  check("and closing it takes it away again", (await windowCount()) === count);
+  const closedAgain = await closeUntitled();
+  check("and closing it takes it away again",
+    closedAgain.startsWith("closed window") && (await windowCount()) === count, closedAgain);
   await focusUnchanged("menu_action");
   if ((await call("list_apps", {})).text.includes("[com.apple.Safari]")) {
     r = await call("press_key", { app: "Safari", key: "w", modifiers: ["cmd"] });
@@ -261,6 +264,12 @@ try {
     check(`${browser}: open_resource opens the page in the background`, !r.isError && r.text.includes("in the background"), r.text);
     const app = (r.text.match(/pid (\d+)/) ?? [])[1] ?? browser;
     r = await call("wait_for_state", { app, query: "Tone player", timeout_ms: 20_000 });
+    if (r.isError && r.text.includes("no accessibility elements")) {
+      check(`${browser}: an empty accessibility tree says to use the browser tools`,
+        r.text.includes("browser tools"), r.text);
+      await focusUnchanged(browser);
+      return app;
+    }
     check(`${browser}: wait_for_state waits for the page to load`, !r.isError, r.text);
     await sleep(1000);
 

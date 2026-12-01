@@ -677,7 +677,7 @@ private final class OverlayController: NSObject, NSApplicationDelegate {
 
     func makeWindow() {
         guard panel == nil else { return }
-        let panel = NSPanel(
+        let panel = ScreenFreePanel(
             contentRect: NSRect(x: 0, y: 0, width: side, height: side),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -803,7 +803,7 @@ private final class OverlayController: NSObject, NSApplicationDelegate {
             panel = existing
             view = existingView
         } else {
-            panel = NSPanel(
+            panel = ScreenFreePanel(
                 contentRect: appKitFrame, styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered, defer: false)
             panel.isOpaque = false
@@ -1052,6 +1052,16 @@ private final class OverlayController: NSObject, NSApplicationDelegate {
                 self.animation = nil
             }
         })
+    }
+}
+
+/// A click-through panel that may sit on any display. AppKit otherwise
+/// clamps `setFrame` back onto the screen where the panel was created, which
+/// is the screen with the keyboard focus. A window Deskhand is driving on
+/// another display then draws its outline over the app the user is using.
+private final class ScreenFreePanel: NSPanel {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
     }
 }
 

@@ -27,13 +27,15 @@ func observeAppResult(_ args: [String: Any]) -> [String: Any] {
     guard let shot = captureWindow(pid: pid, maxWidth: clampedMaxWidth(args), encoding: .png) else {
         return textResult(outline + "\n\nnote: no capture: " + captureErrorText("the app's window"))
     }
+    let caption = captureMappingText(shot, label: "window")
     return [
         "content": [
             ["type": "text", "text": outline],
             ["type": "image", "data": shot.data.base64EncodedString(), "mimeType": shot.mimeType],
-            ["type": "text", "text": captureMappingText(shot, label: "window")],
+            ["type": "text", "text": caption],
         ],
         "isError": false,
+        "structuredContent": ["ok": true, "text": caption],
     ]
 }
 
@@ -157,8 +159,12 @@ func toolEditText(_ args: [String: Any]) -> String {
     usleep(100_000)
     if let done = finish(route) { return done }
     let actual = fieldText(el) ?? ""
-    return "error: verification_failed: \(id) holds \"\(truncate(actual, 80))\" after writing via \(route), "
-        + "expected \"\(truncate(expected, 80))\""
+    return fail(
+        .verificationFailed,
+        "\(id) holds \"\(truncate(actual, 80))\" after writing via \(route), expected \"\(truncate(expected, 80))\"",
+        target: id,
+        route: route,
+        recoveryHint: "Re-read the field before trying again.")
 }
 
 // MARK: - open_resource
@@ -331,15 +337,28 @@ func toolManageWindow(_ args: [String: Any]) -> String {
         }
         AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, want as CFBoolean)
         let ok = waitUntil(2) { axBool(window, kAXMinimizedAttribute as String) == want }
-        if !ok { return "error: verification_failed: window \(index) is still \(want ? "not minimized" : "minimized")" }
+        if !ok {
+            return fail(
+                .verificationFailed,
+                "window \(index) is still \(want ? "not minimized" : "minimized")",
+                target: "window \(index)",
+                route: "accessibility",
+                changed: false,
+                recoveryHint: "Read the window again before retrying.")
+        }
         if !want {
             // A background app can take a window out of the Dock without
             // showing it again; making it the main window orders it back in.
             AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
             let shown = waitUntil(1.5) { axApplicationWindows(found.ax).contains { CFEqual($0, window) } }
             if !shown {
-                return "error: verification_failed: window \(index) left the Dock but \(name) did not show it again; "
-                    + "it reappears when the user switches to \(name)"
+                return fail(
+                    .verificationFailed,
+                    "window \(index) left the Dock but \(name) did not show it again; it reappears when the user switches to \(name)",
+                    target: "window \(index)",
+                    route: "accessibility",
+                    changed: false,
+                    recoveryHint: "Ask the user to switch to \(name) before retrying.")
             }
         }
         return "\(want ? "minimized" : "restored"): " + describe()
@@ -371,8 +390,12 @@ func toolManageWindow(_ args: [String: Any]) -> String {
         guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
             return "error: could not press the close button of window \(index)"
         }
-        let gone = waitUntil(1.5) {
-            !axApplicationWindows(found.ax).contains { CFEqual($0, window) }
+        // One absence is not enough: TextEdit can drop a closing window from
+        // the list and put it back a moment later. Success means it stayed gone.
+        let gone = waitUntil(2.5) {
+            if axApplicationWindows(found.ax).contains(where: { CFEqual($0, window) }) { return false }
+            usleep(150_000)
+            return !axApplicationWindows(found.ax).contains { CFEqual($0, window) }
         }
         if gone { return "closed window \(index) \"\(truncate(title, 100))\"" }
         let sheet = axChildren(window).first { axString($0, kAXRoleAttribute as String) == "AXSheet" }
@@ -380,7 +403,13 @@ func toolManageWindow(_ args: [String: Any]) -> String {
             return "window \(index) \"\(truncate(title, 100))\" asked something before closing (a sheet opened) — "
                 + "read it with get_app_state and ask the user before choosing"
         }
-        return "error: verification_failed: pressed close but window \(index) \"\(truncate(title, 100))\" is still open"
+        return fail(
+            .verificationFailed,
+            "pressed close but window \(index) \"\(truncate(title, 100))\" is still open",
+            target: "window \(index)",
+            route: "accessibility",
+            changed: false,
+            recoveryHint: "Read the window again before closing it again.")
     }
 }
 
@@ -450,7 +479,13 @@ func toolMediaControl(_ args: [String: Any]) -> String {
     let label = "[\(control.id)] \"\(control.label)\""
     guard now == wanted else {
         let still = now.map { $0 ? words.0 : words.1 } ?? "unknown"
-        return "error: verification_failed: pressed \(label) but \(playback ? "playback" : "mute") is still \(still)"
+        return fail(
+            .verificationFailed,
+            "pressed \(label) but \(playback ? "playback" : "mute") is still \(still)",
+            target: control.id,
+            route: "accessibility",
+            changed: false,
+            recoveryHint: "Re-read the player before pressing the control again.")
     }
     return "\(wanted ? words.0 : words.1): pressed \(label); now " + after.describe(app: read.name)
 }

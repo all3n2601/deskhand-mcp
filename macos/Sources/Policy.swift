@@ -137,19 +137,31 @@ enum PolicyStore {
     static func checkApp(name: String, id: String) -> String? {
         let policy = current()
         guard policy.hasAppRules else { return nil }
-        if let error = policy.error { return "error: \(error) — fix it before using apps" }
+        if let error = policy.error {
+            return fail(.policyBlocked, "\(error) — fix it before using apps", target: name, recoveryHint: "Fix the policy file before using apps.")
+        }
         switch policy.appRule(name: name, id: id) {
         case .allow:
             return nil
         case .block:
-            return "error: \(name) is blocked by the user's Computer Use policy — do not try to reach it another way"
+            return fail(
+                .policyBlocked,
+                "\(name) is blocked by the user's Computer Use policy — do not try to reach it another way",
+                target: name,
+                recoveryHint: "Pick another app, or change the user's policy.")
         case .ask:
             let key = id.lowercased()
             lock.lock()
             let known = approved.contains(key)
             lock.unlock()
             if known { return nil }
-            guard confirm(name: name) else { return "error: the user declined to let the agent use \(name)" }
+            guard confirm(name: name) else {
+                return fail(
+                    .policyBlocked,
+                    "the user declined to let the agent use \(name)",
+                    target: name,
+                    recoveryHint: "Ask the user before trying that app again.")
+            }
             lock.lock()
             approved.insert(key)
             lock.unlock()
@@ -163,19 +175,31 @@ enum PolicyStore {
     static func checkSite(host: String) -> String? {
         let policy = current()
         guard policy.hasSiteRules || policy.error != nil else { return nil }
-        if let error = policy.error { return "error: \(error) — fix it before opening sites" }
+        if let error = policy.error {
+            return fail(.policyBlocked, "\(error) — fix it before opening sites", target: host, recoveryHint: "Fix the policy file before opening sites.")
+        }
         switch policy.siteRule(host: host) {
         case .allow:
             return nil
         case .block:
-            return "error: \(host) is blocked by the user's Computer Use policy — do not try to reach it another way"
+            return fail(
+                .policyBlocked,
+                "\(host) is blocked by the user's Computer Use policy — do not try to reach it another way",
+                target: host,
+                recoveryHint: "Pick another site, or change the user's policy.")
         case .ask:
             let key = "site:" + host
             lock.lock()
             let known = approved.contains(key)
             lock.unlock()
             if known { return nil }
-            guard confirm(name: host) else { return "error: the user declined to let the agent use \(host)" }
+            guard confirm(name: host) else {
+                return fail(
+                    .policyBlocked,
+                    "the user declined to let the agent use \(host)",
+                    target: host,
+                    recoveryHint: "Ask the user before opening that site again.")
+            }
             lock.lock()
             approved.insert(key)
             lock.unlock()
