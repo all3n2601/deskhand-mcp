@@ -971,6 +971,47 @@ try {
     assert.equal(result.note, undefined);
     assert.equal(await raw(`document.getElementById("notes").textContent`), "final notes");
     console.log("PASS contenteditable fill reads the value back");
+
+    // React learns a checkbox or radio from its click, comparing the node against
+    // a value it tracks through an instance `checked` setter. The page below
+    // keeps that contract, and a re-render writes the page state back to the DOM.
+    await set('<label>Remote <input id="remote" type="checkbox"></label><label>Yes <input id="yes" type="radio" name="auth" value="yes"></label><label>No <input id="no" type="radio" name="auth" value="no"></label>');
+    await raw(`(() => {
+      const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked");
+      const state = { remote: false, auth: "" };
+      const inputs = Array.from(document.querySelectorAll("input"));
+      const tracked = new Map();
+      const render = () => {
+        for (const el of inputs) el.checked = el.type === "radio" ? state.auth === el.value : state.remote;
+      };
+      for (const el of inputs) {
+        tracked.set(el, false);
+        Object.defineProperty(el, "checked", {
+          configurable: true,
+          get() { return proto.get.call(this); },
+          set(value) { tracked.set(this, !!value); proto.set.call(this, value); },
+        });
+        el.addEventListener("click", () => {
+          const now = proto.get.call(el);
+          if (now === tracked.get(el)) return;
+          tracked.set(el, now);
+          if (el.type === "radio") state.auth = el.value; else state.remote = now;
+          render();
+        });
+      }
+      window.reactLike = { state, render };
+      return true;
+    })()`);
+    view = await formApi.formSnapshot(1, transport);
+    result = await formApi.fillFormFields(1, view.snapshotId, [
+      { index: view.fields.find((item) => item.name === "Remote").index, value: true },
+      { index: view.fields.find((item) => item.group === "auth" && item.option === "yes").index, value: "yes" },
+    ], transport);
+    assert.equal(result.status, "filled", JSON.stringify(result));
+    assert.deepEqual(await raw("window.reactLike.state"), { remote: true, auth: "yes" }, "the page must learn the checkbox and radio from the fill");
+    await raw("window.reactLike.render(); true");
+    assert.deepEqual(await raw("[remote.checked, yes.checked, no.checked]"), [true, true, false], "a re-render must keep the fill");
+    console.log("PASS checkbox and radio fills reach a page that tracks them by click");
   }
   if (suite === "all" || suite === "frames") {
     const http = await import("node:http");
