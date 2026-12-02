@@ -344,6 +344,7 @@ enum NativeHostInstaller {
             profilePath = url.path
         }
 
+        let binary = try stableBinary(binary, in: support)
         let wrapper = support.appendingPathComponent("native-host")
         try writeIfChanged(wrapper, Data(wrapperScript(binary: binary, profile: profilePath).utf8))
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
@@ -354,7 +355,7 @@ enum NativeHostInstaller {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: zenWrapper.path)
 
         let origins = identity.extensionIds.map { "chrome-extension://\($0)/" }
-        let home = fm.homeDirectoryForCurrentUser
+        let home = homeDirectory
         var registered: [String] = []
         var skipped: [String] = []
         for browser in ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium"] {
@@ -424,6 +425,37 @@ enum NativeHostInstaller {
             return false
         }
         return FileManager.default.fileExists(atPath: path)
+    }
+
+    /// Where browsers keep their native-host registrations. `COMPUTER_USE_HOME`
+    /// points an installer at a scratch directory, so a test never touches the
+    /// real Chrome or Zen registration.
+    static var homeDirectory: URL {
+        if let override = ProcessInfo.processInfo.environment["COMPUTER_USE_HOME"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    /// Chrome starts the native host, and macOS holds back a program Chrome
+    /// launches from Desktop, Documents or Downloads: the host hangs inside
+    /// dyld before `main`, and the extension never connects. A build there is
+    /// copied into the support directory, which has no such restriction, and
+    /// the wrapper runs the copy. The copy is swapped in with a rename, so a
+    /// server already running from it is not disturbed.
+    static func stableBinary(_ binary: String, in support: URL) throws -> String {
+        let fm = FileManager.default
+        let home = homeDirectory.path
+        let resolved = URL(fileURLWithPath: binary).resolvingSymlinksInPath().path
+        let held = ["Desktop", "Documents", "Downloads"].map { "\(home)/\($0)/" }
+        guard held.contains(where: { resolved.hasPrefix($0) }) else { return binary }
+        let destination = support.appendingPathComponent("deskhand")
+        let staging = support.appendingPathComponent(".deskhand.\(getpid()).tmp")
+        try? fm.removeItem(at: staging)
+        try fm.copyItem(at: URL(fileURLWithPath: resolved), to: staging)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staging.path)
+        _ = try fm.replaceItemAt(destination, withItemAt: staging)
+        return destination.path
     }
 
     static func wrapperScript(binary: String, profile: String?, mode: String = "native-host") -> String {
