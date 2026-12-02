@@ -253,16 +253,47 @@ func bridgeSocketIsLive() -> Bool {
 
 // MARK: - Host mode
 
+/// Chrome discards a native host's stderr, so a host that never stays up leaves
+/// nothing to read. Each start and exit is appended to `native-host.log` in the
+/// support directory, with the parent pid (Chrome's) and why the host stopped.
+enum NativeHostLog {
+    private static let limit = 256 * 1024
+
+    static func write(_ message: String) {
+        fputs("deskhand: \(message)\n", stderr)
+        let url = Identity.current.supportDirectory.appendingPathComponent("native-host.log")
+        let line = "\(ISO8601DateFormatter().string(from: Date())) pid=\(getpid()) ppid=\(getppid()) \(message)\n"
+        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > limit {
+            try? FileManager.default.removeItem(at: url)
+        }
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url)
+        }
+    }
+
+    static func exit(_ code: Int32, _ reason: String) -> Never {
+        write("native host exiting (\(code)): \(reason)")
+        Foundation.exit(code)
+    }
+}
+
 /// `deskhand native-host` — relays between Chrome's stdio and the socket.
 /// Chrome launches this; it is not the MCP server.
 enum NativeHost {
     static func run() -> Never {
         let input = FileHandle.standardInput
         let output = FileHandle.standardOutput
-        fputs("deskhand: native host starting, bridge \(bridgeSocketPath)\n", stderr)
+        NativeHostLog.write("native host starting, bridge \(bridgeSocketPath)")
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { exit(1) }
+        guard fd >= 0 else { NativeHostLog.exit(1, "could not create a socket") }
         enableNoSigPipe(fd)
         var addr = bridgeAddress()
         let size = socklen_t(MemoryLayout<sockaddr_un>.size)
@@ -270,9 +301,9 @@ enum NativeHost {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, size) }
         }
         guard connected == 0 else {
-            fputs("deskhand: native host could not connect to \(bridgeSocketPath): \(String(cString: strerror(errno)))\n", stderr)
-            exit(1)
+            NativeHostLog.exit(1, "could not connect to \(bridgeSocketPath): \(String(cString: strerror(errno)))")
         }
+        NativeHostLog.write("connected to the bridge")
 
         // Socket → Chrome. Server speaks newline-delimited JSON.
         spawnBlockingThread("native-host.socket-reader") {
@@ -280,7 +311,7 @@ enum NativeHost {
             var chunk = [UInt8](repeating: 0, count: 65536)
             while true {
                 let n = Darwin.read(fd, &chunk, chunk.count)
-                if n <= 0 { exit(0) }
+                if n <= 0 { NativeHostLog.exit(0, "the bridge closed the connection") }
                 buffer.append(contentsOf: chunk[0..<n])
                 while let newline = buffer.firstIndex(of: 0x0A) {
                     let line = buffer[buffer.startIndex..<newline]
@@ -294,9 +325,9 @@ enum NativeHost {
         while let message = NativeMessaging.read(input) {
             var line = message
             line.append(0x0A)
-            if !writeAll(fd, line) { exit(0) }
+            if !writeAll(fd, line) { NativeHostLog.exit(0, "the bridge stopped accepting writes") }
         }
-        exit(0)
+        NativeHostLog.exit(0, "Chrome closed the connection")
     }
 }
 
@@ -328,7 +359,13 @@ final class BrowserBridge {
     private var listenFD: Int32 = -1
     private var rpcListenFD: Int32 = -1
     private var ownershipLockFD: Int32 = -1
+    /// The native host calls go to: the newest live connection, or -1.
     private var clientFD: Int32 = -1
+    /// Every live native host connection, oldest first. Chrome opens one per
+    /// host name, so losing the newest must fall back to an older one.
+    private var hostFDs: [Int32] = []
+    /// Which host connection each pending call was written to.
+    private var pendingHost: [Int: Int32] = [:]
     private var rpcClientFD: Int32 = -1
     private var connectionGeneration = 0
     private let lock = NSLock()
@@ -717,6 +754,7 @@ final class BrowserBridge {
 
     private func serve(_ fd: Int32) {
         lock.lock()
+        hostFDs.append(fd)
         clientFD = fd
         connectionGeneration += 1
         hostConnections += 1
@@ -735,19 +773,29 @@ final class BrowserBridge {
             }
         }
         lock.lock()
-        // A newer accept may have replaced clientFD; only the active connection
-        // may clear shared pending waiters.
-        if clientFD == fd {
-            clientFD = -1
-            hostChangedAt = Date()
-            let stranded = pending
-            pending.removeAll()
-            lock.unlock()
-            for (_, resume) in stranded { resume(.link(.hostDropped)) }
-        } else {
-            lock.unlock()
-        }
+        let stranded = dropHostLocked(fd)
+        lock.unlock()
+        for resume in stranded { resume(.link(.hostDropped)) }
         close(fd)
+    }
+
+    /// Forget a host connection. Calls written to it can no longer be answered;
+    /// calls on any other connection are untouched. If it was the one calls go
+    /// to, the newest remaining connection takes over. Holds `lock`.
+    private func dropHostLocked(_ fd: Int32) -> [(BridgeReply) -> Void] {
+        guard let index = hostFDs.firstIndex(of: fd) else { return [] }
+        hostFDs.remove(at: index)
+        hostChangedAt = Date()
+        if clientFD == fd {
+            clientFD = hostFDs.last ?? -1
+            connectionGeneration += 1
+        }
+        var stranded: [(BridgeReply) -> Void] = []
+        for (id, host) in pendingHost where host == fd {
+            pendingHost.removeValue(forKey: id)
+            if let resume = pending.removeValue(forKey: id) { stranded.append(resume) }
+        }
+        return stranded
     }
 
     private func handle(_ line: Data) {
@@ -755,6 +803,7 @@ final class BrowserBridge {
               let id = object["id"] as? Int else { return }
         lock.lock()
         let resume = pending.removeValue(forKey: id)
+        pendingHost.removeValue(forKey: id)
         lock.unlock()
         guard let resume else { return }
         if object["ok"] as? Bool == true {
@@ -1017,6 +1066,7 @@ final class BrowserBridge {
             outcome = result
             semaphore.signal()
         }
+        pendingHost[id] = fd
         lock.unlock()
 
         let writeDeadline = DispatchTime.now() + timeout
@@ -1024,6 +1074,7 @@ final class BrowserBridge {
         lock.lock()
         guard clientFD == fd && connectionGeneration == generation else {
             pending.removeValue(forKey: id)
+            pendingHost.removeValue(forKey: id)
             lock.unlock()
             writeLock.unlock()
             return .link(.hostDropped)
@@ -1036,23 +1087,21 @@ final class BrowserBridge {
             lock.lock()
             if clientFD == fd && connectionGeneration == generation {
                 pending.removeValue(forKey: id)
-                let stranded = pending
-                pending.removeAll()
-                clientFD = -1
+                pendingHost.removeValue(forKey: id)
+                let stranded = dropHostLocked(fd)
                 lock.unlock()
                 _ = Darwin.shutdown(fd, SHUT_RDWR)
-                for (_, resume) in stranded {
-                    resume(.link(.hostDropped))
-                }
+                for resume in stranded { resume(.link(.hostDropped)) }
             } else {
                 pending.removeValue(forKey: id)
+                pendingHost.removeValue(forKey: id)
                 lock.unlock()
             }
             return .link(.hostDropped)
         }
 
         if semaphore.wait(timeout: writeDeadline) == .timedOut {
-            lock.lock(); pending.removeValue(forKey: id); lock.unlock()
+            lock.lock(); pending.removeValue(forKey: id); pendingHost.removeValue(forKey: id); lock.unlock()
             return .failure("the extension did not respond in \(Int(timeout))s")
         }
         return outcome
