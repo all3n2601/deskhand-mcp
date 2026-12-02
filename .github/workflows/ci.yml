@@ -101,6 +101,9 @@ jobs:
       - name: native hosts share one bridge
         working-directory: .
         run: node scripts/bridge-hosts.test.mjs macos/.build/release/deskhand
+      - name: signed Zen add-on matches its source
+        working-directory: .
+        run: node scripts/zen-signed.test.mjs
       - name: native host installer keeps the host out of protected folders
         working-directory: .
         run: node scripts/install-native-host.test.mjs macos/.build/release/deskhand

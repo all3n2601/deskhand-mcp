@@ -3,7 +3,7 @@ name: Release assets (Linux + Chrome extension)
 # The macOS (signed, universal) and Windows binaries are built on maintainer
 # machines. This adds the assets an embedding app also needs and that no
 # maintainer machine builds: Linux x64/arm64 binaries, the Chrome extension,
-# and an unsigned Zen add-on zip.
+# and the Mozilla-signed Zen add-on.
 #
 # Names the npm launcher downloads, uploaded by the maintainer before this runs:
 #   deskhand-macos-universal.zip
@@ -12,7 +12,7 @@ name: Release assets (Linux + Chrome extension)
 #   deskhand-linux-x64.tar.gz
 #   deskhand-linux-arm64.tar.gz
 #   deskhand-chrome-extension.zip
-#   deskhand-zen-addon-unsigned.zip
+#   deskhand-zen-<version>.xpi   (signed; committed in firefox-extension/signed/)
 #
 # Run it against the DRAFT release before publishing it (a draft has no tag,
 # so nothing else fires):  gh workflow run release-assets.yml -f version=0.5.0
@@ -74,20 +74,22 @@ jobs:
           path: windows-linux/deskhand-linux-${{ matrix.arch }}.tar.gz
 
   zen:
-    name: zen add-on (unsigned)
+    name: zen add-on (signed)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Pack firefox-extension (unsigned)
-        run: |
-          # Unsigned on purpose. manifest.json is at the zip root. A temporary
-          # Zen add-on loaded from this zip disappears when Zen restarts.
-          (cd firefox-extension && zip -qr ../deskhand-zen-addon-unsigned.zip . -x background.test.mjs -x '*.DS_Store')
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Check the signed add-on is this version of the source
+        run: node scripts/zen-signed.test.mjs
+      - name: Collect the signed add-on
+        run: cp firefox-extension/signed/deskhand-zen-*.xpi .
       - uses: actions/upload-artifact@v5
         with:
           retention-days: 1
-          name: zen-addon-unsigned
-          path: deskhand-zen-addon-unsigned.zip
+          name: zen-addon
+          path: deskhand-zen-*.xpi
 
   extension:
     runs-on: ubuntu-latest
