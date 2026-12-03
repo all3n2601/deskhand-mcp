@@ -3141,10 +3141,11 @@ function formEngine() {
   };
   const writeControl = (el, info, value) => {
     if (info.kind === "checkbox" || info.kind === "radio") {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked")?.set;
-      if (!setter) throw new Error("native setter unavailable");
-      setter.call(el, info.kind === "radio" ? true : value);
-      dispatchInput(el);
+      // A framework such as React learns a checkbox or radio from its click, and
+      // ignores a value written past its tracker. Activate the control instead;
+      // the readback still reports a page that cancels or reverts the click.
+      const want = info.kind === "radio" ? true : value;
+      if (el.checked !== want) el.click();
       return;
     }
     if (info.kind === "select-multiple") {

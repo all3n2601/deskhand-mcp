@@ -130,7 +130,7 @@ command = "/path/to/deskhand"
 The `browser_*` tools drive your real, signed-in browsers over native messaging. Chrome is the default; pass `browser: "zen"` for Zen (macOS).
 
 - **Chrome:** load `chrome-extension/` as an unpacked extension, then run `deskhand install-native-host` (or `sh chrome-extension/install.sh`; `COMPUTER_USE_PATH` points it at the binary).
-- **Zen:** run `deskhand install-native-host`, then load `firefox-extension/manifest.json` from `about:debugging#/runtime/this-firefox`. A temporary add-on disappears when Zen restarts; a permanent install needs a Mozilla-signed build, which does not exist yet. The release workflow packs `firefox-extension/` as `deskhand-zen-addon-unsigned.zip`. That zip is unsigned, so loading it is still a temporary add-on and it still disappears when Zen restarts.
+- **Zen:** run `deskhand install-native-host`, then install the Mozilla-signed add-on [deskhand-zen-0.11.0.xpi](firefox-extension/signed/deskhand-zen-0.11.0.xpi): download it and drag it into Zen, or open it with File ▸ Open File. It is signed as an unlisted add-on, so it survives Zen restarts. Mozilla signs each version number once: after changing `firefox-extension/`, bump the version in its `manifest.json` and sign again with `npx web-ext sign --channel=unlisted --source-dir firefox-extension --artifacts-dir /tmp/zen-signed --ignore-files 'signed/**' '*.test.mjs' PRIVACY.md`, copy the `.xpi` into `firefox-extension/signed/` (needs an addons.mozilla.org API key in `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`). For development, loading `firefox-extension/manifest.json` from `about:debugging#/runtime/this-firefox` still works, as a temporary add-on that disappears on restart. `scripts/zen-signed.test.mjs` fails CI if the signed file no longer matches the source, and the release workflow attaches it to each release.
 
 The agent works in its own tabs and leaves yours alone unless you hand one over with `browser_use_tab`. Tabs Zen has unloaded are listed and marked as unreadable until you open them (seen live in `browser_list_tabs`).
 
@@ -279,7 +279,7 @@ Edit tool definitions with `scripts/tool-defs.mjs`, which rewrites the Swift and
 - [x] An empty Zen accessibility tree returns `error: unsupported:` and points at the `browser_*` tools. The Chrome end-to-end test passes when the native host is registered in Application Support and the server path is absolute
 - [x] `browser_fill` for ARIA comboboxes. [Design](docs/superpowers/specs/2026-11-23-aria-combobox-fill-design.md)
 - [ ] Signed release binaries, and publishing to npm as `deskhand-mcp` (`deskhand` on npm is an unrelated project)
-- [ ] A Mozilla-signed Zen add-on, so it survives a Zen restart
+- [x] A Mozilla-signed Zen add-on, so it survives a Zen restart. [`firefox-extension/signed/`](firefox-extension/signed/)
 - [x] Keep the broker running between sessions. Agent tabs stay until the idle lease; `browser_preserve_tab` hands a tab to the user and the lease does not close it
 - [ ] Measure Windows and Linux on real desktops
 - [ ] See the [Codex parity map](docs/codex-computer-use-parity.md) for further gaps
