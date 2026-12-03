@@ -58,7 +58,7 @@
         <ul class="keys" aria-label="At a glance">
           <li><kbd>stdio</kbd> MCP</li>
           <li><kbd>macOS</kbd> pointer stays yours</li>
-          <li><kbd>Chrome</kbd><kbd>Zen</kbd></li>
+          <li><kbd>Chrome</kbd><kbd>Firefox</kbd></li>
           <li><kbd>Apache-2.0</kbd></li>
         </ul>
         <div class="actions">
@@ -117,7 +117,7 @@
       </ol>
 
       <figure class="diagram-fig">
-        <div class="diagram" role="img" aria-label="How Deskhand connects: agent clients such as Claude Code, Codex, Cursor, T3 Code or any MCP client talk to Deskhand over stdio. Inside Deskhand, one per-user broker multiplexes every agent session onto one worker and one browser bridge. The worker reads and drives apps through their accessibility trees; the browser bridge reaches Chrome and Zen over native messaging.">
+        <div class="diagram" role="img" aria-label="How Deskhand connects: agent clients such as Claude Code, Codex, Cursor, T3 Code or any MCP client talk to Deskhand over stdio. Inside Deskhand, one per-user broker multiplexes every agent session onto one worker and one browser bridge. The worker reads and drives apps through their accessibility trees; the browser bridge reaches Chrome and Firefox over native messaging.">
           <svg class="dg dg-wide" viewBox="0 0 1000 318" aria-hidden="true" focusable="false">
             <defs>
               <linearGradient id="dg-brand" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#7c3aed"/></linearGradient>
@@ -150,7 +150,7 @@
               <path class="dg-f" d="M690 200 C 745 200, 745 228, 798 228" marker-end="url(#dg-arrow)"/>
               <rect class="dg-n dg-app" x="800" y="50" width="190" height="68" rx="12"/><text class="dg-t" x="895" y="80" text-anchor="middle">apps</text><text class="dg-s" x="895" y="100" text-anchor="middle">accessibility trees</text>
               <rect class="dg-n dg-web" x="800" y="152" width="190" height="40" rx="12"/><text class="dg-t" x="895" y="177" text-anchor="middle">Chrome</text>
-              <rect class="dg-n dg-web" x="800" y="208" width="190" height="40" rx="12"/><text class="dg-t" x="895" y="233" text-anchor="middle">Zen</text>
+              <rect class="dg-n dg-web" x="800" y="208" width="190" height="40" rx="12"/><text class="dg-t" x="895" y="233" text-anchor="middle">Firefox</text>
               <text class="dg-s" x="895" y="274" text-anchor="middle">native messaging</text>
             </g>
           </svg>
@@ -179,7 +179,7 @@
             <path class="dg-f" d="M265 370 C 265 410, 314 410, 314 440" marker-end="url(#dg-arrow-t)"/>
             <rect class="dg-n dg-app" x="20" y="442" width="150" height="60" rx="12"/><text class="dg-t" x="95" y="467" text-anchor="middle">apps</text><text class="dg-s" x="95" y="487" text-anchor="middle">accessibility trees</text>
             <rect class="dg-n dg-web" x="190" y="442" width="72" height="40" rx="12"/><text class="dg-t" x="226" y="467" text-anchor="middle">Chrome</text>
-            <rect class="dg-n dg-web" x="278" y="442" width="72" height="40" rx="12"/><text class="dg-t" x="314" y="467" text-anchor="middle">Zen</text>
+            <rect class="dg-n dg-web" x="266" y="442" width="96" height="40" rx="12"/><text class="dg-t" x="314" y="467" text-anchor="middle">Firefox</text>
             <text class="dg-s" x="270" y="502" text-anchor="middle">native messaging</text>
             <text class="dg-k" x="180" y="532" text-anchor="middle">your desktop</text>
           </svg>
@@ -288,7 +288,7 @@
       <ul class="bento">
         <li class="card card-wide">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>
-          <h4>Zen as well as Chrome</h4>
+          <h4>Firefox as well as Chrome</h4>
           <p>The same <code>browser_*</code> tools, on macOS.</p>
           <div class="mini-table" aria-hidden="true">
             <span><b>chrome</b><i>connected</i>0.11.0</span>
@@ -296,7 +296,7 @@
           </div>
           <details class="evidence">
             <summary>Evidence</summary>
-            <p>The tools reach Zen through a Zen add-on. On 1 December 2026, <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.11.0.</p>
+            <p>The tools reach Firefox through an add-on, built and tested on Zen. Other Firefox builds are untested. On 1 December 2026, <code>deskhand doctor</code> on this Mac reported both extensions connected, at version 0.11.0.</p>
           </details>
         </li>
         <li class="card">
@@ -548,11 +548,11 @@
           </div>
           <div class="browser-card">
             <h4>GitHub Releases <span class="tag">v0.11.0</span></h4>
-            <p><a href="https://github.com/all3n2601/deskhand-mcp/releases/latest">Binaries for macOS (universal), Windows (x64) and Linux (x64, arm64)</a>, the Chrome extension, the signed Zen add-on, and <code>SHA256SUMS.txt</code>.</p>
+            <p><a href="https://github.com/all3n2601/deskhand-mcp/releases/latest">Binaries for macOS (universal), Windows (x64) and Linux (x64, arm64)</a>, the Chrome extension, the signed Firefox add-on (built and tested on Zen), and <code>SHA256SUMS.txt</code>.</p>
           </div>
           <div class="browser-card">
             <h4>Not available</h4>
-            <p>A notarized macOS build (it is ad-hoc signed), a Chrome Web Store listing, and a listed addons.mozilla.org page for Zen.</p>
+            <p>A notarized macOS build (it is ad-hoc signed), a Chrome Web Store listing, and a listed addons.mozilla.org page for the Firefox add-on.</p>
           </div>
         </div>
       </div>
@@ -640,7 +640,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
       </details>
 
       <div class="browsers">
-        <h3>Chrome and Zen</h3>
+        <h3>Chrome and Firefox</h3>
         <div class="browser-grid">
           <div class="browser-card" data-area="Browser">
             <h4><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>Chrome</h4>
@@ -654,12 +654,12 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
             </details>
           </div>
           <div class="browser-card" data-area="Browser">
-            <h4><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>Zen <span class="tag">macOS</span></h4>
+            <h4><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>Firefox <span class="tag">macOS</span> <span class="tag">tested on Zen</span></h4>
             <ol class="mini-steps">
               <li><code>npx -y deskhand-mcp install-native-host</code></li>
-              <li>Install the Mozilla-signed <a href="https://github.com/all3n2601/deskhand-mcp/releases/latest/download/deskhand-zen-0.11.0.xpi">deskhand-zen-0.11.0.xpi</a>: drag it into Zen, or File ▸ Open File</li>
+              <li>Install the Mozilla-signed <a href="https://github.com/all3n2601/deskhand-mcp/releases/latest/download/deskhand-zen-0.11.0.xpi">deskhand-zen-0.11.0.xpi</a>: drag it into the browser, or File ▸ Open File</li>
             </ol>
-            <p class="note">Signed as an unlisted add-on, so it survives Zen restarts.</p>
+            <p class="note">Signed as an unlisted add-on, so it survives restarts. Built and tested on Zen only. The tools take <code>browser: "zen"</code> for it.</p>
           </div>
         </div>
         <p class="note">Not re-run from scratch for the README. <a href="https://github.com/all3n2601/deskhand-mcp/blob/main/docs/browser-tools.md">More detail</a></p>
