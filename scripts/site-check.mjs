@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Checks that docs/site/ meets the rules the Pages site was designed under:
-// honest content (README wording, no npm/npx install claims), no external
+// honest content (README wording, the published state of the npm package, registry entry and release), no external
 // requests, the hooks the CSS and JS rely on, and a small total size.
 // Node built-ins only. Exits 0 when everything passes, 1 with one line per failure.
 
@@ -15,7 +15,8 @@ const indexPath = join(siteDir, 'index.html');
 const readmePath = join(root, 'README.md');
 
 const HEADLINE = 'Your agent uses the computer. You keep using it.';
-const INSTALL_CMD = 'claude mcp add deskhand -- /path/to/deskhand';
+const INSTALL_CMD = 'claude mcp add deskhand -- npx -y deskhand-mcp';
+const BUILT_CMD = 'claude mcp add deskhand -- /path/to/deskhand';
 const NUMBERS = ['0.008', '0.041', '0.132'];
 const AREAS = ['See', 'Act', 'Clipboard', 'Browser', 'File picker'];
 const MAX_BYTES = 400_000;
@@ -221,7 +222,7 @@ const pageText = collapse(textOf(html));
   check(h1.length === 1 && collapse(textOf(h1[0][1])) === HEADLINE, `<h1> text must be "${HEADLINE}"`);
 }
 
-// honesty: the install path is npx deskhand-mcp (never the unrelated `deskhand` package), no old charts
+// honesty: the install path is npx deskhand-mcp (never the unrelated `deskhand` package), the published state matches the repo, no old charts
 {
   check(/npx -y deskhand-mcp/i.test(raw), 'the page must give the npx -y deskhand-mcp install command');
   check(!/\bnpx\s+(-y\s+)?deskhand\b(?!-mcp)/i.test(raw), 'the page must not point at the unrelated "deskhand" npm package');
@@ -423,8 +424,8 @@ const pageText = collapse(textOf(html));
   const pres = [...inner.matchAll(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi)].map((m) => textOf(m[1]));
   check(pres.length === 3, `#install-tabs needs 3 <pre> blocks, found ${pres.length}`);
   check(pres[0]?.includes(INSTALL_CMD), 'Claude Code panel must hold the claude mcp add command');
-  check(/\[mcp_servers\.deskhand\][\s\S]*command = "\/path\/to\/deskhand"/.test(pres[1] ?? ''), 'Codex panel must hold the [mcp_servers.deskhand] snippet');
-  check(/"mcpServers"[\s\S]*"deskhand"[\s\S]*"command": "\/path\/to\/deskhand"/.test(pres[2] ?? ''), 'Cursor panel must hold the mcpServers snippet');
+  check(/\[mcp_servers\.deskhand\][\s\S]*command = "npx"[\s\S]*args = \["-y", "deskhand-mcp"\]/.test(pres[1] ?? ''), 'Codex panel must hold the [mcp_servers.deskhand] snippet that runs npx -y deskhand-mcp');
+  check(/"mcpServers"[\s\S]*"deskhand"[\s\S]*"command": "npx"[\s\S]*"args": \["-y", "deskhand-mcp"\]/.test(pres[2] ?? ''), 'Cursor panel must hold the mcpServers snippet that runs npx -y deskhand-mcp');
 }
 
 // feature explorer: the same no-script contract as the install tabs. Plain buttons
@@ -454,6 +455,8 @@ const pageText = collapse(textOf(html));
   check(pre('cmd-build-rust').includes('(cd windows-linux && cargo build --release)'), 'the Rust build must run in a subshell: (cd windows-linux && cargo build --release)');
   check(!/^cd\s/m.test(pre('cmd-build-macos') + pre('cmd-build-rust')), 'build snippets must not change the shell directory (use a subshell)');
   check(pre('cmd-permissions').includes('macos/.build/release/deskhand doctor'), 'the permissions snippet must use macos/.build/release/deskhand paths from the repo root');
+  check(pre('cmd-permissions-npx').includes('npx -y deskhand-mcp doctor'), 'the npx permissions snippet must run npx -y deskhand-mcp doctor');
+  check(pre('cmd-claude-built').includes(BUILT_CMD), 'the build-from-source registration must hold the path-based claude mcp add command');
   check(readme.includes('cd macos && swift build -c release') && readme.includes('cd windows-linux && cargo build --release'), 'README no longer has the build commands this page wraps in subshells');
 }
 
@@ -532,9 +535,19 @@ const pageText = collapse(textOf(html));
 
   // the npm warning, the placeholder note and the quoted-results heading
   check(/package on npm is an unrelated project/i.test(pageText), 'the install copy must say the deskhand package on npm is an unrelated project');
-  check(!/deskhand-mcp[^.]{0,40}\b(is|are) (now )?(published|available) (on|to|from) npm/i.test(pageText), 'the page must not claim deskhand-mcp is published');
+  // the published state: where it is available, and what is not
+  const avail = elementById(html, 'availability');
+  const availText = avail ? collapse(textOf(avail.inner)) : '';
+  check(!!avail, '#availability is missing');
+  check(/https:\/\/www\.npmjs\.com\/package\/deskhand-mcp"/.test(avail?.inner ?? ''), '#availability must link to the deskhand-mcp npm page');
+  check(availText.includes('io.github.all3n2601/deskhand-mcp'), '#availability must name the MCP Registry entry io.github.all3n2601/deskhand-mcp');
+  check(/releases\/latest"/.test(avail?.inner ?? ''), '#availability must link to the latest release');
+  check(/Not available[\s\S]*notarized[\s\S]*Chrome Web Store/.test(availText), '#availability must say what is not available (notarized build, Chrome Web Store)');
+  const published = JSON.parse(readFileSync(join(root, 'npm', 'package.json'), 'utf8')).version;
+  check(availText.includes(`v${published}`) && collapse(textOf(elementById(html, 'top')?.inner ?? '')).includes(`v${published}`), `the hero status and #availability must name the npm package version v${published}`);
+  check(!/Temporary add-on|does not exist yet/i.test(pageText), 'the page must not say the signed Zen add-on does not exist');
   const hero = elementById(html, 'top');
-  check(!!hero && collapse(textOf(hero.inner)).includes('Replace /path/to/deskhand with the absolute path of the binary you built'), 'the hero must say to replace /path/to/deskhand with the absolute path of the built binary');
+  check(!!hero && collapse(textOf(hero.inner)).includes('downloads the release binary for your platform'), 'the hero must say the first run downloads the release binary for the platform');
   const live = elementById(html, 'live');
   const liveH2 = live ? /<h2\b[^>]*>([\s\S]*?)<\/h2>/.exec(live.inner) : null;
   check(!!liveH2 && collapse(textOf(liveH2[1])) === 'Tool results, quoted from the README', 'the #live heading must read "Tool results, quoted from the README"');
