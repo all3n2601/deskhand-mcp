@@ -513,7 +513,7 @@
       <div class="not-measured">
         <h3>Not measured</h3>
         <ul class="nm-list">
-          <li>Chrome browser tools</li>
+          <li>Chrome browser tools on real, signed-in pages</li>
           <li>Windows</li>
           <li>Linux</li>
           <li>Desktop reads of a large file list</li>
@@ -521,7 +521,7 @@
         </ul>
         <details class="evidence">
           <summary>Why</summary>
-          <p>Chrome: no Chrome window was open. The Finder benchmark was attempted and abandoned: the Finder window opened on a different Space from the agent's window, so it was not reachable, and moving your Spaces to force it was not worth it.</p>
+          <p>Chrome: the browser tools were timed only against a local page in a throwaway headless Chrome (1 ms for a read, 3 December 2026, see the README), not on real pages in a signed-in Chrome. The Finder benchmark was attempted and abandoned: the Finder window opened on a different Space from the agent's window, so it was not reachable, and moving your Spaces to force it was not worth it.</p>
           <p>Earlier README numbers for these cases and for other servers came from a different codebase and machine, and were removed.</p>
         </details>
       </div>

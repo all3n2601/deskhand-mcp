@@ -8,34 +8,49 @@
 </p>
 
 <p align="center">
-  <a aria-label="License" href="https://github.com/all3n2601/deskhand-mcp/blob/main/LICENSE" target="_blank">
-    <img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache%202.0-success.svg?style=flat-square&color=33CC12" />
-  </a>
-  <a aria-label="MCP" href="https://modelcontextprotocol.io" target="_blank">
-    <img alt="MCP stdio server" src="https://img.shields.io/badge/MCP-stdio%20server-8A2BE2?style=flat-square" />
-  </a>
+  <a href="https://www.npmjs.com/package/deskhand-mcp"><img alt="npm" src="https://img.shields.io/npm/v/deskhand-mcp?style=flat-square&color=cb3837" /></a>
+  <a href="https://github.com/all3n2601/deskhand-mcp/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/all3n2601/deskhand-mcp?style=flat-square" /></a>
+  <a href="https://github.com/all3n2601/deskhand-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/all3n2601/deskhand-mcp/ci.yml?branch=main&style=flat-square&label=CI" /></a>
+  <a aria-label="License" href="https://github.com/all3n2601/deskhand-mcp/blob/main/LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache%202.0-success.svg?style=flat-square&color=33CC12" /></a>
+  <a aria-label="MCP" href="https://modelcontextprotocol.io"><img alt="MCP stdio server" src="https://img.shields.io/badge/MCP-stdio%20server-8A2BE2?style=flat-square" /></a>
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square" />
 </p>
 
 **Deskhand MCP lets an AI agent use your computer while you keep using it.**
 
-It is an [MCP](https://modelcontextprotocol.io) server for coding agents (Claude Code, Codex, T3 Code, Cursor, or any MCP client over stdio). The agent reads apps through their accessibility trees, acts by element id, and works in tabs of your signed-in **Chrome** and **Zen** browsers. On macOS it does this without moving your pointer or taking focus.
+It is an [MCP](https://modelcontextprotocol.io) server for coding agents (Claude Code, Codex, T3 Code, Cursor, or any MCP client over stdio). The agent reads apps through their accessibility trees, acts by element id, and works in tabs of your signed-in **Chrome** and **Firefox** (tested on Zen) browsers. On macOS it does this without moving your pointer or taking focus.
+
+<p align="center">
+  <a href="#quick-start"><b>Quick start</b></a> ·
+  <a href="#how-deskhand-is-different">How it is different</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="https://all3n2601.github.io/deskhand-mcp/">Site</a>
+</p>
+
+<p align="center">
+  <img alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." src="docs/site/img/capture-textedit.png" width="720">
+  <br>
+  <sub>A real capture, not an illustration: a TextEdit window Deskhand wrote into while it was in the background.</sub>
+</p>
+
+```sh
+claude mcp add deskhand -- npx -y deskhand-mcp
+```
 
 Deskhand MCP (Deskhand for short; the repository and package name are `deskhand-mcp`, the binary and its commands are still `deskhand`) is a fork of [Munim Computer Use](https://github.com/munimtechnologies/munim-computer-use) by Munim Technologies, and most of its core comes from that project. See [Credits and thanks](#credits-and-thanks).
-
-> **How this README was written.** Every behavior and number below was built, run or read in the source on 28 November 2026 (commit `8206eef`, macOS 27.0.1, Apple M4 Pro). [What was verified](#what-was-verified) lists what ran and what did not. Where something was not checked here, this README says so instead of repeating an older claim.
 
 ## Contents
 
 - [What you can do with it](#what-you-can-do-with-it)
-- [What sets it apart](#what-sets-it-apart)
+- [How Deskhand is different](#how-deskhand-is-different)
 - [Quick start](#quick-start)
-- [Browser control: Chrome and Zen](#browser-control-chrome-and-zen)
+- [How it works](#how-it-works)
+- [Browser control: Chrome and Firefox](#browser-control-chrome-and-firefox)
+- [Benchmarks](#benchmarks)
 - [Working alongside you](#working-alongside-you)
 - [Apps and sites the agent may use](#apps-and-sites-the-agent-may-use)
 - [Tools](#tools-55)
-- [Measurements](#measurements)
-- [What was verified](#what-was-verified)
 - [Known problems](#known-problems)
 - [Environment flags](#environment-flags)
 - [Build, test and repository layout](#build-test-and-repository-layout)
@@ -55,21 +70,24 @@ Ask your agent in plain language:
 
 > Close every tab you opened and leave mine alone.
 
-Behind those prompts the agent uses the tools in [Tools](#tools-50): `get_app_state` to read an app, element ids to act on it, `edit_text` to enter text and check it landed, `browser_read` and `browser_form_snapshot` with `browser_fill` for pages and forms, and `browser_request_credentials` so a password never passes through the conversation.
+Behind those prompts the agent uses the tools in [Tools](#tools-55): `get_app_state` to read an app, element ids to act on it, `edit_text` to enter text and check it landed, `browser_read` and `browser_form_snapshot` with `browser_fill` for pages and forms, and `browser_request_credentials` so a password never passes through the conversation.
 
-## What sets it apart
+## How Deskhand is different
 
-These are properties of Deskhand that were checked in this repository and on this Mac (see [What was verified](#what-was-verified)). No other computer-use server was built or run for this README, so it makes no head-to-head claims against any of them; [compare it yourself](#compare-it-yourself) describes how.
+These are properties of Deskhand that were checked in this repository and on a Mac (see [docs/verification.md](docs/verification.md)). No other computer-use server was built or run for this README, so it makes no head-to-head claims against any of them; [compare it yourself](#compare-it-yourself) lists the questions to ask.
 
-- **Background by design (macOS).** Actions go through accessibility or events addressed to one app's window. Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.
-- **Strict background-only mode.** With `COMPUTER_USE_BACKGROUND_ONLY=1` the server refuses foreground handoffs. Checked live: `activate_app` returned `error: foreground_required: background-only mode refused to activate an app…`.
-- **Policy you control.** A `policy.json` can block apps and sites. Checked live: a blocked app made `get_app_state`, `screenshot` and `activate_app` all return `policy_blocked`, and an invalid policy file blocked everything instead of being ignored.
-- **Machine-readable errors.** Results carry `structuredContent` with an `error_code` (seen live: `policy_blocked`, `foreground_required`, `not_found`), so an agent can branch without parsing prose.
-- **Verified edits.** `edit_text` reads the value back. Checked live: `appended to e3 via accessibility; verified: value is now "hello  world"`.
-- **One shared runtime for many sessions.** A per-user broker multiplexes every agent session onto one worker and one browser bridge. It stays up after the last client leaves. Agent tabs stay until the session lease ends (15 minutes by default, `COMPUTER_USE_SESSION_LEASE_SECS`; `0` exits after a few seconds). The broker test suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation, idle shutdown, and the lease.
-- **Zen as well as Chrome.** The same `browser_*` tools drive Zen on macOS through a Zen add-on. On 1 December 2026, `deskhand doctor` on this Mac reported both extensions connected, at version 0.11.0.
-- **Identical tool surface per platform.** `scripts/check-tool-parity.mjs` passes: 55 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.
-- **A health check that names the fault.** `deskhand doctor` prints permissions, bridge state, extension capabilities and versions, and native hosts as JSON.
+| Property | What it means for you | Seen live |
+| -------- | --------------------- | --------- |
+| **Background by design** (macOS) | The agent works in a window you are not looking at. Your mouse and your frontmost app stay yours. | While the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after. |
+| **Strict background-only mode** | An agent that must not interrupt you cannot, even if it tries. With `COMPUTER_USE_BACKGROUND_ONLY=1` the server refuses foreground handoffs. | `activate_app` returned `error: foreground_required: background-only mode refused to activate an app…`. |
+| **Your signed-in browser** | The `browser_*` tools work in tabs of the Chrome or Firefox you already use, with your logins. No separate profile, no signing in again. | Both extensions connected on a Mac running 0.11.0 (`deskhand doctor`). |
+| **Passwords stay out of the conversation** | Password and one-time-code fields are refused, and `browser_request_credentials` lets you type a secret into a prompt the model never sees. | Covered by the end-to-end browser test. |
+| **A policy you control** | A `policy.json` can block apps and sites. A broken policy file blocks everything instead of being ignored. | A blocked app made `get_app_state`, `screenshot` and `activate_app` all return `policy_blocked`. |
+| **Verified edits** | `edit_text` reads the value back, so the agent knows the text landed. | `appended to e3 via accessibility; verified: value is now "hello  world"`. |
+| **Machine-readable errors** | Every result carries `structuredContent` with an `error_code`, so an agent branches on a code instead of parsing prose. | `policy_blocked`, `foreground_required`, `not_found`. |
+| **One shared runtime for many sessions** | A per-user broker serves every agent session from one worker and one browser bridge, and stays up between sessions. Agent tabs stay until the session lease ends (15 minutes by default, `COMPUTER_USE_SESSION_LEASE_SECS`; `0` exits after a few seconds). | The broker suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation, idle shutdown, and the lease. |
+| **The same tools on every platform** | Switch machines without relearning the tool list. | `scripts/check-tool-parity.mjs` passes: 55 tools, identical in order, text and schema, with 4 macOS-only tools left out of the Windows and Linux list. |
+| **A health check that names the fault** | When something is wrong, `deskhand doctor` says what, instead of leaving you to guess. | It prints permissions, bridge state, extension capabilities and versions, and native hosts as JSON. |
 
 ### Compare it yourself
 
@@ -79,12 +97,47 @@ If you are choosing between computer-use servers, these are the questions this R
 2. What happens when the only way to continue is to take your pointer or focus? Does it refuse, or silently take it?
 3. Can you block an app or a site, and does an invalid rule fail closed?
 4. Does an error come back as a code, or only as text?
-5. How many tokens and how much time does one read of an app or page cost? See [Measurements](#measurements) for Deskhand's.
+5. How many tokens and how much time does one read of an app or page cost? See [Benchmarks](#benchmarks) for Deskhand's.
 6. Does it use your signed-in browser, and does a password ever reach the model?
 
 ## Quick start
 
-Run it without building: `npx -y deskhand-mcp` downloads the matching binary from the [latest release](https://github.com/all3n2601/deskhand-mcp/releases/latest) and starts the server. The package is `deskhand-mcp`; `deskhand` on npm is an unrelated project. It is also listed in the MCP Registry as `io.github.all3n2601/deskhand-mcp`. The release assets are `deskhand-macos-universal.zip`, `deskhand-windows-x64.zip`, `deskhand-linux-x64.tar.gz`, and `deskhand-linux-arm64.tar.gz`, with `SHA256SUMS.txt`. Or build from a checkout:
+**1. Register it with your agent.** Nothing to build or install first: `npx` downloads the binary for your platform from the [latest release](https://github.com/all3n2601/deskhand-mcp/releases/latest) the first time it runs.
+
+```sh
+# Claude Code. Add `--scope user` to register it for every project.
+claude mcp add deskhand -- npx -y deskhand-mcp
+```
+
+```toml
+# Codex: ~/.codex/config.toml
+[mcp_servers.deskhand]
+command = "npx"
+args = ["-y", "deskhand-mcp"]
+```
+
+```json
+// Cursor: ~/.cursor/mcp.json
+{ "mcpServers": { "deskhand": { "command": "npx", "args": ["-y", "deskhand-mcp"] } } }
+```
+
+It is also listed in the MCP Registry as `io.github.all3n2601/deskhand-mcp`. The package is `deskhand-mcp`; `deskhand` on npm is an unrelated project.
+
+**2. On macOS, grant permissions once, then check the setup.**
+
+```sh
+npx -y deskhand-mcp request-permissions   # Accessibility and Screen Recording
+npx -y deskhand-mcp doctor                # JSON report: permissions, bridges, extensions
+```
+
+**3. To use your browser, add its extension** (see [Browser control](#browser-control-chrome-and-firefox)). Apps work without this step.
+
+`deskhand identity` prints the support directory (`~/Library/Application Support/deskhand` on a Mac). On Windows and Linux, `deskhand check-native-host` diagnoses the Chrome native-messaging host; on macOS use `deskhand doctor`. If something does not connect, see [docs/troubleshooting.md](docs/troubleshooting.md).
+
+<details>
+<summary><b>Build from source instead</b></summary>
+
+The release assets are `deskhand-macos-universal.zip`, `deskhand-windows-x64.zip`, `deskhand-linux-x64.tar.gz`, and `deskhand-linux-arm64.tar.gz`, with `SHA256SUMS.txt`. The macOS build is ad-hoc signed, not notarized. Or build from a checkout:
 
 ```sh
 # macOS (macOS 14+; Swift 5.9 or newer, built here with Swift 6.4.2 in about 24 seconds)
@@ -94,47 +147,93 @@ cd macos && swift build -c release
 cd windows-linux && cargo build --release
 ```
 
-On macOS, grant permissions once, then check the setup:
+Then run the binary directly, and register it with its absolute path:
 
 ```sh
 macos/.build/release/deskhand request-permissions   # Accessibility and Screen Recording
 macos/.build/release/deskhand doctor                # JSON report: permissions, bridges, extensions
-```
-
-Register the binary with your agent, using its absolute path:
-
-```sh
-# Claude Code. Add `--scope user` to register it for every project.
 claude mcp add deskhand -- /path/to/deskhand
 ```
 
-```toml
-# Codex: ~/.codex/config.toml
-[mcp_servers.deskhand]
-command = "/path/to/deskhand"
-```
+For Codex or Cursor, put the same absolute path in `command`.
 
-```json
-// Cursor: ~/.cursor/mcp.json
-{ "mcpServers": { "deskhand": { "command": "/path/to/deskhand" } } }
-```
-
-`deskhand identity` prints the support directory (`~/Library/Application Support/deskhand` on this Mac). On Windows and Linux, `deskhand check-native-host` diagnoses the Chrome native-messaging host; on macOS use `deskhand doctor`.
+</details>
 
 ### Sharing one runtime between sessions
 
 `scripts/t3-only-deskhand-mcp.sh` starts the server through the broker, and exits with status 78 unless it was launched from T3 Code (tests for both pass). The broker keeps the environment of whichever client started it, so give every registration the same `env`.
 
-## Browser control: Chrome and Zen
+## How it works
 
-The `browser_*` tools drive your real, signed-in browsers over native messaging. Chrome is the default; pass `browser: "zen"` for Zen (macOS).
+```mermaid
+flowchart LR
+    A["Agents<br/>Claude Code, Codex, Cursor,<br/>T3 Code, any MCP client"] -- stdio --> B["Broker<br/>one per user"]
+    B --> W["Worker<br/>accessibility trees,<br/>events to one window"]
+    B --> R["Browser bridge<br/>native messaging"]
+    W --> APPS["Your apps"]
+    R --> C["Chrome"]
+    R --> F["Firefox (Zen)"]
+```
 
-- **Chrome:** load `chrome-extension/` as an unpacked extension, then run `deskhand install-native-host` (or `sh chrome-extension/install.sh`; `COMPUTER_USE_PATH` points it at the binary).
-- **Zen:** run `deskhand install-native-host`, then install the Mozilla-signed add-on [deskhand-zen-0.11.0.xpi](firefox-extension/signed/deskhand-zen-0.11.0.xpi): download it and drag it into Zen, or open it with File ▸ Open File. It is signed as an unlisted add-on, so it survives Zen restarts. Mozilla signs each version number once: after changing `firefox-extension/`, bump the version in its `manifest.json` and sign again with `npx web-ext sign --channel=unlisted --source-dir firefox-extension --artifacts-dir /tmp/zen-signed --ignore-files 'signed/**' '*.test.mjs' PRIVACY.md`, copy the `.xpi` into `firefox-extension/signed/` (needs an addons.mozilla.org API key in `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`). For development, loading `firefox-extension/manifest.json` from `about:debugging#/runtime/this-firefox` still works, as a temporary add-on that disappears on restart. `scripts/zen-signed.test.mjs` fails CI if the signed file no longer matches the source, and the release workflow attaches it to each release.
+The agent reads an app's accessibility tree, and every control gets an element id. It acts on an id, and the worker delivers the action to that one window instead of to the screen, so your pointer and focus are not involved. For web pages, the browser extension reads and fills the page from inside your browser and talks to the server over native messaging. Ownership, recovery and the health check are described in [docs/reliability.md](docs/reliability.md).
+
+## Browser control: Chrome and Firefox
+
+The `browser_*` tools drive your real, signed-in browsers over native messaging. Chrome is the default; pass `browser: "zen"` for the Firefox add-on, which is built and tested on Zen (macOS). Other Firefox builds are untested.
+
+- **Chrome:** download `deskhand-chrome-extension.zip` from the [latest release](https://github.com/all3n2601/deskhand-mcp/releases/latest), unzip it and load it as an unpacked extension, then run `npx -y deskhand-mcp install-native-host`. From a checkout: load `chrome-extension/` instead, then run `deskhand install-native-host` (or `sh chrome-extension/install.sh`; `COMPUTER_USE_PATH` points it at the binary).
+- **Zen (Firefox):** run `npx -y deskhand-mcp install-native-host`, then install the Mozilla-signed add-on [deskhand-zen-0.11.0.xpi](firefox-extension/signed/deskhand-zen-0.11.0.xpi): download it and drag it into Zen, or open it with File ▸ Open File. It is signed as an unlisted add-on, so it survives Zen restarts. Mozilla signs each version number once: after changing `firefox-extension/`, bump the version in its `manifest.json` and sign again with `npx web-ext sign --channel=unlisted --source-dir firefox-extension --artifacts-dir /tmp/zen-signed --ignore-files 'signed/**' '*.test.mjs' PRIVACY.md`, copy the `.xpi` into `firefox-extension/signed/` (needs an addons.mozilla.org API key in `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`). For development, loading `firefox-extension/manifest.json` from `about:debugging#/runtime/this-firefox` still works, as a temporary add-on that disappears on restart. `scripts/zen-signed.test.mjs` fails CI if the signed file no longer matches the source, and the release workflow attaches it to each release.
 
 The agent works in its own tabs and leaves yours alone unless you hand one over with `browser_use_tab`. Tabs Zen has unloaded are listed and marked as unreadable until you open them (seen live in `browser_list_tabs`).
 
-The install steps above were not re-run from scratch for this README; both extensions were already installed and connected. More detail: [docs/browser-tools.md](docs/browser-tools.md).
+The install steps were not re-run from scratch for this README; both extensions were already installed and connected. More detail: [docs/browser-tools.md](docs/browser-tools.md).
+
+## Benchmarks
+
+Every number below was measured, on the date and commit given. Sizes are characters divided by 4, the same estimate used for tokens throughout. Nothing here is compared with another server, because none was run.
+
+### Browser tools in Chrome
+
+Measured on 3 December 2026: MacBook Pro (Apple M4 Pro, 24 GB), macOS 27.2.1, release build of commit `2ce9eb2`, driving a throwaway headless Chrome for Testing profile and a page served from 127.0.0.1, through the extension and native host. One warm-up call dropped, then 20 timed calls, median reported. Three full runs agreed within 0.5 ms on every row. Reproduce it with `node scripts/bench.mjs --server <deskhand binary> --chrome <Chrome for Testing binary>`.
+
+| Call | Median | Size (≈ tokens) |
+| ---- | ------ | --------------- |
+| `browser_list_tabs` | 1 ms | 20 |
+| `browser_read`, a page of about 40 paragraphs | 1 ms | 553 |
+| `browser_snapshot`, a page with a form | 1 ms | 74 |
+| `browser_form_snapshot`, 4 fields | 1.5 ms | 70 |
+| `browser_fill`, one field, read back and verified | 8 ms | 25 |
+
+These are loopback, local-page numbers: they show what Deskhand itself adds, not what a slow site costs.
+
+### Reliability under load and failure
+
+| Check | Result |
+| ----- | ------ |
+| 200 `browser_list_tabs` calls at once | 0 failed, 65 to 85 ms in all (5 runs) |
+| The native host is killed while the agent is working | Tools answer again in about 1.1 s, in all 15 samples |
+| Chrome launched with the extension installed | Connected after 0.5 to 0.8 s; 4.3 s on the first run after a build |
+| The server starts | Answers `initialize` in about 50 ms (160 ms on the first run after a build) |
+
+### What it costs to have it loaded
+
+`tools/list` returns 55 tools, about 21K tokens of schema. Set `COMPUTER_USE_BROWSER=0` to hide the `browser_*` tools if you only need desktop apps.
+
+### Real browser, real page (Zen)
+
+Measured on 28 November 2026: release build of commit `8206eef`, called over stdio with the repository's own MCP client (`scripts/mcp-client.mjs`), directly to the binary and not through the broker. One warm-up call dropped, then 10 timed calls, median reported.
+
+| Call | Median | Size (≈ tokens) |
+| ---- | ------ | --------------- |
+| `browser_list_tabs`, `browser: "zen"`, `all: true`, 32 tabs | 0.008 s | 1.3K |
+| `browser_read`, Zen, the GitHub page of this repository in a background tab | 0.041 s | 5.1K |
+| `browser_snapshot`, same tab | 0.132 s | 2.6K |
+
+These include the round trip through the Zen extension and its native host, and a real page over the network.
+
+**Not measured.** Chrome on real, signed-in pages (only a local page in headless Chrome was timed), Windows, Linux, and desktop reads of a large file list. A Finder benchmark was attempted and abandoned: the Finder window opened on a different Space from the agent's window, so it was not reachable, and moving your Spaces to force it was not worth it. Earlier versions of this README had numbers for those cases and for other servers; they came from a different codebase and machine and have been removed.
+
+What passed in tests, and what did not run, is in [docs/verification.md](docs/verification.md).
 
 ## Working alongside you
 
@@ -178,44 +277,6 @@ macOS lists 55 tools. The Rust server lists 51: `manage_window`, `menu_action`, 
 
 Every result carries `structuredContent`. `run_steps` runs a list of known actions in one call and stops at the first failure; its test passes. Per-tool behavior: [docs/deep-tools.md](docs/deep-tools.md) and [docs/browser-tools.md](docs/browser-tools.md). The agent-side operating loop is in [skills/deskhand/SKILL.md](skills/deskhand/SKILL.md).
 
-## Measurements
-
-Measured on 28 November 2026: MacBook Pro (Apple M4 Pro, 24 GB), macOS 27.0.1, release build of commit `8206eef`, called over stdio with the repository's own MCP client (`scripts/mcp-client.mjs`), directly to the binary and not through the broker. One warm-up call dropped, then 10 timed calls, median reported. Tokens are characters divided by 4.
-
-| Call | Median | Size (≈ tokens) |
-| ---- | ------ | --------------- |
-| `browser_list_tabs`, `browser: "zen"`, `all: true`, 32 tabs | 0.008 s | 1.3K |
-| `browser_read`, Zen, the GitHub page of this repository in a background tab | 0.041 s | 5.1K |
-| `browser_snapshot`, same tab | 0.132 s | 2.6K |
-
-These include the round trip through the Zen extension and its native host.
-
-**Not measured.** Chrome browser tools (no Chrome window was open), Windows, Linux, and desktop reads of a large file list. A Finder benchmark was attempted and abandoned: the Finder window opened on a different Space from the agent's window, so it was not reachable, and moving your Spaces to force it was not worth it. Earlier versions of this README had numbers for those cases and for other servers; they came from a different codebase and machine and have been removed.
-
-## What was verified
-
-The timing table above is from 28 November 2026, commit `8206eef`. The checks in this table were run again on 1 December 2026 on this Mac (macOS 27, Apple M4 Pro), except the rows that name 30 November.
-
-| Check | Result |
-| ----- | ------ |
-| `swift build -c release` | passes |
-| `cargo build --release` | passes (dead-code warnings: Windows and Linux code compiled on a Mac) |
-| `swift test` | 68 tests pass |
-| `cargo test --locked` | 212 pass |
-| `cargo fmt --check` | clean on 30 Nov 2026 |
-| `cargo clippy -D warnings` | fails on this Mac with dead-code errors in platform-gated code. CI runs clippy on Ubuntu and Windows only |
-| Tool parity, T3 wrapper, Zen page-script freshness, extension builder, `snapshot-cleanup`, `draft-preservation`, `bridge-peers` | pass |
-| `run_steps`, `broker`, `lifecycle-process`, `zen-bridge` (against the built binary) | pass |
-| Chrome extension tests (fake Chrome) | 106 pass |
-| Zen extension tests (fake Firefox) | pass |
-| `deskhand doctor` | Chrome and Zen extensions connected, version 0.11.0 |
-| `tools/list` | 55 tools (Swift), 51 (Rust) |
-| Strict mode, policy block, invalid policy, pointer and focus unchanged | behaved as described above |
-| `scripts/deep-tools.e2e.mjs` (live, TextEdit and Zen) | **85 pass** on 30 Nov 2026. Zen's empty accessibility tree is reported as unsupported and the test stops there |
-| `scripts/e2e-browser.mjs` (throwaway Chrome for Testing) | **20 pass** on 30 Nov 2026. The extension connects when the native-host manifest is in Chrome's real support directory and the server path is absolute |
-| Windows and Linux on real desktops | **not run** |
-| Install steps for Chrome and Zen from scratch | **not run** |
-
 ## Known problems
 
 These limits are still true.
@@ -240,6 +301,7 @@ Each flag below was found in the source.
 | `COMPUTER_USE_POLICY=<file>` | Where to read the app and site policy |
 | `COMPUTER_USE_PROFILE` | Run under an embedding app's identity ([docs/embedding.md](docs/embedding.md)) |
 | `COMPUTER_USE_PATH` | Binary path for `chrome-extension/install.sh` |
+| `COMPUTER_USE_BINARY` | Binary the npm launcher runs instead of downloading one |
 
 ## Build, test and repository layout
 
@@ -249,9 +311,9 @@ Each flag below was found in the source.
 | `windows-linux/` | Rust server: UI Automation on Windows, AT-SPI and X11 on Linux |
 | `chrome-extension/` | Chrome extension and native-host installers |
 | `firefox-extension/` | Zen add-on (`page-scripts.js` and the prompt files are generated from the Chrome extension) |
-| `scripts/` | Launcher, test suites, tool-definition and parity tools, Zen page-script generator |
+| `scripts/` | Launcher, test suites, benchmark, tool-definition and parity tools, Zen page-script generator |
 | `skills/deskhand/` | The agent skill for Claude Code and Codex |
-| `docs/` | Reliability, deep tools, browser tools, embedding, uploads, design notes |
+| `docs/` | Reliability, deep tools, browser tools, troubleshooting, releasing, design notes ([index](docs/README.md)) |
 | `npm/` | npm launcher, published as `deskhand-mcp` |
 
 On Fedora, install `gcc pkgconf-pkg-config clang-devel pipewire-devel libdrm-devel mesa-libgbm-devel mesa-libEGL-devel wayland-devel libxcb-devel` before building the Rust server (not tested here).
@@ -286,7 +348,7 @@ Edit tool definitions with `scripts/tool-defs.mjs`, which rewrites the Swift and
 
 ## Contributing
 
-Issues and pull requests are welcome at [all3n2601/deskhand-mcp](https://github.com/all3n2601/deskhand-mcp). Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Changes are made test-first; run the suites above before sending one. More documentation is indexed in [docs/](docs/README.md), including [troubleshooting](docs/troubleshooting.md) and the [changelog](CHANGELOG.md). Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+Issues and pull requests are welcome at [all3n2601/deskhand-mcp](https://github.com/all3n2601/deskhand-mcp). Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Changes are made test-first; run the suites above before sending one. More documentation is indexed in [docs/](docs/README.md), including [troubleshooting](docs/troubleshooting.md) and the [changelog](CHANGELOG.md). Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). If Deskhand is useful to you, a star helps other people find it.
 
 ## Credits and thanks
 
