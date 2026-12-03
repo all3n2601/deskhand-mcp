@@ -221,13 +221,13 @@ const pageText = collapse(textOf(html));
   check(h1.length === 1 && collapse(textOf(h1[0][1])) === HEADLINE, `<h1> text must be "${HEADLINE}"`);
 }
 
-// honesty: no npm / npx install path, no release binaries, no old charts
+// honesty: the install path is npx deskhand-mcp (never the unrelated `deskhand` package), no old charts
 {
-  check(!/\bnpx\b/i.test(raw), 'the page must not contain "npx"');
-  check(!/\bnpm\s+(i|install|add)\b|\byarn\s+add\b|\bpnpm\s+(add|dlx)\b/i.test(raw), 'the page must not give an npm/yarn/pnpm install command');
+  check(/npx -y deskhand-mcp/i.test(raw), 'the page must give the npx -y deskhand-mcp install command');
+  check(!/\bnpx\s+(-y\s+)?deskhand\b(?!-mcp)/i.test(raw), 'the page must not point at the unrelated "deskhand" npm package');
+  check(!/\bnpm\s+(i|install|add)\s+(-g\s+)?deskhand\b(?!-mcp)|\byarn\s+add\s+deskhand\b(?!-mcp)|\bpnpm\s+(add|dlx)\s+deskhand\b(?!-mcp)/i.test(raw), 'the page must not install the unrelated "deskhand" package');
   check(/build from source/i.test(pageText), 'install copy must say "build from source"');
-  check(/no release binaries/i.test(pageText), 'the page must say there are no release binaries yet');
-  check(/nothing (is )?(published )?(on|to) npm/i.test(pageText), 'the page must say nothing is on npm yet');
+  check(!/no release binaries|nothing (is )?(published )?(on|to) npm/i.test(pageText), 'the page must not claim there are no release binaries or nothing on npm');
   check(!/\.github\/resources|resources\//i.test(raw), 'the old charts in .github/resources must not be referenced');
 }
 
