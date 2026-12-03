@@ -84,7 +84,7 @@ If you are choosing between computer-use servers, these are the questions this R
 
 ## Quick start
 
-There are no release binaries yet, and nothing is published to npm. `deskhand` on npm is an unrelated project, and `deskhand-mcp` is not published yet, so do not use `npx`. The asset names a release uses are `deskhand-macos-universal.zip`, `deskhand-windows-x64.zip`, `deskhand-linux-x64.tar.gz`, and `deskhand-linux-arm64.tar.gz`. Build from a checkout:
+Run it without building: `npx -y deskhand-mcp` downloads the matching binary from the [latest release](https://github.com/all3n2601/deskhand-mcp/releases/latest) and starts the server. The package is `deskhand-mcp`; `deskhand` on npm is an unrelated project. It is also listed in the MCP Registry as `io.github.all3n2601/deskhand-mcp`. The release assets are `deskhand-macos-universal.zip`, `deskhand-windows-x64.zip`, `deskhand-linux-x64.tar.gz`, and `deskhand-linux-arm64.tar.gz`, with `SHA256SUMS.txt`. Or build from a checkout:
 
 ```sh
 # macOS (macOS 14+; Swift 5.9 or newer, built here with Swift 6.4.2 in about 24 seconds)
@@ -252,7 +252,7 @@ Each flag below was found in the source.
 | `scripts/` | Launcher, test suites, tool-definition and parity tools, Zen page-script generator |
 | `skills/deskhand/` | The agent skill for Claude Code and Codex |
 | `docs/` | Reliability, deep tools, browser tools, embedding, uploads, design notes |
-| `npm/` | npm launcher (not published) |
+| `npm/` | npm launcher, published as `deskhand-mcp` |
 
 On Fedora, install `gcc pkgconf-pkg-config clang-devel pipewire-devel libdrm-devel mesa-libgbm-devel mesa-libEGL-devel wayland-devel libxcb-devel` before building the Rust server (not tested here).
 
@@ -278,7 +278,7 @@ Edit tool definitions with `scripts/tool-defs.mjs`, which rewrites the Swift and
 
 - [x] An empty Zen accessibility tree returns `error: unsupported:` and points at the `browser_*` tools. The Chrome end-to-end test passes when the native host is registered in Application Support and the server path is absolute
 - [x] `browser_fill` for ARIA comboboxes. [Design](docs/superpowers/specs/2026-11-23-aria-combobox-fill-design.md)
-- [ ] Signed release binaries, and publishing to npm as `deskhand-mcp` (`deskhand` on npm is an unrelated project)
+- [x] Release binaries, and publishing to npm as `deskhand-mcp` and to the MCP Registry (`deskhand` on npm is an unrelated project). The macOS build is ad-hoc signed, not notarized
 - [x] A Mozilla-signed Zen add-on, so it survives a Zen restart. [`firefox-extension/signed/`](firefox-extension/signed/)
 - [x] Keep the broker running between sessions. Agent tabs stay until the idle lease; `browser_preserve_tab` hands a tab to the user and the lease does not close it
 - [ ] Measure Windows and Linux on real desktops
