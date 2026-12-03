@@ -286,7 +286,7 @@ Edit tool definitions with `scripts/tool-defs.mjs`, which rewrites the Swift and
 
 ## Contributing
 
-Issues and pull requests are welcome at [all3n2601/deskhand-mcp](https://github.com/all3n2601/deskhand-mcp). Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Changes are made test-first; run the suites above before sending one.
+Issues and pull requests are welcome at [all3n2601/deskhand-mcp](https://github.com/all3n2601/deskhand-mcp). Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Changes are made test-first; run the suites above before sending one. More documentation is indexed in [docs/](docs/README.md), including [troubleshooting](docs/troubleshooting.md) and the [changelog](CHANGELOG.md). Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Credits and thanks
 
