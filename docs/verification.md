@@ -1,0 +1,27 @@
+# What was verified
+
+Everything the README states about behavior was built, run or read in the source. This page records what ran, when, and what did not. Where something was not checked, the README says so instead of repeating an older claim.
+
+The Zen timings in the README are from 28 November 2026, commit `8206eef`; the Chrome timings are from 3 December 2026, commit `2ce9eb2` (`scripts/bench.mjs`). The checks in this table were run again on 1 December 2026 on this Mac (macOS 27, Apple M4 Pro), except the rows that name 30 November.
+
+| Check | Result |
+| ----- | ------ |
+| `swift build -c release` | passes |
+| `cargo build --release` | passes (dead-code warnings: Windows and Linux code compiled on a Mac) |
+| `swift test` | 68 tests pass |
+| `cargo test --locked` | 212 pass |
+| `cargo fmt --check` | clean on 30 Nov 2026 |
+| `cargo clippy -D warnings` | fails on this Mac with dead-code errors in platform-gated code. CI runs clippy on Ubuntu and Windows only |
+| Tool parity, T3 wrapper, Zen page-script freshness, extension builder, `snapshot-cleanup`, `draft-preservation`, `bridge-peers` | pass |
+| `run_steps`, `broker`, `lifecycle-process`, `zen-bridge` (against the built binary) | pass |
+| Chrome extension tests (fake Chrome) | 106 pass |
+| Zen extension tests (fake Firefox) | pass |
+| `deskhand doctor` | Chrome and Zen extensions connected, version 0.11.0 |
+| `tools/list` | 55 tools (Swift), 51 (Rust) |
+| Strict mode, policy block, invalid policy, pointer and focus unchanged | behaved as described above |
+| `scripts/deep-tools.e2e.mjs` (live, TextEdit and Zen) | **85 pass** on 30 Nov 2026. Zen's empty accessibility tree is reported as unsupported and the test stops there |
+| `scripts/e2e-browser.mjs` (throwaway Chrome for Testing) | **20 pass** on 30 Nov 2026. The extension connects when the native-host manifest is in Chrome's real support directory and the server path is absolute |
+| Windows and Linux on real desktops | **not run** |
+| Install steps for Chrome and Zen from scratch | **not run** |
+
+See also [troubleshooting.md](troubleshooting.md) and the [changelog](../CHANGELOG.md).

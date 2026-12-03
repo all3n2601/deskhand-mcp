@@ -14,6 +14,7 @@ First release of Deskhand as its own project: published to npm as [`deskhand-mcp
 - **A Mozilla-signed Firefox add-on (built and tested on Zen).** It is signed as an unlisted add-on, so it survives browser restarts. A test fails CI if the signed file no longer matches `firefox-extension/`.
 - **A native-host log.** The Chrome native host writes why it started and why it exited to `native-host.log` in the support directory, so a disconnect can be explained.
 - **`browser_fill` for date, time, month, week and datetime-local inputs**, and for ARIA comboboxes. Checkboxes and radios are activated by click.
+- **`scripts/bench.mjs`**, a repeatable benchmark of the browser tools, concurrency and native-host recovery against a throwaway Chrome.
 - **Docs:** a code of conduct, this changelog, a docs index, a troubleshooting guide and a release guide.
 
 ### Changed
