@@ -72,9 +72,17 @@ Clippy on macOS reports `never used` warnings for code that only the Linux or Wi
 - Fill in the pull request template. Say what you tested and what you could not (for example, Linux or Windows paths you could not run locally).
 - Required checks: `cargo test (ubuntu-latest)`, `cargo test (windows-latest)`, `swift build (macOS)` and `extension tests and tool parity`. Fix a red check on the branch; do not retry until it passes by luck.
 
+## Releasing
+
+Maintainers cut releases as described in [docs/releasing.md](docs/releasing.md). User-visible changes get a line in [CHANGELOG.md](CHANGELOG.md) under the next version. [docs/README.md](docs/README.md) indexes the rest of the documentation.
+
 ## Reporting bugs and security issues
 
 Use the issue forms for bugs and feature requests. Do **not** open a public issue for a vulnerability; follow [SECURITY.md](SECURITY.md).
+
+## Code of conduct
+
+Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

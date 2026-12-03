@@ -72,7 +72,7 @@ Chrome and Zen health are read through the elected bridge owner, so running
 produce a false Zen disconnect while the broker worker owns the connection.
 
 An extension/server version mismatch means the unpacked Chrome extension or
-temporary Zen add-on needs to be reloaded. A stale direct worker process means
+the Zen add-on needs to be reloaded or updated. A stale direct worker process means
 a provider is still invoking the binary instead of
 `scripts/t3-only-deskhand-mcp.sh`.
 
@@ -80,7 +80,7 @@ a provider is still invoking the binary instead of
 
 1. Run `doctor` and act on its recommendations.
 2. Reload the unpacked Chrome extension in `chrome://extensions`.
-3. Reload the temporary Zen add-on in `about:debugging#/runtime/this-firefox`.
+3. Reload the Zen add-on. The signed add-on survives restarts and updates from a new `.xpi`; a temporary one loaded from `about:debugging#/runtime/this-firefox` has to be loaded again.
 4. Confirm every T3 provider MCP entry invokes the guarded wrapper and that no
    ordinary Codex/Claude registration invokes Deskhand directly.
 5. Restart T3 only when a permission grant or stale provider process requires

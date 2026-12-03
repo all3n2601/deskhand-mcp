@@ -2,3 +2,6 @@ macos/.build/
 windows-linux/target/
 dist/
 .DS_Store
+
+# Playwright MCP session output
+.playwright-mcp/
