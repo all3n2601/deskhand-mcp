@@ -2060,3 +2060,5 @@ html.reveal-ready .reveal.is-visible {
 
 /* the one command everyone copies: wrap it on a phone instead of hiding half of it */
 #hero-cmd { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#availability { margin-bottom: 2.25rem; }

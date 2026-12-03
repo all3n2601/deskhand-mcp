@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title>Deskhand MCP</title>
-  <meta name="description" content="Deskhand MCP is an MCP server that lets an AI agent use your computer while you keep using it. Build from source; nothing is published to npm yet.">
+  <meta name="description" content="Deskhand MCP is an MCP server that lets an AI agent use your computer while you keep using it. Run it with npx -y deskhand-mcp, or build from source. Version 0.11.0 is on npm, the MCP Registry and GitHub Releases.">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <script>
     (() => {
@@ -52,7 +52,7 @@
     <section id="top" class="hero reveal" aria-labelledby="hero-title">
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="hero-copy">
-        <a class="status-pill" href="#install"><span class="status-dot" aria-hidden="true"></span><span class="status-tag">Status</span> Build from source; no binaries yet.</a>
+        <a class="status-pill" href="#install"><span class="status-dot" aria-hidden="true"></span><span class="status-tag">Status</span> v0.11.0 is on npm, the MCP Registry and GitHub Releases.</a>
         <h1 id="hero-title"><span class="h1-line">Your agent uses the computer.</span> <span class="h1-line">You keep using it.</span></h1>
         <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server that reads accessibility trees and acts by element id.</p>
         <ul class="keys" aria-label="At a glance">
@@ -62,15 +62,15 @@
           <li><kbd>Apache-2.0</kbd></li>
         </ul>
         <div class="actions">
-          <a class="btn btn-primary" href="#install">Build from source</a>
+          <a class="btn btn-primary" href="#install">Install</a>
           <a class="btn btn-ghost" href="https://github.com/all3n2601/deskhand-mcp">View on GitHub</a>
         </div>
         <div class="command command-hero">
           <span class="cmd-sign" aria-hidden="true">$</span>
-          <pre id="hero-cmd"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
+          <pre id="hero-cmd"><code>claude mcp add deskhand -- npx -y deskhand-mcp</code></pre>
           <button type="button" class="copy" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
         </div>
-        <p class="fineprint">Replace <code>/path/to/deskhand</code> with the absolute path of the binary you built.</p>
+        <p class="fineprint">The first run downloads the release binary for your platform. Prefer to build it yourself? <a href="#install">Build from source</a>.</p>
       </div>
 
       <figure class="product" id="hero-shots">
@@ -531,11 +531,82 @@
     <section id="install" class="section reveal" aria-labelledby="install-title">
       <div class="section-head">
         <p class="label">Install</p>
-        <h2 id="install-title">Install: build from source</h2>
+        <h2 id="install-title">Install</h2>
         <p class="callout"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.8 21 19.5H3Z"/><path d="M12 10v4.2M12 17v.01"/></svg><span>Run it with <code>npx -y deskhand-mcp</code>, or build from source below. The <code>deskhand</code> package on npm is an unrelated project.</span></p>
       </div>
 
+      <div class="browsers" id="availability">
+        <h3>Where it is available</h3>
+        <div class="browser-grid">
+          <div class="browser-card">
+            <h4>npm <span class="tag">v0.11.0</span></h4>
+            <p><a href="https://www.npmjs.com/package/deskhand-mcp"><code>deskhand-mcp</code></a>. <code>npx -y deskhand-mcp</code> downloads the release binary for your platform and starts the server.</p>
+          </div>
+          <div class="browser-card">
+            <h4>MCP Registry <span class="tag">v0.11.0</span></h4>
+            <p>Listed as <code>io.github.all3n2601/deskhand-mcp</code>.</p>
+          </div>
+          <div class="browser-card">
+            <h4>GitHub Releases <span class="tag">v0.11.0</span></h4>
+            <p><a href="https://github.com/all3n2601/deskhand-mcp/releases/latest">Binaries for macOS (universal), Windows (x64) and Linux (x64, arm64)</a>, the Chrome extension, the signed Zen add-on, and <code>SHA256SUMS.txt</code>.</p>
+          </div>
+          <div class="browser-card">
+            <h4>Not available</h4>
+            <p>A notarized macOS build (it is ad-hoc signed), a Chrome Web Store listing, and a listed addons.mozilla.org page for Zen.</p>
+          </div>
+        </div>
+      </div>
+
       <ol class="stepper">
+        <li class="stepper-step">
+          <div class="stepper-head"><h3>Register</h3></div>
+          <div id="install-tabs" class="tabs">
+            <div class="tab-list" data-label="Agent to register with">
+              <button type="button" class="tab" id="tab-claude" data-panel="panel-claude">Claude Code</button>
+              <button type="button" class="tab" id="tab-codex" data-panel="panel-codex">Codex</button>
+              <button type="button" class="tab" id="tab-cursor" data-panel="panel-cursor">Cursor</button>
+            </div>
+            <div class="tab-panel" id="panel-claude">
+              <h4 class="tab-panel-title">Claude Code</h4>
+              <p>Add <code>--scope user</code> for every project.</p>
+              <div class="command">
+                <pre id="cmd-claude" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- npx -y deskhand-mcp</code></pre>
+                <button type="button" class="copy" data-copy="#cmd-claude" aria-label="Copy the Claude Code registration">Copy</button>
+              </div>
+            </div>
+            <div class="tab-panel" id="panel-codex">
+              <h4 class="tab-panel-title">Codex</h4>
+              <p><code>~/.codex/config.toml</code></p>
+              <div class="command">
+                <pre id="cmd-codex" tabindex="0" role="group" aria-label="Config: Codex registration, scrollable"><code>[mcp_servers.deskhand]
+command = "npx"
+args = ["-y", "deskhand-mcp"]</code></pre>
+                <button type="button" class="copy" data-copy="#cmd-codex" aria-label="Copy the Codex registration">Copy</button>
+              </div>
+            </div>
+            <div class="tab-panel" id="panel-cursor">
+              <h4 class="tab-panel-title">Cursor</h4>
+              <p><code>~/.cursor/mcp.json</code></p>
+              <div class="command">
+                <pre id="cmd-cursor" tabindex="0" role="group" aria-label="Config: Cursor registration, scrollable"><code>{ "mcpServers": { "deskhand": { "command": "npx", "args": ["-y", "deskhand-mcp"] } } }</code></pre>
+                <button type="button" class="copy" data-copy="#cmd-cursor" aria-label="Copy the Cursor registration">Copy</button>
+              </div>
+            </div>
+          </div>
+        </li>
+        <li class="stepper-step">
+          <div class="stepper-head"><h3>Grant permissions</h3><span class="tag">macOS</span></div>
+          <div class="command">
+            <pre id="cmd-permissions-npx" tabindex="0" role="group" aria-label="Command: permissions and doctor through npx, scrollable"><code>npx -y deskhand-mcp request-permissions   # Accessibility and Screen Recording
+npx -y deskhand-mcp doctor                # JSON report: permissions, bridges, extensions</code></pre>
+            <button type="button" class="copy" data-copy="#cmd-permissions-npx" aria-label="Copy the permission and doctor commands">Copy</button>
+          </div>
+        </li>
+      </ol>
+
+      <details class="evidence" id="build-from-source">
+        <summary>Build from source instead</summary>
+        <ol class="stepper">
         <li class="stepper-step">
           <div class="stepper-head"><h3>Build</h3></div>
           <div class="command">
@@ -558,41 +629,15 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
           </div>
         </li>
         <li class="stepper-step">
-          <div class="stepper-head"><h3>Register</h3></div>
-          <div id="install-tabs" class="tabs">
-            <div class="tab-list" data-label="Agent to register with">
-              <button type="button" class="tab" id="tab-claude" data-panel="panel-claude">Claude Code</button>
-              <button type="button" class="tab" id="tab-codex" data-panel="panel-codex">Codex</button>
-              <button type="button" class="tab" id="tab-cursor" data-panel="panel-cursor">Cursor</button>
-            </div>
-            <div class="tab-panel" id="panel-claude">
-              <h4 class="tab-panel-title">Claude Code</h4>
-              <p>Add <code>--scope user</code> for every project.</p>
-              <div class="command">
-                <pre id="cmd-claude" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
-                <button type="button" class="copy" data-copy="#cmd-claude" aria-label="Copy the Claude Code registration">Copy</button>
-              </div>
-            </div>
-            <div class="tab-panel" id="panel-codex">
-              <h4 class="tab-panel-title">Codex</h4>
-              <p><code>~/.codex/config.toml</code></p>
-              <div class="command">
-                <pre id="cmd-codex" tabindex="0" role="group" aria-label="Config: Codex registration, scrollable"><code>[mcp_servers.deskhand]
-command = "/path/to/deskhand"</code></pre>
-                <button type="button" class="copy" data-copy="#cmd-codex" aria-label="Copy the Codex registration">Copy</button>
-              </div>
-            </div>
-            <div class="tab-panel" id="panel-cursor">
-              <h4 class="tab-panel-title">Cursor</h4>
-              <p><code>~/.cursor/mcp.json</code></p>
-              <div class="command">
-                <pre id="cmd-cursor" tabindex="0" role="group" aria-label="Config: Cursor registration, scrollable"><code>{ "mcpServers": { "deskhand": { "command": "/path/to/deskhand" } } }</code></pre>
-                <button type="button" class="copy" data-copy="#cmd-cursor" aria-label="Copy the Cursor registration">Copy</button>
-              </div>
-            </div>
+          <div class="stepper-head"><h3>Register the binary you built</h3></div>
+          <div class="command">
+            <pre id="cmd-claude-built" tabindex="0" role="group" aria-label="Command: Claude Code registration of a built binary, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
+            <button type="button" class="copy" data-copy="#cmd-claude-built" aria-label="Copy the registration of a built binary">Copy</button>
           </div>
+          <p class="note">Use the absolute path of the binary. For Codex or Cursor, put that path in <code>command</code>.</p>
         </li>
-      </ol>
+        </ol>
+      </details>
 
       <div class="browsers">
         <h3>Chrome and Zen</h3>
@@ -600,21 +645,21 @@ command = "/path/to/deskhand"</code></pre>
           <div class="browser-card" data-area="Browser">
             <h4><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>Chrome</h4>
             <ol class="mini-steps">
-              <li>Load <code>chrome-extension/</code> unpacked</li>
-              <li><code>deskhand install-native-host</code></li>
+              <li>Download <code>deskhand-chrome-extension.zip</code> from <a href="https://github.com/all3n2601/deskhand-mcp/releases/latest">the release</a>, unzip it and load it unpacked</li>
+              <li><code>npx -y deskhand-mcp install-native-host</code></li>
             </ol>
             <details class="evidence">
               <summary>Other route</summary>
-              <p>Or <code>sh chrome-extension/install.sh</code>; <code>COMPUTER_USE_PATH</code> points it at the binary.</p>
+              <p>From a checkout: load <code>chrome-extension/</code> unpacked and run <code>deskhand install-native-host</code>, or <code>sh chrome-extension/install.sh</code>; <code>COMPUTER_USE_PATH</code> points it at the binary.</p>
             </details>
           </div>
           <div class="browser-card" data-area="Browser">
             <h4><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>Zen <span class="tag">macOS</span></h4>
             <ol class="mini-steps">
-              <li><code>deskhand install-native-host</code></li>
-              <li>Load <code>firefox-extension/manifest.json</code> from <code>about:debugging#/runtime/this-firefox</code></li>
+              <li><code>npx -y deskhand-mcp install-native-host</code></li>
+              <li>Install the Mozilla-signed <a href="https://github.com/all3n2601/deskhand-mcp/releases/latest/download/deskhand-zen-0.11.0.xpi">deskhand-zen-0.11.0.xpi</a>: drag it into Zen, or File ▸ Open File</li>
             </ol>
-            <p class="caveat">Temporary add-on: gone when Zen restarts. A permanent install needs a Mozilla-signed build, which does not exist yet.</p>
+            <p class="note">Signed as an unlisted add-on, so it survives Zen restarts.</p>
           </div>
         </div>
         <p class="note">Not re-run from scratch for the README. <a href="https://github.com/all3n2601/deskhand-mcp/blob/main/docs/browser-tools.md">More detail</a></p>
@@ -625,7 +670,7 @@ command = "/path/to/deskhand"</code></pre>
     <section id="faq" class="section reveal" aria-labelledby="faq-title">
       <div class="section-head">
         <p class="label">FAQ</p>
-        <h2 id="faq-title">Questions before you build it</h2>
+        <h2 id="faq-title">Questions before you install it</h2>
       </div>
       <div class="faq">
         <details class="qa">
@@ -740,11 +785,11 @@ command = "/path/to/deskhand"</code></pre>
       <h2 id="try-title">Try it on your own desk.</h2>
       <div class="command command-hero">
         <span class="cmd-sign" aria-hidden="true">$</span>
-        <pre id="cmd-cta" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- /path/to/deskhand</code></pre>
+        <pre id="cmd-cta" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- npx -y deskhand-mcp</code></pre>
         <button type="button" class="copy" data-copy="#cmd-cta" aria-label="Copy the claude mcp add command">Copy</button>
       </div>
       <div class="actions">
-        <a class="btn btn-primary" href="#install">Build from source</a>
+        <a class="btn btn-primary" href="#install">Install</a>
         <a class="btn btn-ghost" href="https://github.com/all3n2601/deskhand-mcp#readme">Read the README</a>
       </div>
     </section>
