@@ -211,14 +211,15 @@ func toolBrowserFormSnapshot(_ args: [String: Any]) -> String {
     case .success(let frameId):
         var params: [String: Any] = ["tabId": tabId]
         if let frameId { params["frameId"] = frameId }
-        if let zen = zenBrowserTool(args, "form_snapshot", params, describeFormSnapshot) { return zen }
-        return bridgeText(browserSessionCall("form_snapshot", withReturnState(params, args), args: args)) { payload in
-        var line = describeReadiness(payload) + describeFormSnapshot(payload)
-        if let snapshot = payload["snapshot"] as? [String: Any] {
-            line += "\n\npage after the action (earlier indices are no longer valid):\n" + describeSnapshot(snapshot)
+        let describe: ([String: Any]) -> String = { payload in
+            var line = describeReadiness(payload) + describeFormSnapshot(payload)
+            if let snapshot = payload["snapshot"] as? [String: Any] {
+                line += "\n\npage after the action (earlier indices are no longer valid):\n" + describeSnapshot(snapshot)
+            }
+            return line
         }
-        return line
-        }
+        if let zen = zenBrowserTool(args, "form_snapshot", params, describe) { return zen }
+        return bridgeText(browserSessionCall("form_snapshot", withReturnState(params, args), args: args), describe)
     }
 }
 
@@ -230,7 +231,7 @@ func toolBrowserFill(_ args: [String: Any]) -> String {
         let (tabId, snapshotId, entries, frameId) = validated
         var params: [String: Any] = ["tabId": tabId, "snapshotId": snapshotId, "entries": entries]
         if let frameId { params["frameId"] = frameId }
-        if let zen = zenBrowserTool(args, "fill", params, { describeFormFill($0, tabId: tabId) }) { return zen }
+        if let zen = zenBrowserTool(args, "fill", params, { withPageAfter(describeFormFill($0, tabId: tabId), $0) }) { return zen }
         return bridgeText(browserSessionCall("fill", withReturnState(params, args), args: args)) { payload in
             withPageAfter(describeFormFill(payload, tabId: tabId), payload)
         }

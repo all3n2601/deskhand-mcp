@@ -40,8 +40,12 @@ func zenBrowserCall(_ command: String, _ params: [String: Any], timeout: TimeInt
     switch BrowserBridge.shared.zenCall(command, params, timeout: timeout) {
     case .success(let result): return .success(result)
     case .failure(let message) where message.contains("not connected"):
-        return .failure("the Zen extension is not connected — install firefox-extension/ in Zen "
-            + "(README: Zen page capture), or use these tools without browser to drive Chrome")
+        return .failure("the Zen extension is not connected — check that Zen is running with the Deskhand Zen "
+            + "add-on enabled (about:addons) and that `deskhand install-native-host` has been run; it reconnects "
+            + "within seconds on its own. Without browser, these tools drive Chrome")
+    case .failure(let message) where message.hasPrefix("unknown command: "):
+        return .failure("the Deskhand Zen add-on installed in Zen is older than this server and does not know "
+            + "\(command) — install the latest deskhand-zen .xpi from the release, then retry")
     case .failure(let message): return .failure(message)
     case .link(let link): return .failure(BrowserBridge.shared.explain(command, [:], link))
     }
@@ -54,8 +58,34 @@ func zenBrowserTool(
 ) -> String? {
     switch args["browser"] as? String {
     case nil where args["browser"] == nil, "chrome": return nil
-    case "zen": return bridgeText(zenBrowserCall(command, params, timeout: timeout), describe)
+    case "zen":
+        // The Zen extension answers return_state and wait_for_selector the way
+        // Chrome's does, so pass them on and give the wait its own time.
+        var stateful = withReturnState(params, args)
+        // Zen keeps which session opened or took over each tab, so one task's
+        // browser_close_all_tabs leaves another's tabs open.
+        if ["open_tab", "click", "use_tab", "close_all_tabs"].contains(command) {
+            if let session = args["session_id"] as? String { stateful["sessionId"] = session }
+            stateful["clientId"] = mcpBrowserClientId
+        }
+        let waits = stateful["returnState"] != nil || stateful["waitForSelector"] != nil
+        // A Zen action can wait for a loading document (up to 5 s per page
+        // script) or wake an unloaded tab (up to 10 s), so allow more than
+        // Chrome's 20 s before calling it lost.
+        return bridgeText(zenBrowserCall(command, stateful, timeout: max(timeout, 40) + (waits ? 15 : 0)), describe)
     default: return "error: browser must be \"chrome\" or \"zen\""
+    }
+}
+
+/// How a Zen navigation ended, when it did not simply load: the extension
+/// waits for the new document, but only so long.
+func describeZenNavigation(_ payload: [String: Any]) -> String {
+    guard let navigation = payload["navigation"] as? [String: Any] else { return "" }
+    switch navigation["status"] as? String {
+    case "timeout": return " — the page was still loading after \((navigation["elapsedMs"] as? Int ?? 0) / 1000) s; snapshot again before acting"
+    case "failed": return " — the page did not load (\(navigation["error"] as? String ?? "load error"))"
+    case "stopped": return " — the navigation stopped without a new page (a download, an empty response, or the page cancelled it)"
+    default: return ""
     }
 }
 
@@ -102,7 +132,11 @@ func describeReadiness(_ payload: [String: Any]) -> String {
         // older than this server and silently ignored the new arguments; say so
         // rather than let the agent believe it waited or paged.
         let stale = payload["snapshot"] != nil || (payload["elements"] != nil && payload["total"] == nil)
-        return stale ? "note: the Chrome extension is older than this server, so wait_for_selector, offset and limit were ignored — update it and reload it at chrome://extensions.\n" : ""
+        guard stale else { return "" }
+        if payload["browser"] as? String == "zen" {
+            return "note: the Zen add-on is older than this server, so wait_for_selector, offset and limit were ignored — install the latest deskhand-zen .xpi.\n"
+        }
+        return "note: the Chrome extension is older than this server, so wait_for_selector, offset and limit were ignored — update it and reload it at chrome://extensions.\n"
     }
     let status = readiness["status"] as? String ?? "unknown"
     let condition = readiness["condition"] as? String ?? "unknown"
@@ -117,7 +151,8 @@ func describeReadiness(_ payload: [String: Any]) -> String {
 func toolBrowserOpenTab(_ args: [String: Any]) -> String {
     let url = (args["url"] as? String) ?? "about:blank"
     if let zen = zenBrowserTool(args, "open_tab", ["url": url], { payload in
-        "opened \(url) in a new background Zen tab (tab_id=\(payload["tabId"] as? Int ?? -1))"
+        withPageAfter("opened \(url) in a new background Zen tab (tab_id=\(payload["tabId"] as? Int ?? -1))"
+            + describeZenNavigation(payload), payload)
     }) { return zen }
     // The extension is the good path: it opens an inactive tab in a labelled
     // group inside the user's own signed-in Chrome. Without it, fall back to a

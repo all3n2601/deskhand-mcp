@@ -4,6 +4,20 @@ All notable changes to Deskhand. The format follows [Keep a Changelog](https://k
 
 Versions before 0.11.0 were released by the upstream project, [Munim Computer Use](https://github.com/munimtechnologies/munim-computer-use), which Deskhand is a modified version of. This file starts at the first Deskhand release.
 
+## [Unreleased]
+
+### Fixed
+
+- **Zen pages read and filled slowly.** Firefox runs extension scripts at `document_idle` by default, which holds each one about a second on any page still loading an image, ad or long poll. A form fill makes dozens of these calls. The Zen add-on now runs them at `document_end`; a form snapshot on such a page went from about 1000 ms to under 10 ms.
+- **"Zen does not let extensions read this page" right after a navigation.** `browser_navigate` and `browser_open_tab` returned before the new document existed, and a read in that gap got no answer from Firefox, which was reported as a protected page. They now return once the document is there (bounded at 10 s), and a reader waits up to 5 s for a loading tab. Firefox's own `NS_BINDING_ABORTED` before a commit is not reported as a failed load.
+- **A link the agent clicked in Zen took over the user's screen.** A `target=_blank` tab opened in front and was not the agent's, so it could not be read or closed. It is now the agent's tab, and the user's selected tab is put back.
+- **Calls failed during the seconds after the MCP server restarted.** While Zen is running, the server now waits up to 5 s for the add-on to reconnect after it starts or after a drop; the add-on retries at least every 4 s.
+
+### Added
+
+- **Zen:** comboboxes in `browser_fill`; `browser_screenshot` of any tab, background ones included; `browser_hover`; `browser_select_option`; `browser_close_all_tabs`; `return_state` and `wait_for_selector` on actions; loading unloaded tabs the agent owns or was handed. Without an update the add-on says it is older than the server.
+- **Zen:** the add-on reconnects with backoff (0.5 s, doubling to 4 s) and stops quick retries when the native host is not installed. Zen agent tabs are scoped per MCP process and `session_id`, as in Chrome, so one task's `browser_close_all_tabs` leaves another's tabs open. `scripts/zen-e2e.mjs` checks all of this in a headless Zen.
+
 ## [0.11.0] - 2026-12-02
 
 First release of Deskhand as its own project: published to npm as [`deskhand-mcp`](https://www.npmjs.com/package/deskhand-mcp) and to the MCP Registry as `io.github.all3n2601/deskhand-mcp`, with binaries for macOS (universal), Windows (x64) and Linux (x64, arm64).

@@ -17,8 +17,9 @@
 //     browser_form_snapshot, browser_open_tab, browser_navigate, browser_type,
 //     browser_fill, browser_close_tab, browser_click,
 //     browser_upload_file, browser_press_key, browser_use_tab,
-//     browser_release_tab, browser_frames and
-//     browser_request_credentials — macOS only (the Zen extension bridge).
+//     browser_release_tab, browser_frames, browser_request_credentials,
+//     browser_screenshot, browser_select_option, browser_hover and
+//     browser_close_all_tabs — macOS only (the Zen extension bridge).
 //
 // Usage: node scripts/check-tool-parity.mjs   (exit 1 on any mismatch)
 import { readFileSync } from "node:fs";
@@ -49,6 +50,10 @@ const ALLOWED_EXTRAS = {
     ["browser_release_tab", "browser"],
     ["browser_frames", "browser"],
     ["browser_request_credentials", "browser"],
+    ["browser_screenshot", "browser"],
+    ["browser_select_option", "browser"],
+    ["browser_hover", "browser"],
+    ["browser_close_all_tabs", "browser"],
   ],
   rust: [["activate_app", "window_id"]],
 };

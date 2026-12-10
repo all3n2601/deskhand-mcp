@@ -1206,7 +1206,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_frames",
-        "description": "List embedded frames in one of the agent's tabs. Returns frame_id, accessible title, origin and path with query and fragment removed. supported is true only for an inspectable same-origin document, including same-origin srcdoc. Cross-origin, opaque-origin, closed-shadow, detached and loading frames are listed as unsupported and are not inspected. Does not click, fill, upload or use coordinates. Pass a supported frame_id to browser_form_snapshot. File upload inside a frame is unsupported. Chrome debugging bridge only; the Zen/Firefox capture extension does not implement this route. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
+        "description": "List embedded frames in one of the agent's tabs. Returns frame_id, accessible title, origin and path with query and fragment removed. supported is true only for an inspectable same-origin document, including same-origin srcdoc. Cross-origin, opaque-origin, closed-shadow, detached and loading frames are listed as unsupported and are not inspected. Does not click, fill, upload or use coordinates. Pass a supported frame_id to browser_form_snapshot. File upload inside a frame is unsupported. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1238,7 +1238,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_form_snapshot",
-        "description": "Read compact form fields in one of the agent's tabs. Returns snapshot_id plus each field's accessible name from its label or aria-labelledby, kept separate from its value, with type, required, checked, invalid, options and validation message. Omits coordinates, unrelated links and every secret value. Indices belong to this form snapshot only, not browser_snapshot. Without frame_id, reads the top-level document and reports embedded frames instead of inspecting them. Pass frame_id from browser_frames to read one inspectable same-origin frame, including same-origin srcdoc; that snapshot cannot fill the top-level document or a sibling. Cross-origin, opaque-origin and closed-shadow frames are unsupported. Custom widgets are marked unsupported. File upload inside a frame is unsupported. Pass snapshot_id to browser_fill. Chrome debugging bridge only; the Zen/Firefox capture extension does not implement this route. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
+        "description": "Read compact form fields in one of the agent's tabs. Returns snapshot_id plus each field's accessible name from its label or aria-labelledby, kept separate from its value, with type, required, checked, invalid, options and validation message. Omits coordinates, unrelated links and every secret value. Indices belong to this form snapshot only, not browser_snapshot. Without frame_id, reads the top-level document and reports embedded frames instead of inspecting them. Pass frame_id from browser_frames to read one inspectable same-origin frame, including same-origin srcdoc; that snapshot cannot fill the top-level document or a sibling. Cross-origin, opaque-origin and closed-shadow frames are unsupported. Custom widgets are marked unsupported. File upload inside a frame is unsupported. Pass snapshot_id to browser_fill. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1340,10 +1340,15 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_screenshot",
-        "description": "See one of the agent's tabs as an image while it stays in the background: the visible part of the page as Chrome renders it for that tab alone. The tab is not selected, its window is not raised, and the screen is not captured. The result text gives the page size in CSS pixels, which is the space browser_click x and y use. Read-only. Zen is unsupported.",
+        "description": "See one of the agent's tabs as an image while it stays in the background: the visible part of the page as Chrome renders it for that tab alone. The tab is not selected, its window is not raised, and the screen is not captured. The result text gives the page size in CSS pixels, which is the space browser_click x and y use. Read-only.",
         "inputSchema": [
             "type": "object",
             "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\"; it captures a background Zen tab too, and Zen clicks take a browser_snapshot index, not x and y.",
+                ],
                 "session_id": [
                     "type": "string",
                     "minLength": 1,
@@ -1427,10 +1432,15 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_select_option",
-        "description": "Choose an option of a native select in one of the agent's tabs, by the select's browser_snapshot index and the option's value or visible label. Chrome draws that dropdown outside the page, so browser_snapshot and browser_click cannot reach the option. The selection changes and the page gets input and change events only when the choice changed. A label matches the whole option, ignoring case only when nothing matched exactly. Several values are allowed only on a select with multiple. A missing or disabled option changes nothing and the error lists the options. Works in a background tab. A custom dropdown is still opened with browser_click. Zen is unsupported.",
+        "description": "Choose an option of a native select in one of the agent's tabs, by the select's browser_snapshot index and the option's value or visible label. Chrome draws that dropdown outside the page, so browser_snapshot and browser_click cannot reach the option. The selection changes and the page gets input and change events only when the choice changed. A label matches the whole option, ignoring case only when nothing matched exactly. Several values are allowed only on a select with multiple. A missing or disabled option changes nothing and the error lists the options. Works in a background tab. A custom dropdown is still opened with browser_click.",
         "inputSchema": [
             "type": "object",
             "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
                 "session_id": [
                     "type": "string",
                     "minLength": 1,
@@ -1468,10 +1478,15 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_hover",
-        "description": "Rest the agent's pointer on an element in one of the agent's tabs, by its browser_snapshot index, so a menu or tooltip that appears on hover can open. Nothing is pressed. In a tab Chrome is showing, this is a real mouse move and CSS :hover applies. In a background tab the move is delivered as page events, so hover listeners run and CSS :hover does not. If another element covers the target, the call fails and names that. Zen is unsupported.",
+        "description": "Rest the agent's pointer on an element in one of the agent's tabs, by its browser_snapshot index, so a menu or tooltip that appears on hover can open. Nothing is pressed. In a tab Chrome is showing, this is a real mouse move and CSS :hover applies. In a background tab the move is delivered as page events, so hover listeners run and CSS :hover does not. If another element covers the target, the call fails and names that.",
         "inputSchema": [
             "type": "object",
             "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\"; it cannot send real mouse input, so the hover is page events and CSS :hover does not apply.",
+                ],
                 "session_id": [
                     "type": "string",
                     "minLength": 1,
@@ -1619,7 +1634,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_fill",
-        "description": "Replace independent ordinary fields in one of the agent's tabs. Requires snapshot_id and field indices from browser_form_snapshot for that same tab and document. Pass the same frame_id when that snapshot was taken in a frame. A top-level snapshot cannot fill a frame, and one frame's snapshot cannot fill a sibling. The whole plan is validated before anything changes: ownership, the committed parent page, child origin policy, frame and document identity, snapshot identity, duplicate indices, radio and select options, and password, code, file or submit controls. Navigating or replacing the frame after the snapshot is refused before mutation. Supported fields are replaced with the native value or checked setter and input/change events, then read back. Does not press Enter or submit. Stops when the structure changes, a new dependent control appears, a value is not retained, or the outcome is unknown. Earlier fields stay as set and are not rolled back; take a new browser_form_snapshot before filling anything else. Custom widgets and file upload inside a frame are unsupported. Chrome debugging bridge only. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
+        "description": "Replace independent ordinary fields in one of the agent's tabs. Requires snapshot_id and field indices from browser_form_snapshot for that same tab and document. Pass the same frame_id when that snapshot was taken in a frame. A top-level snapshot cannot fill a frame, and one frame's snapshot cannot fill a sibling. The whole plan is validated before anything changes: ownership, the committed parent page, child origin policy, frame and document identity, snapshot identity, duplicate indices, radio and select options, and password, code, file or submit controls. Navigating or replacing the frame after the snapshot is refused before mutation. Supported fields are replaced with the native value or checked setter and input/change events, then read back. Does not press Enter or submit. Stops when the structure changes, a new dependent control appears, a value is not retained, or the outcome is unknown. Earlier fields stay as set and are not rolled back; take a new browser_form_snapshot before filling anything else. Custom widgets and file upload inside a frame are unsupported. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1698,7 +1713,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_upload_file",
-        "description": "Chrome debugging bridge only; the Zen/Firefox capture extension does not implement this route. Attach local files to a file input in one of the agent's tabs using the browser debugging protocol, without opening the system file picker or fabricating File objects. Pick the input by its index from browser_snapshot (inputs show as input[file], including styled hidden ones). Pass absolute readable file paths on this machine; the MCP server validates them before the extension attaches them. This confirms the input received the file(s) (selected), not that the website finished uploading or accepted them. Does not submit the form — click the page's upload or submit control yourself after verifying with browser_snapshot. Prefer this over clicking a file input when you already know the exact path. Requires a fresh snapshot of the same committed document. Captures selection event metadata, including when the page clears the input. attachment_unverified means attachment was attempted: inspect before retrying. Post-state errors do not undo a selected result.",
+        "description": "Attach local files to a file input in one of the agent's tabs using the browser debugging protocol, without opening the system file picker or fabricating File objects. Pick the input by its index from browser_snapshot (inputs show as input[file], including styled hidden ones). Pass absolute readable file paths on this machine; the MCP server validates them before the extension attaches them. This confirms the input received the file(s) (selected), not that the website finished uploading or accepted them. Does not submit the form — click the page's upload or submit control yourself after verifying with browser_snapshot. Prefer this over clicking a file input when you already know the exact path. Requires a fresh snapshot of the same committed document. Captures selection event metadata, including when the page clears the input. attachment_unverified means attachment was attempted: inspect before retrying. Post-state errors do not undo a selected result.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1876,6 +1891,11 @@ let toolDefs: [[String: Any]] = [
         "inputSchema": [
             "type": "object",
             "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to clean up: \"chrome\" (default) or \"zen\". In Zen, closes the tabs Deskhand opened there and releases the tabs it took over with browser_use_tab.",
+                ],
                 "session_id": [
                     "type": "string",
                     "minLength": 1,

@@ -21,6 +21,7 @@ The Zen timings in the README are from 28 November 2026, commit `8206eef`; the C
 | Strict mode, policy block, invalid policy, pointer and focus unchanged | behaved as described above |
 | `scripts/deep-tools.e2e.mjs` (live, TextEdit and Zen) | **85 pass** on 30 Nov 2026. Zen's empty accessibility tree is reported as unsupported and the test stops there |
 | `scripts/e2e-browser.mjs` (throwaway Chrome for Testing) | **20 pass** on 30 Nov 2026. The extension connects when the native-host manifest is in Chrome's real support directory and the server path is absolute |
+| `scripts/zen-e2e.mjs` (headless Zen, throwaway profile, add-on loaded over WebDriver BiDi) | **9 pass** on 9 Dec 2026 (Zen 1.25b): reads on a loading page, navigate with `return_state`, combobox fill, `select_option`, hover, background screenshot, a `target=_blank` click, unloaded tabs, first call after a server restart, `close_all_tabs`. Against the 0.11.0 add-on it fails on the first timing check (a read took 1004 ms) |
 | Windows and Linux on real desktops | **not run** |
 | Install steps for Chrome and Zen from scratch | **not run** |
 

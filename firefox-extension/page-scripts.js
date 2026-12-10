@@ -4,6 +4,7 @@
 const SNAPSHOT_JS = "((options = {}) => {\n  const offset = options.offset ?? 0;\n  const limit = options.limit ?? 250;\n  const out = [];\n  const uploadIdentity = { nonce: Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'), url: location.href.split('#')[0] };\n  const uploadNodes = new Map();\n  document.__deskhandUploadSnapshot = { ...uploadIdentity, nodes: uploadNodes };\n  const sel = 'a,button,input,textarea,select,cfc-select,mat-option,[role=button],[role=link],[role=textbox],[role=combobox],[role=listbox],[role=option],[role=menu],[role=menuitem],[aria-haspopup],[contenteditable=true],summary';\n  let i = 0;\n  const dom = (function pageDomInPage() {\n  // Matches in a document, shadow root or element, then in every open shadow\n  // root inside it, nested ones included.\n  const queryAll = (root, selector) => {\n    const out = [...root.querySelectorAll(selector)];\n    const visit = (scope) => {\n      for (const el of scope.querySelectorAll(\"*\")) {\n        if (!el.shadowRoot) continue;\n        out.push(...el.shadowRoot.querySelectorAll(selector));\n        visit(el.shadowRoot);\n      }\n    };\n    if (root.shadowRoot) {\n      out.push(...root.shadowRoot.querySelectorAll(selector));\n      visit(root.shadowRoot);\n    }\n    visit(root);\n    return out;\n  };\n  const parent = (node) => node.assignedSlot || node.parentElement || node.parentNode?.host || null;\n  // Whether `node` renders inside `ancestor`, across shadow boundaries and slots.\n  const contains = (ancestor, node) => {\n    if (!ancestor || !node) return false;\n    if (ancestor.contains(node)) return true;\n    for (let at = parent(node); at; at = parent(at)) if (at === ancestor) return true;\n    return false;\n  };\n  // Everything painted at a point, topmost first, with each shadow host's\n  // own painted content ahead of the host itself.\n  const stack = (x, y) => {\n    const expand = (root) => {\n      const out = [];\n      for (const el of root.elementsFromPoint(x, y) || []) {\n        if (root !== document && el.getRootNode() !== root) continue;\n        if (el.shadowRoot && el.shadowRoot !== root) out.push(...expand(el.shadowRoot));\n        out.push(el);\n      }\n      return out;\n    };\n    return expand(document);\n  };\n  // The element a press at a point would land on, not its shadow host.\n  const hit = (x, y) => {\n    let at = document.elementFromPoint(x, y);\n    while (at?.shadowRoot) {\n      const inner = at.shadowRoot.elementFromPoint(x, y);\n      if (!inner || inner === at || inner.getRootNode() !== at.shadowRoot) break;\n      at = inner;\n    }\n    return at;\n  };\n  const byIndex = (index) => queryAll(document, '[data-cu-idx=\"' + index + '\"]')[0] || null;\n  const byId = (from, id) => from.getRootNode().getElementById?.(id) || document.getElementById(id);\n  return { queryAll, contains, stack, hit, byIndex, byId };\n})();\n  // Clear the previous snapshot's indices first. An element hidden since then\n  // would otherwise keep its old number, and querySelector, which returns the\n  // first match, could send a click or a credential fill to it instead.\n  for (const old of dom.queryAll(document, '[data-cu-idx]')) old.removeAttribute('data-cu-idx');\n  // Accessibility-hidden/inert ancestors are not actionable. Do not use viewport\n  // intersection here: indexed click scrolls reachable offscreen controls into view.\n  const visible = function isElementVisibleInPage(el) {\n  const r = el.getBoundingClientRect();\n  if (r.width < 2 || r.height < 2) return false;\n  // Styled labels often use transparent native controls as real hit targets.\n  // Do not extend this exception to containers: a faded-out dialog is not ready.\n  const transparentControl = el.matches('input,button,select,textarea');\n  let escapedInert = false;\n  // Walk the flat tree (slot, then shadow host), so a hidden host or a hidden\n  // slot hides the shadow content and slotted children it renders.\n  for (let node = el; node; node = node.assignedSlot || node.parentElement || node.parentNode?.host || null) {\n    if (node.hidden || node.getAttribute(\"aria-hidden\")?.toLowerCase() === \"true\") return false;\n    if (node.inert && !escapedInert) return false;\n    // Native showModal() escapes ancestor inertness, not its own inert subtrees.\n    if (node.matches(\"dialog:modal\")) escapedInert = true;\n    const style = getComputedStyle(node);\n    if (style.display === \"none\" || style.contentVisibility === \"hidden\" ||\n        (Number(style.opacity) === 0 && (node !== el || !transparentControl))) return false;\n  }\n  const style = getComputedStyle(el);\n  return style.visibility !== \"hidden\" && style.visibility !== \"collapse\";\n};\n  // A dialog wrapper can have no box of its own while its content fills the\n  // window (Fluent UI). Measure, and judge visible, by the first sized descendant.\n  const drawn = new Map();\n  const drawnOf = (dialog) => {\n    if (drawn.has(dialog)) return drawn.get(dialog);\n    let at = { el: dialog, r: dialog.getBoundingClientRect() };\n    if (at.r.width < 2 || at.r.height < 2) {\n      for (const inner of dom.queryAll(dialog, '*')) {\n        const r = inner.getBoundingClientRect();\n        if (r.width >= 2 && r.height >= 2) { at = { el: inner, r }; break; }\n      }\n    }\n    drawn.set(dialog, at);\n    return at;\n  };\n  // A control drawn only as a picture has no text. Name it from an image alt,\n  // an SVG title, or a label inside it, so a logo-only choice is not blank.\n  const pictureName = (el) => {\n    let looked = 0;\n    for (const inner of dom.queryAll(el, 'img[alt],svg title,[aria-label],[title]')) {\n      if (++looked > 20) break;\n      const shown = inner.localName === 'title' ? inner.closest('svg') : inner;\n      if (!shown || !visible(shown)) continue;\n      const name = (inner.localName === 'title' ? inner.textContent\n        : inner.getAttribute('aria-label') || inner.getAttribute('alt') || inner.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();\n      if (name) return name;\n    }\n    return '';\n  };\n  // Native modal dialogs live in Chrome's top layer, above ordinary z-indexes.\n  // For custom dialogs, use paint order at their visible centre, not DOM order\n  // or raw z-index (which is only meaningful inside a stacking context).\n  // Modeless native dialogs and explicit aria-modal=false keep page controls.\n  const dialogs = Array.from(dom.queryAll(document, 'dialog:modal,[role=dialog]:not([aria-modal=false i]),[role=alertdialog]:not([aria-modal=false i]),[aria-modal=true i]')).filter((dialog) => {\n    if (!visible(drawnOf(dialog).el)) return false;\n    if (dialog.matches('dialog:modal,[aria-modal=true i]')) return true;\n    // An implicit ARIA dialog is not automatically modal. Preserve full-page\n    // overlays, but never let a corner widget or bottom banner hide the page.\n    const x = innerWidth / 2, y = innerHeight / 2;\n    const r = drawnOf(dialog).r;\n    if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return false;\n    const painted = dom.stack(x, y);\n    return !painted.length || dom.contains(dialog, painted[0]);\n  });\n  const native = dialogs.filter((dialog) => dialog.matches(':modal'));\n  // Keep nested custom dialogs inside the native top layer eligible too.\n  const candidates = dialogs.filter((dialog) => !native.length || native.some((layer) => dom.contains(layer, dialog))).reverse();\n  let modal = null;\n  for (const candidate of candidates) {\n    const r = drawnOf(candidate).r;\n    const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);\n    const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);\n    if (left >= right || top >= bottom) continue;\n    const painted = dom.stack((left + right) / 2, (top + bottom) / 2);\n    // The first dialog in the hit-test stack wins, including nested dialogs.\n    for (const hit of painted) {\n      const owner = candidates.find((dialog) => dom.contains(dialog, hit));\n      if (owner) { modal = owner; break; }\n    }\n    if (modal) break;\n  }\n  // A background tab can lack a hit-test stack. Keep its visible dialog usable\n  // rather than falling back to the background document and losing it again.\n  if (!modal) modal = candidates.find((dialog) => {\n    const r = drawnOf(dialog).r;\n    return r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;\n  }) || null;\n  // A select, combobox or menu inside the modal often renders its options in a\n  // portal at the end of <body>, outside the dialog. Those stay in scope: roots\n  // the modal's controls point at (aria-controls/aria-owns), open popovers, and\n  // any control painted on top of the modal: inside the modal's rectangle, and\n  // the topmost element at its own centre.\n  const floating = [];\n  if (modal) {\n    for (const owner of dom.queryAll(modal, '[aria-controls],[aria-owns]')) {\n      const ids = ((owner.getAttribute('aria-controls') || '') + ' ' + (owner.getAttribute('aria-owns') || '')).split(/\\s+/);\n      for (const id of ids) {\n        const root = id && dom.byId(owner, id);\n        if (root && !dom.contains(modal, root)) floating.push(root);\n      }\n    }\n    try {\n      for (const pop of dom.queryAll(document, ':popover-open')) {\n        if (!dom.contains(modal, pop) && !dom.contains(pop, modal)) floating.push(pop);\n      }\n    } catch {}\n  }\n  const bounds = modal ? drawnOf(modal).r : null;\n  const inScope = (el) => {\n    if (!modal || dom.contains(modal, el)) return true;\n    if (floating.some((root) => dom.contains(root, el))) return true;\n    const r = el.getBoundingClientRect();\n    const x = r.left + r.width / 2, y = r.top + r.height / 2;\n    if (x < Math.max(0, bounds.left) || y < Math.max(0, bounds.top) ||\n        x >= Math.min(innerWidth, bounds.right) || y >= Math.min(innerHeight, bounds.bottom)) return false;\n    const hit = dom.hit(x, y);\n    return !!hit && (hit === el || dom.contains(el, hit));\n  };\n  let frames = 0;\n  for (const el of dom.queryAll(document, sel + ',iframe,frame')) {\n    // Hidden native file controls are deliberately exposed for attachment only;\n    // click still applies ordinary visibility/hit-target checks.\n    const fileInput = el.matches('input[type=\"file\"]') && !el.disabled;\n    let uploadOnly = fileInput;\n    if (uploadOnly) {\n      let escapedInert = false;\n      for (let node = el; node; node = node.assignedSlot || node.parentElement || node.parentNode?.host || null) {\n        if ((node.inert && !escapedInert) || (node !== el && (node.hidden || getComputedStyle(node).display === 'none'))) {\n          uploadOnly = false; break;\n        }\n        if (node.matches('dialog:modal')) escapedInert = true;\n      }\n    }\n    if (!inScope(el) || (!visible(el) && !uploadOnly)) continue;\n    // A frame's controls are its own document's, which this does not search.\n    // Count the ones big enough to hold a form, not tracking pixels or ads.\n    if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {\n      const r = el.getBoundingClientRect();\n      if (r.width >= 100 && r.height >= 40) frames++;\n      continue;\n    }\n    const index = i++;\n    // Tag the full selected scope so indices stay global and earlier pages remain\n    // actionable when paging an unchanged UI. Only label/serialize this page.\n    el.setAttribute('data-cu-idx', String(index));\n    if (fileInput) uploadNodes.set(index, el);\n    if (index < offset || index >= offset + limit) continue;\n    const r = el.getBoundingClientRect();\n    // A password field's value is the secret itself: never let it reach the\n    // model as a label (browser_request_credentials fills these instead).\n    const secret = (el.tagName === 'INPUT' && el.type === 'password') || (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/).some(token => ['current-password','new-password','one-time-code','cc-csc'].includes(token));\n    const label = (el.getAttribute('aria-label') || (fileInput ? Array.from(el.labels || [], l => l.innerText).join(' ') : '') || (secret ? '' : el.innerText) || (secret || fileInput ? '' : el.value) ||\n                   el.getAttribute('title') || el.getAttribute('placeholder') || pictureName(el) || '')\n                  .replace(/\\s+/g, ' ').trim().slice(0, 90);\n    const kind = el.tagName === 'INPUT' && el.type && el.type !== 'text' ? '[' + el.type + ']' : '';\n    const row = {\n      i: index,\n      tag: el.tagName.toLowerCase() + kind,\n      label,\n      x: Math.round(r.left + r.width / 2),\n      y: Math.round(r.top + r.height / 2),\n      inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth,\n    };\n    if (el.tagName === 'INPUT' && el.type === 'file') {\n      row.fileInput = true;\n      row.multiple = !!el.multiple;\n      if (el.accept) row.accept = el.accept;\n      row.selectedCount = el.files ? el.files.length : 0;\n    }\n    out.push(row);\n  }\n  const end = Math.min(i, offset + out.length);\n  return { title: document.title, url: location.href, elements: out,\n    scope: modal ? 'modal' : 'page', total: i, offset, limit, frames, uploadIdentity,\n    truncated: end < i, nextOffset: end < i ? end : null };\n})()";
 const READ_DEFAULT_CHARS = 20000;
 const READ_MAX_CHARS = 200000;
+const SELECT_MAX_VALUES = 100;
 const PROMPT_PAGE = "prompt.html";
 const PROMPT_TIMEOUT_MS = 120000;
 const CREDENTIAL_KINDS = ["username","email","password","code","text"];
@@ -82,6 +83,64 @@ const UPLOAD_OBJECT_JS = (index, identity) => `(() => {
   const el = matches[0];
   if (state.nodes.get(${index}) !== el || !el.isConnected || el.tagName !== 'INPUT' || el.type !== 'file' || el.disabled) return null;
   return el;
+})()`;
+const HOVER_EVENTS_JS = (index) => `(() => {
+  const el = (${pageDomInPage.toString()})().byIndex(${index});
+  if (!el) return { ok: false, reason: 'element ${index} is no longer on the page' };
+  const r = el.getBoundingClientRect();
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  const base = { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button: 0, buttons: 0 };
+  const pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1 };
+  const fire = (Type, type, init) => el.dispatchEvent(new Type(type, { ...base, ...init }));
+  fire(PointerEvent, 'pointerover', pointer);
+  fire(PointerEvent, 'pointerenter', { ...pointer, bubbles: false, cancelable: false });
+  fire(MouseEvent, 'mouseover', {});
+  fire(MouseEvent, 'mouseenter', { bubbles: false, cancelable: false });
+  fire(PointerEvent, 'pointermove', pointer);
+  fire(MouseEvent, 'mousemove', {});
+  return { ok: true };
+})()`;
+const SELECT_OPTION_JS = (index, wanted) => `(() => {
+  const dom = (${pageDomInPage.toString()})();
+  const el = dom.byIndex(${index});
+  if (!el) return { ok: false, reason: 'element ${index} is no longer on the page — call browser_snapshot again' };
+  const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
+  if (el.tagName !== 'SELECT') {
+    const role = el.getAttribute('role');
+    return { ok: false, reason: 'element ${index} is ' + el.tagName.toLowerCase() + (role ? '[role=' + role + ']' : '') +
+      ', not a native select. A custom dropdown is opened with browser_click, then its option is clicked' };
+  }
+  if (el.matches(':disabled')) return { ok: false, reason: 'element ${index} is disabled' };
+  const wanted = ${JSON.stringify(wanted)};
+  if (wanted.length > 1 && !el.multiple) {
+    return { ok: false, reason: 'element ${index} takes one choice (it has no multiple attribute) and ' + wanted.length + ' were given' };
+  }
+  const options = [...el.options];
+  const label = (option) => clean(option.label || option.text);
+  const pick = (value) => options.find((option) => option.value === value) ||
+    options.find((option) => label(option) === clean(value)) ||
+    options.find((option) => label(option).toLowerCase() === clean(value).toLowerCase());
+  const listed = () => options.slice(0, 40).map((option) => ({ value: option.value, label: label(option), disabled: option.disabled }));
+  const chosen = [];
+  const missing = [];
+  for (const value of wanted) {
+    const option = pick(value);
+    if (!option) missing.push(value);
+    else if (option.disabled) return { ok: false, reason: 'option "' + label(option) + '" of element ${index} is disabled' };
+    else if (!chosen.includes(option)) chosen.push(option);
+  }
+  if (missing.length) return { ok: false, missing, options: listed(), more: Math.max(0, options.length - 40) };
+  const before = options.map((option) => option.selected);
+  if (el.multiple) for (const option of options) option.selected = chosen.includes(option);
+  else chosen[0].selected = true;
+  const changed = options.some((option, at) => option.selected !== before[at]);
+  if (changed) {
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const name = clean(el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.getAttribute('name') || el.id).slice(0, 60);
+  return { ok: true, tag: 'select', label: name, changed, selected: [...el.selectedOptions].map(label) };
 })()`;
 
 function readPageInPage(includeLinks, dom) {
@@ -731,6 +790,21 @@ function fillFieldsInPage(entries, dom) {
   return { filled, missing };
 }
 
+function visibleSelectorInPage(selector, visible, dom) {
+  let matches;
+  try {
+    matches = dom.queryAll(document, selector);
+  } catch {
+    return { error: "invalid CSS selector" };
+  }
+  if (matches.some(visible)) return { met: true };
+  const frames = dom.queryAll(document, "iframe,frame").filter((frame) => {
+    const r = frame.getBoundingClientRect();
+    return r.width >= 100 && r.height >= 40 && visible(frame);
+  }).length;
+  return { met: false, frames };
+}
+
 function siteRule(rules, url) {
   if (!Array.isArray(rules) || rules.length === 0) return "allow";
   let host;
@@ -1007,6 +1081,55 @@ async function evaluateValue(tabId, expression, failure) {
 
 function describeTarget(index, { tag, label }) {
   return `[${index}] ${tag}${label ? ` "${label}"` : ""}`;
+}
+
+function validateReadiness(p, action = false) {
+  if (p.waitForSelector === undefined && p.waitTimeoutMs === undefined) return;
+  if (typeof p.waitForSelector !== "string" || !p.waitForSelector.trim() || p.waitForSelector.length > 2000) {
+    throw new Error("wait_for_selector must be a nonempty CSS selector (at most 2000 characters)");
+  }
+  if (testsValueAttribute(p.waitForSelector)) {
+    throw new Error("wait_for_selector cannot test an element's value attribute");
+  }
+  if (action && p.returnState !== true) throw new Error("wait_for_selector requires return_state=true on actions");
+  if (p.waitTimeoutMs !== undefined && (!Number.isInteger(p.waitTimeoutMs) || p.waitTimeoutMs < 0 || p.waitTimeoutMs > 10000)) {
+    throw new Error("wait_timeout_ms must be an integer from 0 to 10000");
+  }
+}
+
+function testsValueAttribute(selector) {
+  const plain = selector
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?/g, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+    })
+    .replace(/\\([\s\S])/g, "$1");
+  return /\[\s*(?:[\w*-]*\|)?value\s*(?:[~|^$*]?=|\])/i.test(plain);
+}
+
+async function selectOption(tabId, index, values) {
+  if (!Number.isInteger(index) || index < 0) {
+    throw new Error("index must be an element index from browser_snapshot");
+  }
+  const wanted = typeof values === "string" ? [values] : values;
+  if (!Array.isArray(wanted) || wanted.length === 0 || wanted.length > SELECT_MAX_VALUES ||
+      !wanted.every((value) => typeof value === "string")) {
+    throw new Error(`values must list 1 to ${SELECT_MAX_VALUES} option values or labels, as strings`);
+  }
+  const result = await evaluateValue(tabId, SELECT_OPTION_JS(index, wanted), "select failed");
+  if (!result.ok && result.missing) {
+    const options = (result.options || [])
+      .map((option) => `"${option.label}"${option.value !== option.label ? ` (value "${option.value}")` : ""}${option.disabled ? " disabled" : ""}`)
+      .join(", ");
+    throw new Error(
+      `nothing chosen: element ${index} has no option ${result.missing.map((value) => JSON.stringify(value)).join(" or ")}. ` +
+        `Its options: ${options || "none"}${result.more ? `, and ${result.more} more` : ""}`,
+    );
+  }
+  if (!result.ok) throw new Error(result.reason || "select failed");
+  await markTab(tabId);
+  return { selected: result.selected, changed: result.changed, target: describeTarget(index, result) };
 }
 
 function originOf(url) {

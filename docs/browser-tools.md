@@ -4,7 +4,7 @@ How the `browser_*` tools wait for page UI, scope snapshots, and recover safely.
 
 ## Tab screenshot
 
-`browser_screenshot` returns an image of one agent tab as Chrome renders that tab, including its frames, while the tab stays in the background. It does not select the tab, raise the window, or capture the screen. The text gives the page size in CSS pixels. `browser_click` x and y use that same space. Zen returns `unsupported`.
+`browser_screenshot` returns an image of one agent tab as Chrome renders that tab, including its frames, while the tab stays in the background. It does not select the tab, raise the window, or capture the screen. The text gives the page size in CSS pixels. `browser_click` x and y use that same space. In Zen (`browser: "zen"`) it captures any tab, background ones included, through `tabs.captureTab`; Zen clicks still take a snapshot index, not coordinates.
 
 ## JavaScript dialogs and page errors
 
@@ -12,11 +12,11 @@ How the `browser_*` tools wait for page UI, scope snapshots, and recover safely.
 
 ## Hover
 
-`browser_hover` rests on a `browser_snapshot` index and presses nothing. A visible tab gets a real mouse move, so CSS `:hover` applies. A background tab gets page events, so hover listeners run and CSS `:hover` does not. A covered target is refused. Zen returns `unsupported`.
+`browser_hover` rests on a `browser_snapshot` index and presses nothing. A visible tab gets a real mouse move, so CSS `:hover` applies. A background tab gets page events, so hover listeners run and CSS `:hover` does not. A covered target is refused. Zen has no real mouse input, so there it is always page events.
 
 ## Native selects
 
-`browser_select_option` chooses a native `<select>` by its `browser_snapshot` index and an option value or visible label. Chrome draws that popup outside the page, so clicking it does not reach the option. The page receives `input` and `change` only when the choice actually changes. A missing or disabled option changes nothing. Several values require `multiple`. Custom dropdowns stay on `browser_click`. Zen returns `unsupported`.
+`browser_select_option` chooses a native `<select>` by its `browser_snapshot` index and an option value or visible label. Chrome draws that popup outside the page, so clicking it does not reach the option. The page receives `input` and `change` only when the choice actually changes. A missing or disabled option changes nothing. Several values require `multiple`. Custom dropdowns stay on `browser_click`. Zen supports it too.
 
 A snapshot names a control that is only a picture from the image `alt`, an SVG `<title>`, or a label inside it. A dialog whose own box is empty is scoped by the first descendant that has a size.
 

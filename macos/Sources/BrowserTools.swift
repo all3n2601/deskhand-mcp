@@ -90,7 +90,7 @@ func toolBrowserSnapshot(_ args: [String: Any]) -> String {
     for key in ["offset", "limit"] {
         if let value = args[key] { params[key] = value }
     }
-    if let zen = zenBrowserTool(args, "snapshot", params, describeSnapshot) { return zen }
+    if let zen = zenBrowserTool(args, "snapshot", params, { describeReadiness($0) + describeSnapshot($0) }) { return zen }
     return bridgeText(browserSessionCall("snapshot", withReturnState(params, args), args: args)) { payload in
         describeReadiness(payload) + describeSnapshot(payload)
     }
@@ -192,13 +192,16 @@ func toolBrowserHandleDialog(_ args: [String: Any]) -> String {
 }
 
 func toolBrowserScreenshot(_ args: [String: Any]) -> [String: Any] {
-    if args["browser"] as? String == "zen" {
-        return textResult("error: unsupported: browser_screenshot needs the Chrome debugging bridge", isError: true)
-    }
     guard let tabId = args["tab_id"] as? Int else {
         return textResult("error: missing required argument 'tab_id'", isError: true)
     }
-    switch browserSessionCall("screenshot", ["tabId": tabId], args: args) {
+    let zen = args["browser"] as? String == "zen"
+    if !zen, let invalid = zenBrowserTool(args, "screenshot_tab", [:], { _ in "" }) {
+        return textResult(invalid, isError: true)
+    }
+    let outcome = zen ? zenBrowserCall("screenshot_tab", ["tabId": tabId]) : browserSessionCall("screenshot", ["tabId": tabId], args: args)
+    let browserName = zen ? "Zen" : "Chrome"
+    switch outcome {
     case .failure(let message):
         return textResult("error: \(message)", isError: true)
     case .success(let payload):
@@ -207,7 +210,8 @@ func toolBrowserScreenshot(_ args: [String: Any]) -> [String: Any] {
         }
         let width = payload["cssWidth"] as? Int ?? 0
         let height = payload["cssHeight"] as? Int ?? 0
-        let text = "tab \(tabId) as Chrome rendered it, \(width)×\(height) CSS px. browser_click x and y are CSS pixels of this page. This is not a display capture."
+        let clickNote = zen ? "In Zen, browser_click takes an index from browser_snapshot, not x and y." : "browser_click x and y are CSS pixels of this page."
+        let text = "tab \(tabId) as \(browserName) rendered it, \(width)×\(height) CSS px. \(clickNote) This is not a display capture."
         return [
             "content": [
                 ["type": "image", "data": data, "mimeType": "image/png"],
@@ -241,14 +245,11 @@ func toolBrowserPageErrors(_ args: [String: Any]) -> String {
 }
 
 func toolBrowserHover(_ args: [String: Any]) -> String {
-    if args["browser"] as? String == "zen" {
-        return "error: unsupported: browser_hover needs the Chrome debugging bridge"
-    }
     guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
     guard let index = args["index"] as? Int, index >= 0 else {
         return "error: index must be an element index from browser_snapshot"
     }
-    return bridgeText(browserSessionCall("hover", ["tabId": tabId, "index": index], args: args)) { payload in
+    let describe: ([String: Any]) -> String = { payload in
         var line = "hovered in tab \(tabId)"
         if let target = payload["target"] as? String {
             if payload["route"] as? String == "input" {
@@ -260,12 +261,11 @@ func toolBrowserHover(_ args: [String: Any]) -> String {
         }
         return line
     }
+    if let zen = zenBrowserTool(args, "hover", ["tabId": tabId, "index": index], describe) { return zen }
+    return bridgeText(browserSessionCall("hover", ["tabId": tabId, "index": index], args: args), describe)
 }
 
 func toolBrowserSelectOption(_ args: [String: Any]) -> String {
-    if args["browser"] as? String == "zen" {
-        return "error: unsupported: browser_select_option needs the Chrome debugging bridge"
-    }
     guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
     guard let index = args["index"] as? Int, index >= 0 else {
         return "error: index must be an element index from browser_snapshot"
@@ -274,12 +274,14 @@ func toolBrowserSelectOption(_ args: [String: Any]) -> String {
         return "error: values must list 1 to 100 option values or labels"
     }
     let params: [String: Any] = ["tabId": tabId, "index": index, "values": values]
-    return bridgeText(browserSessionCall("select_option", params, args: args)) { payload in
+    let describe: ([String: Any]) -> String = { payload in
         let selected = (payload["selected"] as? [String])?.joined(separator: ", ") ?? ""
         let target = payload["target"] as? String ?? "select"
         let verb = payload["changed"] as? Bool == false ? "already selected" : "chose"
         return "\(verb) \(selected) in tab \(tabId) — \(target)"
     }
+    if let zen = zenBrowserTool(args, "select_option", params, describe) { return zen }
+    return bridgeText(browserSessionCall("select_option", params, args: args), describe)
 }
 
 func toolBrowserClick(_ args: [String: Any]) -> String {
@@ -307,6 +309,11 @@ func toolBrowserClick(_ args: [String: Any]) -> String {
                 let why = payload["why"] as? String ?? "real input could not reach it"
                 line += " — \(target), as page events (\(why))"
             }
+        }
+        if let opened = payload["openedTabIds"] as? [Int], !opened.isEmpty {
+            let ids = opened.map { "tab_id=\($0)" }.joined(separator: ", ")
+            line += "; it opened \(ids), now one of the agent's tabs"
+            if payload["restoredSelection"] as? Bool == true { line += " (Zen selected it; the user's tab was put back in front)" }
         }
         if let cursor = payload["cursor"] as? [String: Any] {
             if cursor["ok"] as? Bool == true {

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -65,8 +66,42 @@ final class ZenCaptureBridge: @unchecked Sendable {
     private var generation = 0
     private var nextID = 0
     private var pending: [Int: (Result<[String: Any], String>) -> Void] = [:]
+    /// When the listener started and when a link last dropped: around either,
+    /// the add-on is expected back within a couple of seconds.
+    private var startedAt = Date.distantPast
+    private var droppedAt = Date.distantPast
 
     var isConnected: Bool { lock.withLock { clientFD >= 0 } }
+
+    /// The add-on retries within about a second after this server starts or a
+    /// link drops (a restart, a re-elected owner, an updated add-on). A call in
+    /// that gap waits briefly for it instead of failing at once; when Zen is
+    /// simply not running there is nothing to wait for.
+    /// The add-on retries at least every 4 s (RETRY_MAX_MS in
+    /// firefox-extension/background.js), so this covers one full retry.
+    static let reconnectWindow: TimeInterval = 30
+    static let reconnectGrace: TimeInterval = 5
+    static let geckoBundleIDs: Set<String> = ["app.zen-browser.zen", "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly"]
+
+    private func awaitLink() -> Bool {
+        let (connected, recent) = lock.withLock { () -> (Bool, Bool) in
+            let since = min(Date().timeIntervalSince(startedAt), Date().timeIntervalSince(droppedAt))
+            return (clientFD >= 0, since < Self.reconnectWindow)
+        }
+        if connected { return true }
+        guard recent else { return false }
+        // With Zen not running there is nothing to wait for.
+        let running = NSWorkspace.shared.runningApplications.contains {
+            Self.geckoBundleIDs.contains($0.bundleIdentifier ?? "")
+        }
+        guard running else { return false }
+        let deadline = Date().addingTimeInterval(Self.reconnectGrace)
+        while Date() < deadline {
+            usleep(50_000)
+            if isConnected { return true }
+        }
+        return false
+    }
 
     func start() {
         unlink(zenCaptureSocketPath)
@@ -85,6 +120,7 @@ final class ZenCaptureBridge: @unchecked Sendable {
         }
         guard bound == 0, listen(fd, 8) == 0 else { close(fd); return }
         listenFD = fd
+        lock.withLock { startedAt = Date() }
         spawnBlockingThread("zen-bridge.accept") { [weak self] in
             while true {
                 let client = accept(fd, nil, nil)
@@ -127,6 +163,7 @@ final class ZenCaptureBridge: @unchecked Sendable {
         let stranded: [Int: (Result<[String: Any], String>) -> Void] = lock.withLock {
             guard clientFD == fd else { return [:] }
             clientFD = -1
+            droppedAt = Date()
             let callbacks = pending
             pending.removeAll()
             return callbacks
@@ -148,6 +185,7 @@ final class ZenCaptureBridge: @unchecked Sendable {
     }
 
     func call(_ command: String, _ params: [String: Any] = [:], timeout: TimeInterval = 20) -> Result<[String: Any], String> {
+        _ = awaitLink()
         let semaphore = DispatchSemaphore(value: 0)
         var outcome: Result<[String: Any], String> = .failure("the Zen extension timed out")
         let state: (fd: Int32, generation: Int, id: Int, data: Data)? = lock.withLock {
