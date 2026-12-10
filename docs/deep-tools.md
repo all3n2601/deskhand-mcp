@@ -118,6 +118,54 @@ not-found, and verification failures are not blindly retryable.
   previous value was not exposed ends `; not verified: the previous value was
   not exposed, so the append could not be checked`.
 
+## get_app_state query
+
+- `query` matches an element's whole label and value, not the printed line:
+  printed text is cut at 120 characters (80 for a value shown next to a
+  label), so a document's text past that point could never be found before.
+- Matching ignores case and reads a line break in the text as a space, so a
+  query can span one. On macOS the range is found with a case-insensitive
+  search of the original string; on Windows and Linux each character is
+  lowercased on its own and keeps its position. Case folding that changes
+  length ("İ", "ß") cannot shift what is shown.
+- With a query, long text is printed as an excerpt of about the same length,
+  centred on the match, with `…` on each cut end. With no query, or no match
+  in that text, the line is what it was.
+- The filter keeps a line when the printed line matches, so `wait_for_state`
+  and `state_query` behave the same way.
+- Linux prints names only; with a query it also reads the text of entries,
+  text views and paragraphs (at most 200,000 characters each) while walking.
+- A password field's value is never printed or matched (macOS: role
+  `AXSecureTextField`, or `AXTextField` with that subrole, which is what an
+  `NSSecureTextField` reports; Windows: `IsPassword`; Linux: `PasswordText`).
+
+## read_text
+
+- Reads the full text of a text field, text area or document by `element_id`,
+  a page at a time. `offset` (default 0) is how many characters to skip;
+  `max_chars` defaults to 20000 and must be 1…200000. A negative or
+  non-integer `offset`, or `max_chars` out of range, is `invalid_arguments`.
+- Result: `{id} {Role}: {total} characters`, a blank line, then the page.
+  When the page stops before the end it ends with a blank line and
+  `… truncated: showing characters {offset}–{end} of {total}; continue with offset={end}`.
+  An empty field is the header alone; an offset past the end says so.
+- It reads only. The element registry is not reset, so every id from the
+  latest `get_app_state` stays valid.
+- Password fields are refused, always, as `error: unsupported: {id} is a
+  password field, and read_text never reads one`, with none of their text.
+  `COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1` does not change this; it is about
+  typing.
+- macOS: `AXNumberOfCharacters` and `AXStringForRange` read just the page,
+  falling back to slicing `AXValue`. Offsets count UTF-16 code units, the unit
+  of accessibility text ranges and so of `select_text`. A page never ends
+  inside a surrogate pair: it stops before it, or takes the whole pair when
+  the page would otherwise be empty, and the note gives the right offset. An
+  OCR id is `unsupported` and points to `zoom`; web content without a text
+  value is `unsupported` and points to `browser_read`.
+- Windows: UI Automation's ValuePattern, then TextPattern. Linux: an AT-SPI
+  text range. Both count characters (Unicode scalar values), as their
+  `select_text` does.
+
 ## open_resource
 
 - A string with a scheme (`^[A-Za-z][A-Za-z0-9+.-]*:`) must be `http`, `https`,

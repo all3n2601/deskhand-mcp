@@ -12,6 +12,8 @@ Versions before 0.11.0 were released by the upstream project, [Munim Computer Us
 
 ### Fixed
 
+- **`get_app_state`'s `query` could not find text past the first 120 characters.** The filter matched the printed outline lines, which are cut at 120 characters, so most of a TextEdit document, or a long field's value, could never be found by `get_app_state`, `wait_for_state` or `state_query`. The query now searches each element's full text, and long text is printed as an excerpt around the match. Matching ignores case, reads a line break as a space, and keeps its place when case folding changes a string's length. On Linux, a query also reads the text of entries and text views.
+- **macOS typed into `NSSecureTextField` password fields.** `type_text`, `set_value` and `edit_text` refused only elements whose role is `AXSecureTextField`, but AppKit's own password field reports `AXTextField` with the subrole `AXSecureTextField`, so all three wrote into it. They now check the subrole too, and the outline never prints such a field's value.
 - **Zen pages read and filled slowly.** Firefox runs extension scripts at `document_idle` by default, which holds each one about a second on any page still loading an image, ad or long poll. A form fill makes dozens of these calls. The Zen add-on now runs them at `document_end`; a form snapshot on such a page went from about 1000 ms to under 10 ms.
 - **"Zen does not let extensions read this page" right after a navigation.** `browser_navigate` and `browser_open_tab` returned before the new document existed, and a read in that gap got no answer from Firefox, which was reported as a protected page. They now return once the document is there (bounded at 10 s), and a reader waits up to 5 s for a loading tab. Firefox's own `NS_BINDING_ABORTED` before a commit is not reported as a failed load.
 - **A link the agent clicked in Zen took over the user's screen.** A `target=_blank` tab opened in front and was not the agent's, so it could not be read or closed. It is now the agent's tab, and the user's selected tab is put back.
@@ -19,6 +21,7 @@ Versions before 0.11.0 were released by the upstream project, [Munim Computer Us
 
 ### Added
 
+- **`read_text`**, a read-only tool that reads the full text of a text field, text area or document by element id, a page at a time (`offset`, `max_chars`), so an agent can verify what it typed. It leaves element ids valid and always refuses password fields. On macOS, offsets count UTF-16 units, like `select_text`'s, whose default length now counts the same unit.
 - **Zen:** comboboxes in `browser_fill`; `browser_screenshot` of any tab, background ones included; `browser_hover`; `browser_select_option`; `browser_close_all_tabs`; `return_state` and `wait_for_selector` on actions; loading unloaded tabs the agent owns or was handed. Without an update the add-on says it is older than the server.
 - **Zen:** the add-on reconnects with backoff (0.5 s, doubling to 4 s) and stops quick retries when the native host is not installed. Zen agent tabs are scoped per MCP process and `session_id`, as in Chrome, so one task's `browser_close_all_tabs` leaves another's tabs open. `scripts/zen-e2e.mjs` checks all of this in a headless Zen.
 

@@ -214,7 +214,7 @@ const isExternal = (u) => /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(u.trim()) && !/^d
 // ---- the README is the source of truth for the tool names ----
 
 function readmeTools(readme) {
-  const afterHeading = readme.split(/^## Tools \(55\)[ \t]*$/m)[1];
+  const afterHeading = readme.split(/^## Tools \(56\)[ \t]*$/m)[1];
   if (!afterHeading) return null;
   const section = afterHeading.split(/^## /m)[0];
   const tools = [];
@@ -590,12 +590,12 @@ const generated = (start, end) => raw.split(start)[1]?.split(end)[0];
         name: collapse(textOf(m[1])),
       }))
     : [];
-  check(chips.length === 55, `#tool-grid must hold exactly 55 chips, found ${chips.length}`);
+  check(chips.length === 56, `#tool-grid must hold exactly 56 chips, found ${chips.length}`);
   check(chips.every((c) => /\bchip\b/.test(c.attrs.class ?? '')), 'every #tool-grid <li> needs class "chip"');
   check(chips.every((c) => AREAS.includes(c.attrs['data-area'])), `every chip needs data-area in ${AREAS.join('|')}`);
 
   const expected = readmeTools(readme);
-  check(expected !== null && expected.length === 55, `README's "## Tools (55)" table must list 55 tools (found ${expected?.length ?? 'no table'})`);
+  check(expected !== null && expected.length === 56, `README's "## Tools (56)" table must list 56 tools (found ${expected?.length ?? 'no table'})`);
   if (expected) {
     const got = chips.map((c) => `${c.attrs['data-area']}:${c.name}`);
     const want2 = expected.map((t) => `${t.area}:${t.name}`);

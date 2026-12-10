@@ -11,9 +11,9 @@ Treat Deskhand as the perception/action driver and supply the judgment loop your
 
 1. Define a concrete completion predicate from the user's request: the observable app state that will prove the task is done.
 2. Establish the target with `list_apps`. If absent, call `open_app` with `activate` omitted. To show a URL or file, call `open_resource` with the target `app`; it also gives a windowless browser a window. Use `list_windows` when the app has several windows.
-3. Observe with `get_app_state`. Use `query` when the intended control or value is known. Treat every returned element ID as belonging only to that snapshot.
+3. Observe with `get_app_state`. Use `query` when the intended control or value is known; it searches an element's full text and shows long text as an excerpt around the match. Treat every returned element ID as belonging only to that snapshot.
 4. Choose the smallest reversible action. Prefer an element ID and direct semantic operations over coordinates: `edit_text` for any field entry (it verifies the value and types into web pages that ignore `set_value`), `media_control` for players, `manage_window` for window geometry, and `menu_action` with an exact path (`File > Close Tab`) for any menu command instead of a Command shortcut. Call `menu_action` with a menu path first to see what it holds. Use `return_state: true` when the result should be visible immediately.
-5. Verify the task-specific predicate from fresh state. A successful tool call proves delivery, not the intended UI outcome.
+5. Verify the task-specific predicate from fresh state. A successful tool call proves delivery, not the intended UI outcome. Verify typed text with `read_text`: it returns a field's or document's full text, a page at a time, without invalidating element IDs, where the outline shows only an excerpt.
 6. Continue until the predicate is visible, a consequential action needs approval, or the recovery budget is exhausted.
 
 Wait with `wait_for_state` (an element appearing or disappearing) instead of `wait` followed by `get_app_state`.
