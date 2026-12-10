@@ -1104,7 +1104,9 @@ function pageDomInPage() {
 const SNAPSHOT_JS = `((options = {}) => {
   const offset = options.offset ?? 0;
   const limit = options.limit ?? 250;
-  const out = [];
+  const changesOnly = options.changesOnly === true;
+  const caller = typeof options.caller === 'string' && options.caller ? options.caller : '';
+  const built = [];
   const uploadIdentity = { nonce: Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'), url: location.href.split('#')[0] };
   const uploadNodes = new Map();
   document.__deskhandUploadSnapshot = { ...uploadIdentity, nodes: uploadNodes };
@@ -1252,7 +1254,7 @@ const SNAPSHOT_JS = `((options = {}) => {
     // actionable when paging an unchanged UI. Only label/serialize this page.
     el.setAttribute('data-cu-idx', String(index));
     if (fileInput) uploadNodes.set(index, el);
-    if (at < offset || at >= offset + limit) continue;
+    if (!changesOnly && (at < offset || at >= offset + limit)) continue;
     const r = el.getBoundingClientRect();
     // A password field's value is the secret itself: never let it reach the
     // model as a label (browser_request_credentials fills these instead).
@@ -1275,12 +1277,47 @@ const SNAPSHOT_JS = `((options = {}) => {
       if (el.accept) row.accept = el.accept;
       row.selectedCount = el.files ? el.files.length : 0;
     }
-    out.push(row);
+    built.push(row);
   }
-  const end = Math.min(position, offset + out.length);
-  return { title: document.title, url: location.href, elements: out,
-    scope: modal ? 'modal' : 'page', total: position, offset, limit, frames, uploadIdentity,
-    truncated: end < position, nextOffset: end < position ? end : null };
+  // What the agent is shown for a row, minus coordinates and inView, so
+  // scrolling never reports every element as changed.
+  const fingerprint = (row) => JSON.stringify([row.tag, row.label, row.fileInput, row.multiple, row.accept, row.selectedCount]);
+  // A caller's baseline accumulates everything it has been shown.
+  const record = (rows) => {
+    if (!caller) return;
+    let base = state.baselines.get(caller);
+    if (!base) { base = { rows: new Map(), seen: new Set() }; state.baselines.set(caller, base); }
+    for (const row of rows) { base.rows.set(row.i, fingerprint(row)); base.seen.add(row.i); }
+  };
+  const full = (fullReason) => {
+    const rows = changesOnly ? built.slice(0, 250) : built;
+    const from = changesOnly ? 0 : offset;
+    const size = changesOnly ? 250 : limit;
+    record(rows);
+    const end = Math.min(position, from + rows.length);
+    const payload = { title: document.title, url: location.href, elements: rows,
+      scope: modal ? 'modal' : 'page', total: position, offset: from, limit: size, frames, uploadIdentity,
+      truncated: end < position, nextOffset: end < position ? end : null };
+    if (fullReason) payload.fullReason = fullReason;
+    return payload;
+  };
+  if (!changesOnly) return full('');
+  const base = caller ? state.baselines.get(caller) : null;
+  if (!base) return full('first snapshot of this page for this caller');
+  const now = new Set(built.map((row) => row.i));
+  const added = [], changed = [];
+  for (const row of built) {
+    const before = base.rows.get(row.i);
+    if (before === undefined) added.push(base.seen.has(row.i) ? { ...row, back: true } : row);
+    else if (before !== fingerprint(row)) changed.push(row);
+  }
+  if (added.length + changed.length > 250) return full('too many changes');
+  if (added.length + changed.length > position * 0.6) return full('most of the page changed');
+  const removed = Array.from(base.rows.keys()).filter((i) => !now.has(i)).sort((x, y) => x - y);
+  for (const i of removed) base.rows.delete(i);
+  record(added.concat(changed));
+  return { title: document.title, url: location.href, scope: modal ? 'modal' : 'page', mode: 'changes',
+    added, changed, removed, unchanged: position - added.length - changed.length, total: position, frames };
 })()`;
 
 async function snapshot(tabId, { offset = 0, limit = 250 } = {}) {

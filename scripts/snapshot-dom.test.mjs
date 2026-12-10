@@ -234,17 +234,122 @@ try {
 
     await evaluate("delete document.__deskhandSnapshot; true");
     await set(buttons(300, "P"));
-    const all = await snapshot({ offset: 250, limit: 50 });
+    const all = await snapshot({ offset: 0, limit: 250 });
     // Shift numbers away from positions, then page by position.
-    await evaluate("document.body.insertBefore(Object.assign(document.createElement('button'), { textContent: 'Z' }), document.body.firstChild); document.querySelector('button:nth-child(2)').remove(); true");
-    view = await snapshot({ offset: 250, limit: 50 });
-    assert.equal(view.total, 300);
+    await evaluate("for (const t of ['Y', 'Z']) document.body.insertBefore(Object.assign(document.createElement('button'), { textContent: t }), document.body.firstChild); true");
+    view = await snapshot({ offset: 250, limit: 60 });
+    assert.equal(view.total, 302);
     assert.equal(view.nextOffset, null);
-    assert.equal(view.elements.length, 50);
-    assert.equal(view.elements[0].label, "P 250");
-    assert.equal(view.elements[0].i, numberOf(all, "P 250"));
-    assert.notEqual(view.elements[0].i, 250 + 1, "number is the stable id, not the position");
+    assert.equal(view.elements.length, 52);
+    assert.equal(view.elements[0].label, "P 248");
+    assert.equal(view.elements[0].i, numberOf(all, "P 248"));
+    assert.notEqual(view.elements[0].i, 250, "number is the stable id, not the position");
     console.log("PASS paging positions");
+
+    // Change lists.
+    const chg = (extra = {}) => snapshot({ changesOnly: true, caller: "k1", ...extra });
+    const nums = (rows) => rows.map((r) => r.i);
+    const FIRST = "first snapshot of this page for this caller";
+    await set("<button>One</button><button>Two</button><button>Three</button><button>Four</button><button>Five</button>");
+    view = await chg();
+    assert.equal(view.fullReason, FIRST);
+    assert.equal(view.elements.length, 5);
+    view = await snapshot({ changesOnly: true });
+    assert.equal(view.fullReason, FIRST, "no caller, no baseline");
+    view = await snapshot({ changesOnly: true });
+    assert.equal(view.fullReason, FIRST, "no caller records nothing");
+    console.log("PASS first changes_only is full");
+
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.deepEqual([view.added, view.changed, view.removed], [[], [], []]);
+    assert.equal(view.unchanged, view.total);
+    assert.equal(view.total, 5);
+    console.log("PASS nothing changed");
+
+    const btn = (t) => `Array.from(document.querySelectorAll('button')).find((el) => el.textContent === ${JSON.stringify(t)})`;
+    const two = await evaluate(`${btn("Two")}.getAttribute('data-cu-idx')`);
+    await evaluate(`${btn("Two")}.textContent = 'Two (2)'; true`);
+    view = await chg();
+    assert.deepEqual(nums(view.changed), [Number(two)]);
+    assert.deepEqual([view.added, view.removed], [[], []]);
+    assert.equal(view.changed[0].label, "Two (2)");
+    assert.equal(view.unchanged, 4);
+    await evaluate("(() => { const [first, , third] = document.querySelectorAll('button'); [first.textContent, third.textContent] = [third.textContent, first.textContent]; })(); true");
+    view = await chg();
+    assert.equal(view.changed.length, 2, "swapped recycled rows are both changed");
+    assert.deepEqual([view.added, view.removed], [[], []]);
+    console.log("PASS label change is changed");
+
+    await set(Array.from({ length: 40 }, (_, i) => `<button style="display:block;margin-bottom:60px">T ${i}</button>`).join(""));
+    await chg();
+    await evaluate("scrollTo(0, 500); true");
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.deepEqual([view.added, view.changed, view.removed], [[], [], []]);
+    await evaluate("scrollTo(0, 0); true");
+    console.log("PASS scroll is not a change");
+
+    // The dialog's controls are in scope before and after, so only the page's controls move.
+    await set('<button>P1</button><button>P2</button><button>P3</button><div id="m" role="dialog" aria-modal="false" style="position:fixed;left:0;bottom:0;background:white"><button>D1</button><button>D2</button><button>D3</button><button>D4</button></div>');
+    view = await chg();
+    const pageNums = nums(view.elements).slice(0, 3);
+    await evaluate("(() => { const m = document.getElementById('m'); m.setAttribute('aria-modal', 'true'); m.style.inset = '0'; })(); true");
+    view = await chg();
+    assert.equal(view.scope, "modal");
+    assert.deepEqual(view.removed, pageNums);
+    assert.deepEqual([view.added, view.changed], [[], []]);
+    await evaluate("(() => { const m = document.getElementById('m'); m.setAttribute('aria-modal', 'false'); m.style.inset = ''; })(); true");
+    view = await chg();
+    assert.deepEqual(nums(view.added), pageNums);
+    assert.ok(view.added.every((r) => r.back === true), "returning rows are marked back");
+    assert.deepEqual(view.removed, []);
+    console.log("PASS modal hides page then returns");
+
+    await set("<button>A1</button><button>A2</button><button>A3</button><button>A4</button>");
+    await chg();
+    await snapshot({ changesOnly: true, caller: "k2" });
+    await evaluate("document.querySelector('button').textContent = 'A1x'; true");
+    view = await snapshot({ changesOnly: true, caller: "k2" });
+    assert.equal(view.changed.length, 1);
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.equal(view.changed.length, 1, "k1 still sees its own change");
+    console.log("PASS two callers");
+
+    await set(buttons(10, "Q"));
+    await chg();
+    await keep(buttons(8, "R") + buttons(2, "Q"));
+    view = await chg();
+    assert.equal(view.fullReason, "most of the page changed");
+    assert.equal(view.elements.length, 10);
+    view = await chg();
+    assert.equal(view.mode, "changes", "fallback recorded the rows it returned");
+    console.log("PASS 60% fallback");
+
+    await set(buttons(1000, "W"));
+    await chg();
+    await evaluate("document.body.insertAdjacentHTML('beforeend', " + JSON.stringify(buttons(300, "X")) + "); true");
+    view = await chg();
+    assert.equal(view.fullReason, "too many changes");
+    assert.equal(view.elements.length, 250);
+    assert.equal(view.total, 1300);
+    console.log("PASS 250 fallback");
+
+    await set(buttons(400, "G"));
+    await snapshot({ caller: "k1", offset: 0, limit: 250 });
+    await snapshot({ caller: "k1", offset: 250, limit: 250 });
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.deepEqual(view.added, []);
+    console.log("PASS paged baseline accumulates");
+
+    await set(buttons(3, "H"));
+    await chg();
+    await evaluate("delete document.__deskhandSnapshot; true");
+    view = await chg();
+    assert.equal(view.fullReason, FIRST);
+    console.log("PASS reload falls back");
   }
   if (suite === "all" || suite === "snapshot") {
     await set(`<main aria-hidden="true">${buttons(260)}</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><input aria-label="Domain"><button>Next</button><button>Verify</button></div>`);
