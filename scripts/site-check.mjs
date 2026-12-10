@@ -340,18 +340,30 @@ const pageText = collapse(textOf(html));
   }
 }
 
-// real captures: every <img> is a local file with alt text and a size, and the page says they are real
+// real captures: every <img> and <video> is a local file with a description and a
+// size; videos are muted, have a poster (the finished state, shown with reduced
+// motion) and an aria-label; and the page says they are real
 {
   const imgs = openTags(html, 'img');
-  check(imgs.length >= 3, `expected the hero and feature captures, found ${imgs.length} <img>`);
+  const videos = openTags(html, 'video');
+  check(imgs.length + videos.length >= 3, `expected the hero and feature captures, found ${imgs.length} <img> and ${videos.length} <video>`);
   for (const t of imgs) {
     const src = t.attrs.src ?? '';
     check(existsSync(join(siteDir, src)), `<img src="${src}"> must exist in docs/site`);
     check((t.attrs.alt ?? '').trim().length >= 20, `<img src="${src}"> needs a descriptive alt`);
     check(/^\d+$/.test(t.attrs.width ?? '') && /^\d+$/.test(t.attrs.height ?? ''), `<img src="${src}"> needs width and height (no layout shift)`);
   }
+  for (const t of videos) {
+    const src = t.attrs.src ?? '';
+    const poster = t.attrs.poster ?? '';
+    check(existsSync(join(siteDir, src)), `<video src="${src}"> must exist in docs/site`);
+    check(poster !== '' && existsSync(join(siteDir, poster)), `<video src="${src}"> needs a local poster`);
+    check('muted' in t.attrs && 'playsinline' in t.attrs, `<video src="${src}"> must be muted and playsinline`);
+    check((t.attrs['aria-label'] ?? '').trim().length >= 20, `<video src="${src}"> needs a descriptive aria-label`);
+    check(/^\d+$/.test(t.attrs.width ?? '') && /^\d+$/.test(t.attrs.height ?? ''), `<video src="${src}"> needs width and height (no layout shift)`);
+  }
   check(/Real captures, not illustrations/.test(pageText), 'the hero must say its pictures are real captures');
-  check(/29 November 2026/.test(pageText), 'the captures must be dated 29 November 2026');
+  check(/10 December 2026/.test(pageText), 'the captures must be dated 10 December 2026');
   check(!/hero-scene|two cursors|Illustration:/i.test(raw), 'the old cursor illustration must stay removed');
 }
 

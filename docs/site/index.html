@@ -6,7 +6,9 @@
   <meta name="color-scheme" content="dark light">
   <title>Deskhand MCP</title>
   <meta name="description" content="Deskhand MCP is an MCP server that lets an AI agent use your computer while you keep using it. Run it with npx -y deskhand-mcp, or build from source. Version 0.11.0 is on npm, the MCP Registry and GitHub Releases.">
+  <meta name="theme-color" content="#0c1124">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preload" href="fonts/display.woff2" as="font" type="font/woff2" crossorigin>
   <script>
     (() => {
       const root = document.documentElement;
@@ -22,11 +24,12 @@
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
+  <div class="sky" aria-hidden="true"><div class="sky-far"></div><div class="sky-near"></div></div>
 
   <header class="site-header">
     <div class="nav-pill">
       <a class="brand" href="#top">
-        <svg class="brand-mark" viewBox="0 0 128 128" width="22" height="22" aria-hidden="true" focusable="false"><defs><linearGradient id="bm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#7c3aed"/></linearGradient></defs><rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bm)"/><path d="M47 24 L47 82 L60 70 L69 90 L78 86 L69 66 L86 66 Z" fill="#fff"/><rect x="30" y="96" width="68" height="9" rx="4.5" fill="#fff" fill-opacity="0.9"/></svg>
+        <svg class="brand-mark" viewBox="0 0 128 128" width="26" height="26" aria-hidden="true" focusable="false"><rect x="6" y="6" width="116" height="116" rx="30" fill="#141b36"/><rect x="6.5" y="6.5" width="115" height="115" rx="29.5" fill="none" stroke="#fff" stroke-opacity=".1"/><rect x="44" y="24" width="60" height="50" rx="10" fill="#ffb547"/><rect x="24" y="48" width="62" height="54" rx="10" fill="#141b36" stroke="#e9ecf7" stroke-width="8"/><path d="M28 66h54" stroke="#e9ecf7" stroke-width="6"/></svg>
         <span>Deskhand</span>
       </a>
       <nav aria-label="Sections">
@@ -48,69 +51,66 @@
 
   <main id="main">
 
-    <!-- Hero -->
-    <section id="top" class="hero reveal" aria-labelledby="hero-title">
-      <div class="hero-glow" aria-hidden="true"></div>
-      <div class="hero-copy">
-        <a class="status-pill" href="#install"><span class="status-dot" aria-hidden="true"></span><span class="status-tag">Status</span> v0.11.0 is on npm, the MCP Registry and GitHub Releases.</a>
-        <h1 id="hero-title"><span class="h1-line">Your agent uses the computer.</span> <span class="h1-line">You keep using it.</span></h1>
-        <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server that reads accessibility trees and acts by element id.</p>
-        <ul class="keys" aria-label="At a glance">
-          <li><kbd>stdio</kbd> MCP</li>
-          <li><kbd>macOS</kbd> pointer stays yours</li>
-          <li><kbd>Chrome</kbd><kbd>Firefox</kbd></li>
-          <li><kbd>Apache-2.0</kbd></li>
-        </ul>
-        <div class="actions">
-          <a class="btn btn-primary" href="#install">Install</a>
-          <a class="btn btn-ghost" href="https://github.com/all3n2601/deskhand-mcp">View on GitHub</a>
+    <!-- Hero: the headline is the front of the desk; the agent's windows sit behind it -->
+    <section id="top" class="hero" aria-labelledby="hero-title">
+      <div class="hero-inner">
+        <div class="hero-copy" data-depth="-0.12">
+          <a class="status-pill" href="#install"><span class="status-dot" aria-hidden="true"></span>v0.11.0 is on npm, the MCP Registry and GitHub Releases.</a>
+          <h1 id="hero-title"><span class="h1-line">Your agent uses the computer.</span> <span class="h1-line">You keep using it.</span></h1>
         </div>
-        <div class="command command-hero">
-          <span class="cmd-sign" aria-hidden="true">$</span>
-          <pre id="hero-cmd"><code>claude mcp add deskhand -- npx -y deskhand-mcp</code></pre>
-          <button type="button" class="copy" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
-        </div>
-        <p class="fineprint">The first run downloads the release binary for your platform. Prefer to build it yourself? <a href="#install">Build from source</a>.</p>
-      </div>
 
-      <figure class="product" id="hero-shots">
-        <div class="window">
-          <div class="window-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="window-title">desktop</span><span class="window-tag">background</span></div>
-          <div class="stage">
-            <div class="stage-shot stage-textedit">
-              <img src="img/capture-textedit.png" width="1172" height="420" alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." fetchpriority="high">
-              <span class="float-chip chip-ok" aria-hidden="true"><b>edit_text</b> verified</span>
+        <div class="hero-body">
+          <div class="hero-side" data-depth="-0.06">
+            <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server that reads accessibility trees and acts by element id, in windows you are not looking at.</p>
+            <div class="command command-hero">
+              <span class="cmd-sign" aria-hidden="true">$</span>
+              <pre id="hero-cmd" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- <span class="nowrap">npx -y deskhand-mcp</span></code></pre>
+              <button type="button" class="copy" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
             </div>
-            <div class="stage-shot stage-calc">
-              <img src="img/capture-calculator.png" width="460" height="816" alt="The macOS Calculator window with 12×34 on the last-expression line and 408 on the display." fetchpriority="high">
-              <span class="float-chip chip-act" aria-hidden="true"><b>click e23</b> AXPress</span>
+            <p class="fineprint">The first run downloads the release binary for your platform. Prefer to build it yourself? <a href="#install">Build from source</a>.</p>
+            <div class="actions">
+              <a class="btn btn-primary" href="#install">Install</a>
+              <a class="btn btn-ghost" href="https://github.com/all3n2601/deskhand-mcp">View on GitHub</a>
             </div>
           </div>
+
+          <figure class="product" id="hero-shots">
+            <div class="depth">
+              <div class="depth-layer depth-lattice" data-depth="0.32" data-tilt="4" aria-hidden="true"></div>
+              <div class="depth-layer depth-lamp" data-depth="0.26" data-tilt="6" aria-hidden="true"></div>
+              <div class="depth-layer shot shot-pages" data-depth="0.16" data-tilt="10" style="--i: 1">
+                <div class="mac-window"><div class="mac-bar" aria-hidden="true"><span class="mac-dots"><i></i><i></i><i></i></span></div><video src="img/demo-pages.mp4" poster="img/demo-pages.webp" width="1200" height="616" muted loop playsinline controls preload="metadata" aria-label="Screen recording of a Pages window behind T3 Code: Deskhand types a short summary of its own README into a new document, line by line, in real time."></video></div>
+              </div>
+              <div class="depth-layer shot shot-form" data-depth="0.06" data-tilt="18" style="--i: 2">
+                <div class="mac-window"><div class="mac-bar" aria-hidden="true"><span class="mac-dots"><i></i><i></i><i></i></span></div><video src="img/demo-form.mp4" poster="img/demo-form.webp" width="1040" height="786" muted loop playsinline controls preload="metadata" aria-label="Frames captured with browser_screenshot from a background Chrome tab while browser_fill fills a demo pizza order form: name, phone, email, size, toppings, time and instructions. The form is never submitted."></video></div>
+              </div>
+            </div>
+            <div class="vid-bar"><button type="button" class="vid-toggle" data-paused="false" aria-label="Pause the recordings">Pause</button></div>
+            <figcaption class="fig">Real captures, not illustrations, 10 December 2026: a screen recording of Pages, and <code>browser_screenshot</code> frames of a background Chrome tab. The window frames are drawn by this page.</figcaption>
+          </figure>
         </div>
-        <figcaption class="fig"><span class="fig-n">fig. 1</span> Real captures, not illustrations, 29 November 2026.</figcaption>
-      </figure>
+      </div>
     </section>
 
     <!-- How it works -->
     <section id="how" class="section reveal" aria-labelledby="how-title">
       <div class="section-head">
-        <p class="label">How it works</p>
         <h2 id="how-title">Look. Act. Verify.</h2>
         <p class="sub">Every action, on macOS, without your pointer.</p>
       </div>
       <ol class="loop">
         <li>
-          <span class="loop-n">01 look</span>
+          <span class="loop-n"><b>01</b> look</span>
           <kbd class="tool-key">get_app_state</kbd>
           <p>Every control gets an id.</p>
         </li>
         <li>
-          <span class="loop-n">02 act</span>
+          <span class="loop-n"><b>02</b> act</span>
           <kbd class="tool-key">click e12</kbd>
           <p>Your pointer stays put.</p>
         </li>
         <li>
-          <span class="loop-n">03 verify</span>
+          <span class="loop-n"><b>03</b> verify</span>
           <kbd class="tool-key">edit_text</kbd>
           <p>Reads it back.</p>
         </li>
@@ -194,7 +194,6 @@
     <!-- Tool results -->
     <section id="live" class="section reveal" aria-labelledby="live-title">
       <div class="section-head">
-        <p class="label">Transcript</p>
         <h2 id="live-title">Tool results, quoted from the README</h2>
         <p class="sub">Built server, 28 November 2026. Prompts only name the tools.</p>
       </div>
@@ -212,7 +211,6 @@
     <!-- Why it is different -->
     <section id="why" class="section reveal" aria-labelledby="why-title">
       <div class="section-head">
-        <p class="label">Why Deskhand</p>
         <h2 id="why-title">What sets it apart</h2>
         <p class="sub">Checked on this Mac only. No head-to-head claims.</p>
       </div>
@@ -221,10 +219,9 @@
         <div class="ex-side">
           <div class="tab-list" data-label="Features" data-orientation="vertical">
             <button type="button" class="tab ex-tab" id="ftab-bg" data-panel="fpanel-bg"><span class="ex-title">Works in windows you aren't looking at <span class="tag">macOS</span></span></button>
-            <button type="button" class="tab ex-tab" id="ftab-id" data-panel="fpanel-id"><span class="ex-title">Acts by element id, not by pixel</span></button>
+            <button type="button" class="tab ex-tab" id="ftab-id" data-panel="fpanel-id"><span class="ex-title">Fills web forms, never submits</span></button>
             <button type="button" class="tab ex-tab" id="ftab-policy" data-panel="fpanel-policy"><span class="ex-title">Policy you control</span></button>
           </div>
-          <p class="ex-keys" aria-hidden="true"><kbd>&uarr;</kbd><kbd>&darr;</kbd> to switch</p>
         </div>
         <div class="ex-panels">
           <div class="tab-panel ex-panel" id="fpanel-bg">
@@ -233,33 +230,33 @@
             <figure class="ex-vis">
               <div class="ex-stage">
                 <div class="ex-shot ex-shot-wide">
-                  <img src="img/capture-textedit.png" width="1172" height="420" alt="The TextEdit window the agent wrote into, holding the appended line." loading="lazy">
-                  <span class="float-chip chip-ok" aria-hidden="true"><b>edit_text</b> verified</span>
+                  <div class="mac-window"><div class="mac-bar" aria-hidden="true"><span class="mac-dots"><i></i><i></i><i></i></span></div><video src="img/demo-pages.mp4" poster="img/demo-pages.webp" width="1200" height="616" muted loop playsinline controls preload="metadata" data-play-in-view aria-label="Screen recording of the Pages window the agent typed into while T3 Code stayed in front."></video></div>
                 </div>
               </div>
-                          </figure>
-            <details class="evidence">
-              <summary>Evidence</summary>
-              <p>Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
-              <p>Re-run on 29 November 2026: <code>edit_text</code> returned <code>appended to e3 via accessibility; verified: value is now "Deskhand wrote this line into a window you were not looking at."</code> and a list of running apps taken afterwards still showed T3 Code in front.</p>
-            </details>
-          </div>
-          <div class="tab-panel ex-panel" id="fpanel-id">
-            <h3 class="ex-panel-title">Acts by element id, not by pixel</h3>
-            <p class="ex-panel-desc"><code>get_app_state</code> gives every control an id; <code>run_steps</code> runs known actions in one call and stops at the first failure.</p>
-            <figure class="ex-vis">
-              <div class="ex-stage">
-                <div class="ex-shot ex-shot-tall">
-                  <img src="img/capture-calculator.png" width="460" height="816" alt="The Calculator window after the agent pressed its buttons: 12×34 above 408." loading="lazy">
-                  <span class="float-chip chip-act" aria-hidden="true"><b>click e23</b> AXPress</span>
-                  <span class="float-chip chip-ok chip-low" aria-hidden="true"><b>read back</b> 408</span>
-                </div>
-              </div>
-              <figcaption class="fig"><span class="fig-n">fig. 3</span> Calculator, opened and driven in the background.</figcaption>
+              <div class="vid-bar"><button type="button" class="vid-toggle" data-paused="false" aria-label="Pause the recordings">Pause</button></div>
+              <figcaption class="fig">Pages, recorded in real time behind the app in front. The window frame is drawn by this page.</figcaption>
             </figure>
             <details class="evidence">
               <summary>Evidence</summary>
-              <p>Calculator, 29 November 2026: seven steps, pressed by id with <code>AXPress</code> (<code>AC</code>, <code>1</code>, <code>2</code>, <code>×</code>, <code>3</code>, <code>4</code>, <code>=</code>). The display read back <code>408</code>.</p>
+              <p>Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
+              <p>Recorded on 10 December 2026: the summary was read from the deskhand-mcp GitHub page with <code>browser_read</code> in a background Zen tab, then entered into a new Pages document with two <code>type_text</code> calls (<code>typed 31 characters</code>, <code>typed 295 characters</code>). <code>list_apps</code> afterwards still showed T3 Code in front. The document was deleted afterwards without being saved.</p>
+            </details>
+          </div>
+          <div class="tab-panel ex-panel" id="fpanel-id">
+            <h3 class="ex-panel-title">Fills web forms, never submits</h3>
+            <p class="ex-panel-desc"><code>browser_form_snapshot</code> reads a form's fields; <code>browser_fill</code> sets them in a background tab, reads them back and never presses submit.</p>
+            <figure class="ex-vis">
+              <div class="ex-stage">
+                <div class="ex-shot ex-shot-form">
+                  <div class="mac-window"><div class="mac-bar" aria-hidden="true"><span class="mac-dots"><i></i><i></i><i></i></span></div><video src="img/demo-form.mp4" poster="img/demo-form.webp" width="1040" height="786" muted loop playsinline controls preload="metadata" data-play-in-view aria-label="Frames of a background Chrome tab, one after each browser_fill call, as a demo order form fills in."></video></div>
+                </div>
+              </div>
+              <div class="vid-bar"><button type="button" class="vid-toggle" data-paused="false" aria-label="Pause the recordings">Pause</button></div>
+              <figcaption class="fig">One <code>browser_screenshot</code> frame after each <code>browser_fill</code> call. The window frame is drawn by this page.</figcaption>
+            </figure>
+            <details class="evidence">
+              <summary>Evidence</summary>
+              <p>Recorded on 10 December 2026 against the public demo form at httpbin.org/forms/post, in an agent tab of Chrome that was never raised. <code>browser_form_snapshot</code> listed 13 fields and marked the submit button <code>unsupported=submit control</code>. Four <code>browser_fill</code> calls each returned <code>values retained; no validation errors; form was not submitted</code>. The details typed in are made up.</p>
             </details>
           </div>
           <div class="tab-panel ex-panel" id="fpanel-policy">
@@ -274,7 +271,7 @@
                   <div class="policy-row"><code>activate_app</code><i>policy_blocked</i></div>
                 </div>
               </div>
-              <figcaption class="fig"><span class="fig-n">fig. 4</span> A guard rail, not a sandbox.</figcaption>
+              <figcaption class="fig">A guard rail, not a sandbox.</figcaption>
             </figure>
             <details class="evidence">
               <summary>Evidence</summary>
@@ -284,12 +281,12 @@
         </div>
       </div>
 
-      <h3 class="bento-title">More</h3>
+      <h3 class="bento-title">Also in the box</h3>
       <ul class="bento">
         <li class="card card-wide">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>
           <h4>Firefox as well as Chrome</h4>
-          <p>The same <code>browser_*</code> tools, on macOS.</p>
+          <p>The <code>browser_*</code> tools work in both, on macOS. Dialogs and page errors are Chrome only.</p>
           <div class="mini-table" aria-hidden="true">
             <span><b>chrome</b><i>connected</i>0.11.0</span>
             <span><b>zen</b><i>connected</i>0.11.0</span>
@@ -344,7 +341,6 @@
     <!-- Tools -->
     <section id="tools" class="section reveal" aria-labelledby="tools-title">
       <div class="section-head">
-        <p class="label">Tools</p>
         <h2 id="tools-title">Tools (55)</h2>
         <p class="sub">Read from <code>tools/list</code> of the built binaries; Rust lists 51.</p>
       </div>
@@ -450,19 +446,19 @@
             <li class="chip" data-area="Browser" data-desc="Release an owned tab to the user without closing it.">browser_preserve_tab</li>
             <li class="chip" data-area="Browser" data-desc="Point an agent tab at a different URL.">browser_navigate</li>
             <li class="chip" data-area="Browser" data-pick data-desc="List a page's links, buttons and inputs, with click indices." data-eg='{ "tab_id": 7 }' data-note="tab_id comes from browser_open_tab or browser_list_tabs.">browser_snapshot</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="Read a page's form fields, without secret values.">browser_form_snapshot</li>
+            <li class="chip" data-area="Browser" data-desc="Read a page's form fields, without secret values.">browser_form_snapshot</li>
             <li class="chip" data-area="Browser" data-pick data-desc="Read a page's text in reading order." data-eg='{ "tab_id": 7 }' data-note="tab_id comes from browser_open_tab or browser_list_tabs.">browser_read</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="Capture one agent tab as Chrome renders it, without raising the window.">browser_screenshot</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="Capture one agent tab as the browser renders it, without raising the window.">browser_screenshot</li>
             <li class="chip" data-area="Browser" data-desc="Click a page element by its snapshot index." data-eg='{ "tab_id": 7, "index": 4 }' data-note="index comes from browser_snapshot.">browser_click</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="Choose an option of a native select by its value or visible label.">browser_select_option</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="Rest the pointer on a page element so a hover menu can open.">browser_hover</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="Accept or dismiss the JavaScript dialog that is pausing a tab.">browser_handle_dialog</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="List uncaught exceptions, console errors and failed requests.">browser_page_errors</li>
             <li class="chip" data-area="Browser" data-desc="Type text into the focused field of an agent tab.">browser_type</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="Fill fields from a form snapshot. Does not submit.">browser_fill</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="Attach local files to a page's file input.">browser_upload_file</li>
+            <li class="chip" data-area="Browser" data-desc="Fill fields from a form snapshot. Does not submit.">browser_fill</li>
+            <li class="chip" data-area="Browser" data-desc="Attach local files to a page's file input.">browser_upload_file</li>
             <li class="chip" data-area="Browser" data-desc="Press Enter, Tab, Escape or Backspace in an agent tab.">browser_press_key</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="List a tab's embedded frames and which are supported.">browser_frames</li>
+            <li class="chip" data-area="Browser" data-desc="List a tab's embedded frames and which are supported.">browser_frames</li>
             <li class="chip" data-area="Browser" data-desc="The user signs in; secrets never pass through the agent.">browser_request_credentials</li>
             <li class="chip" data-area="File picker" data-macos data-desc="Inspect native macOS Open panels for an app.">file_picker_state</li>
             <li class="chip" data-area="File picker" data-macos data-desc="Choose a file in, or cancel, a macOS Open panel.">file_picker_choose</li>
@@ -484,23 +480,22 @@
     <!-- Measurements -->
     <section id="measurements" class="section reveal" aria-labelledby="measurements-title">
       <div class="section-head">
-        <p class="label">Measurements</p>
         <h2 id="measurements-title">Three numbers, measured</h2>
         <p class="sub">Median of 10 calls, Zen reads, 28 November 2026.</p>
       </div>
       <ul class="stats">
         <li class="stat">
-          <p class="stat-value"><span data-count="0.008">0.008</span><small>s</small></p>
+          <p class="stat-value" data-depth="-0.05"><span data-count="0.008">0.008</span><small>s</small></p>
           <p class="stat-tool"><code>browser_list_tabs</code></p>
           <p class="stat-label">32 tabs, 1.3K tokens.</p>
         </li>
         <li class="stat">
-          <p class="stat-value"><span data-count="0.041">0.041</span><small>s</small></p>
+          <p class="stat-value" data-depth="-0.1"><span data-count="0.041">0.041</span><small>s</small></p>
           <p class="stat-tool"><code>browser_read</code></p>
           <p class="stat-label">Background tab, 5.1K tokens.</p>
         </li>
         <li class="stat">
-          <p class="stat-value"><span data-count="0.132">0.132</span><small>s</small></p>
+          <p class="stat-value" data-depth="-0.15"><span data-count="0.132">0.132</span><small>s</small></p>
           <p class="stat-tool"><code>browser_snapshot</code></p>
           <p class="stat-label">Same tab, 2.6K tokens.</p>
         </li>
@@ -530,7 +525,6 @@
     <!-- Install -->
     <section id="install" class="section reveal" aria-labelledby="install-title">
       <div class="section-head">
-        <p class="label">Install</p>
         <h2 id="install-title">Install</h2>
         <p class="callout"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.8 21 19.5H3Z"/><path d="M12 10v4.2M12 17v.01"/></svg><span>Run it with <code>npx -y deskhand-mcp</code>, or build from source below. The <code>deskhand</code> package on npm is an unrelated project.</span></p>
       </div>
@@ -657,7 +651,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
             <h4><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>Firefox <span class="tag">macOS</span> <span class="tag">tested on Zen</span></h4>
             <ol class="mini-steps">
               <li><code>npx -y deskhand-mcp install-native-host</code></li>
-              <li>Install the Mozilla-signed <a href="https://github.com/all3n2601/deskhand-mcp/releases/latest/download/deskhand-zen-0.11.0.xpi">deskhand-zen-0.11.0.xpi</a>: drag it into the browser, or File ▸ Open File</li>
+              <li>Download the Mozilla-signed add-on (<code>deskhand-zen-*.xpi</code>) from <a href="https://github.com/all3n2601/deskhand-mcp/releases/latest">the latest release</a> and drag it into the browser, or use File ▸ Open File</li>
             </ol>
             <p class="note">Signed as an unlisted add-on, so it survives restarts. Built and tested on Zen only. The tools take <code>browser: "zen"</code> for it.</p>
           </div>
@@ -669,7 +663,6 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
     <!-- FAQ -->
     <section id="faq" class="section reveal" aria-labelledby="faq-title">
       <div class="section-head">
-        <p class="label">FAQ</p>
         <h2 id="faq-title">Questions before you install it</h2>
       </div>
       <div class="faq">
@@ -707,7 +700,6 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
     <!-- Honest limits -->
     <section id="limits" class="section reveal" aria-labelledby="limits-title">
       <div class="section-head">
-        <p class="label">Limits</p>
         <h2 id="limits-title">Honest limits</h2>
         <p class="sub">Rechecked 1 December 2026. These limits are still true.</p>
       </div>
@@ -781,7 +773,10 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
 
     <!-- Closing call to action -->
     <section id="try" class="cta reveal" aria-labelledby="try-title">
-      <div class="cta-glow" aria-hidden="true"></div>
+      <div class="cta-depth" aria-hidden="true">
+        <div class="cta-lattice" data-depth="0.3"></div>
+        <div class="cta-glow" data-depth="0.18"></div>
+      </div>
       <h2 id="try-title">Try it on your own desk.</h2>
       <div class="command command-hero">
         <span class="cmd-sign" aria-hidden="true">$</span>
@@ -799,7 +794,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
   <footer id="credits" class="site-footer">
     <div class="footer-top">
       <a class="brand" href="#top">
-        <svg class="brand-mark" viewBox="0 0 128 128" width="22" height="22" aria-hidden="true" focusable="false"><rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bm)"/><path d="M47 24 L47 82 L60 70 L69 90 L78 86 L69 66 L86 66 Z" fill="#fff"/><rect x="30" y="96" width="68" height="9" rx="4.5" fill="#fff" fill-opacity="0.9"/></svg>
+        <svg class="brand-mark" viewBox="0 0 128 128" width="26" height="26" aria-hidden="true" focusable="false"><rect x="6" y="6" width="116" height="116" rx="30" fill="#141b36"/><rect x="6.5" y="6.5" width="115" height="115" rx="29.5" fill="none" stroke="#fff" stroke-opacity=".1"/><rect x="44" y="24" width="60" height="50" rx="10" fill="#ffb547"/><rect x="24" y="48" width="62" height="54" rx="10" fill="#141b36" stroke="#e9ecf7" stroke-width="8"/><path d="M28 66h54" stroke="#e9ecf7" stroke-width="6"/></svg>
         <span>Deskhand MCP</span>
       </a>
       <nav aria-label="Project links">

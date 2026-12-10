@@ -1,15 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1244" height="323" viewBox="0 0 1244 323">
+  <!-- Source for banner.png, which is rendered with the site's display face (Bricolage Grotesque). -->
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2563eb"/>
-      <stop offset="1" stop-color="#7c3aed"/>
-    </linearGradient>
+    <radialGradient id="lamp" cx="0.2" cy="0.35" r="0.7">
+      <stop offset="0" stop-color="#ffb547" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffb547" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <g transform="translate(12 12) scale(2.34)">
-    <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#g)"/>
-    <path d="M47 24 L47 82 L60 70 L69 90 L78 86 L69 66 L86 66 Z" fill="#ffffff" stroke="#1e1b4b" stroke-opacity="0.25" stroke-width="2" stroke-linejoin="round"/>
-    <rect x="30" y="96" width="68" height="9" rx="4.5" fill="#ffffff" fill-opacity="0.9"/>
+  <rect width="1244" height="323" rx="40" fill="#0c1124"/>
+  <rect width="1244" height="323" rx="40" fill="url(#lamp)"/>
+  <rect x="0.5" y="0.5" width="1243" height="322" rx="39.5" fill="none" stroke="#ffffff" stroke-opacity="0.1"/>
+  <g transform="translate(56 50) scale(1.75)">
+    <rect x="6" y="6" width="116" height="116" rx="30" fill="#141b36"/>
+    <rect x="6.5" y="6.5" width="115" height="115" rx="29.5" fill="none" stroke="#ffffff" stroke-opacity="0.12"/>
+    <rect x="44" y="24" width="60" height="50" rx="10" fill="#ffb547"/>
+    <rect x="24" y="48" width="62" height="54" rx="10" fill="#141b36" stroke="#e9ecf7" stroke-width="8"/>
+    <path d="M28 66h54" stroke="#e9ecf7" stroke-width="6"/>
   </g>
-  <text x="340" y="185" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="150" font-weight="800" fill="#2f6fe4">Deskhand</text>
-  <text x="346" y="252" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="42" font-weight="500" fill="#7d8590">Background computer use for any agent</text>
+  <text x="330" y="182" fill="#f3f5fd" font-family="Bricolage Grotesque, Avenir Next Condensed, Arial Narrow, sans-serif" font-size="150" font-weight="700" letter-spacing="-3">Deskhand</text>
+  <text x="336" y="242" fill="#a3aac8" font-family="system-ui, -apple-system, Helvetica, sans-serif" font-size="38">Background computer use for any agent</text>
 </svg>

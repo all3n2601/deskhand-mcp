@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/all3n2601/deskhand-mcp">
-    <img alt="Deskhand MCP" height="128" src="./.github/resources/banner.png?v=1">
+    <img alt="Deskhand MCP" height="128" src="./.github/resources/banner.png?v=2">
     <h1 align="center">Deskhand MCP</h1>
   </a>
 </p>
@@ -29,7 +29,7 @@ It is an [MCP](https://modelcontextprotocol.io) server for coding agents (Claude
 </p>
 
 <p align="center">
-  <img alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." src="docs/site/img/capture-textedit.png" width="720">
+  <img alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." src=".github/resources/capture-textedit.png" width="720">
   <br>
   <sub>A real capture, not an illustration: a TextEdit window Deskhand wrote into while it was in the background.</sub>
 </p>
