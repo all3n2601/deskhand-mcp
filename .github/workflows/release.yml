@@ -21,6 +21,7 @@ jobs:
   preflight:
     name: Preflight ${{ inputs.version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -124,9 +125,9 @@ jobs:
     name: Create the draft release
     needs: [preflight, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
-      actions: write
     env:
       VERSION: ${{ inputs.version }}
       SHA: ${{ needs.preflight.outputs.sha }}
@@ -168,6 +169,7 @@ jobs:
     name: Smoke test the draft
     needs: [preflight, release]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     env:
@@ -191,14 +193,14 @@ jobs:
         run: |
           set -eu
           probe='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
-          got=$(printf '%s\n' "$probe" | smoke/deskhand | head -1 | grep -o '"version":"[^"]*"')
+          got=$(printf '%s\n' "$probe" | smoke/deskhand | head -1 | grep -o '"version":"[^"]*"' || true)
           echo "binary: $got"
           [ "$got" = "\"version\":\"$VERSION\"" ] || { echo "::error::Expected version $VERSION, got $got"; exit 1; }
       - name: npm launcher starts the binary
         run: |
           set -eu
           probe='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
-          got=$(printf '%s\n' "$probe" | COMPUTER_USE_BINARY="$PWD/smoke/deskhand" node npm/bin/deskhand.js | head -1 | grep -o '"version":"[^"]*"')
+          got=$(printf '%s\n' "$probe" | COMPUTER_USE_BINARY="$PWD/smoke/deskhand" node npm/bin/deskhand.js | head -1 | grep -o '"version":"[^"]*"' || true)
           echo "launcher: $got"
           [ "$got" = "\"version\":\"$VERSION\"" ] || { echo "::error::Expected version $VERSION through the launcher, got $got"; exit 1; }
 
@@ -206,6 +208,7 @@ jobs:
     name: Publish ${{ inputs.version }}
     needs: [preflight, smoke]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       actions: write
@@ -214,6 +217,30 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: v${{ inputs.version }}
     steps:
+      # Publishing cannot be undone, so the draft must hold exactly the release's assets:
+      # nothing missing, and nothing stale left over from an earlier attempt.
+      - name: Check the draft holds exactly the release assets
+        run: |
+          set -eu
+          expected=$(printf '%s\n' \
+            deskhand-macos-universal.zip \
+            deskhand-windows-x64.zip \
+            deskhand-linux-x64.tar.gz \
+            deskhand-linux-arm64.tar.gz \
+            deskhand-chrome-extension.zip \
+            "deskhand-zen-$VERSION.xpi" \
+            zen-updates.json \
+            SHA256SUMS.txt | sort)
+          actual=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)
+          missing=$(comm -23 <(printf '%s\n' "$expected") <(printf '%s\n' "$actual"))
+          extra=$(comm -13 <(printf '%s\n' "$expected") <(printf '%s\n' "$actual"))
+          if [ -n "$missing" ] || [ -n "$extra" ]; then
+            echo "::error::The draft $TAG does not hold exactly the release assets"
+            [ -z "$missing" ] || printf 'Missing:\n%s\n' "$missing"
+            [ -z "$extra" ] || printf 'Not expected:\n%s\n' "$extra"
+            exit 1
+          fi
+          printf 'The draft holds exactly:\n%s\n' "$actual"
       - name: Publish the GitHub release
         run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
       - name: Publish to npm and the MCP Registry
