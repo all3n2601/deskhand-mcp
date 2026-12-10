@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bump, check, currentVersion, moveChangelog, notes, ZEN_UPDATE_URL } from "./release-version.mjs";
+import { bump, check, currentVersion, findReleaseCommit, moveChangelog, notes, ZEN_UPDATE_URL } from "./release-version.mjs";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const FILES = [
@@ -93,6 +93,24 @@ const read = (root, f) => readFileSync(join(root, f), "utf8");
   assert.equal(notes(tmp, "0.12.1"), "### Fixed\n\n- x");
   assert.throws(() => moveChangelog(tmp, "0.12.2", "2026-12-12"), /nothing under \[Unreleased\]/);
   assert.throws(() => notes(tmp, "9.9.9"), /no CHANGELOG section/);
+}
+
+// findReleaseCommit: the newest chore(release) commit, and what main gained after it
+{
+  const log = [
+    "dddd docs: later work",
+    "cccc fix: more later work",
+    "bbbb chore(release): 0.12.0 (#40)",
+    "aaaa chore(release): 0.12.0",
+    "9999 feat: older",
+  ];
+  const hit = findReleaseCommit(log, "0.12.0");
+  assert.equal(hit.sha, "bbbb", "newest match wins, squash suffix matches");
+  assert.deepEqual(hit.leftOut, ["dddd docs: later work", "cccc fix: more later work"]);
+  assert.deepEqual(findReleaseCommit(["bbbb chore(release): 0.12.0", "1 x"], "0.12.0"), { sha: "bbbb", leftOut: [] });
+  assert.throws(() => findReleaseCommit(["1111 chore(release): 0.12.01"], "0.12.0"), /no chore\(release\): 0\.12\.0 commit on main/);
+  assert.throws(() => findReleaseCommit(["1111 chore(release): 0.12.0x"], "0.12.0"), /no chore/);
+  assert.throws(() => findReleaseCommit(["1111 feat: other", ""], "0.12.0"), /no chore\(release\): 0\.12\.0 commit on main/);
 }
 
 console.log("release-version tests passed");

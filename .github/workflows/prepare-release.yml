@@ -1,0 +1,100 @@
+name: Prepare release
+
+# Step one of a release. Bumps every version file, moves the CHANGELOG, signs the
+# Zen add-on with Mozilla, pushes release/v<version> and opens (or updates) a PR.
+# Merge that PR, then run Release. Re-running is safe: a matching signed .xpi is
+# kept, and the branch and PR are updated rather than duplicated.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, without the v (for example 0.12.0)"
+        type: string
+        required: true
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare ${{ inputs.version }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      # Inputs go through env, never straight into a script.
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the version is a plain x.y.z
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' is not a version like 0.12.0"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Bump the version and move the CHANGELOG
+        run: node scripts/release-version.mjs bump "$VERSION"
+      - name: Rebuild the Zen page scripts
+        run: node scripts/build-zen-page-scripts.mjs
+      - name: Sign the Zen add-on
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          xpi="firefox-extension/signed/deskhand-zen-$VERSION.xpi"
+          if [ -f "$xpi" ] && node scripts/zen-signed.test.mjs; then
+            echo "$xpi is already signed and matches the source; skipping the signature."
+          else
+            npx -y web-ext@8 sign --channel=unlisted --source-dir firefox-extension \
+              --artifacts-dir "$RUNNER_TEMP/zen" \
+              --ignore-files 'signed/**' '*.test.mjs' PRIVACY.md
+            mkdir -p firefox-extension/signed
+            cp "$RUNNER_TEMP"/zen/*.xpi "$xpi"
+          fi
+          node scripts/zen-signed.test.mjs
+      - name: Fast checks
+        run: |
+          node scripts/site-check.mjs
+          node scripts/release-version.mjs check "$VERSION"
+          node scripts/check-tool-parity.mjs
+          node scripts/tool-defs.mjs --check
+      - name: Commit and push release/v${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(release): $VERSION"
+          git push --force origin "HEAD:release/v$VERSION"
+      - name: Open or update the pull request
+        run: |
+          {
+            node scripts/release-version.mjs notes "$VERSION"
+            printf '\n---\n\n'
+            printf '%s\n' \
+              "Before merging:" \
+              "" \
+              "- [ ] CI is green on this branch" \
+              "- [ ] The notes above read well" \
+              "- [ ] The Zen add-on was signed for $VERSION" \
+              "" \
+              "Then merge, and run the **Release** workflow with version $VERSION."
+          } > "$RUNNER_TEMP/pr-body.md"
+          if gh pr view "release/v$VERSION" >/dev/null 2>&1; then
+            gh pr edit "release/v$VERSION" --body-file "$RUNNER_TEMP/pr-body.md"
+          else
+            gh pr create --base main --head "release/v$VERSION" \
+              --title "chore(release): $VERSION" --body-file "$RUNNER_TEMP/pr-body.md"
+          fi
+      # Pushes made with the default token do not trigger workflows, so start CI by hand.
+      - name: Run CI on the release branch
+        run: gh workflow run ci.yml --ref "release/v$VERSION"

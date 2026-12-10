@@ -1,5 +1,15 @@
 // One place that owns a release's version: bumping every file, moving the CHANGELOG,
 // printing release notes and checking that nothing is left on another version.
+//
+// CLI (run from the repo; exits 1 with a message on failure):
+//   bump <v> | check <v> | notes <v>
+//   release-commit <v>   reads `git log --format='%H %s' main` (newest first) on stdin and prints
+//                        GITHUB_OUTPUT-ready lines, so a workflow can `>> "$GITHUB_OUTPUT"`:
+//                          sha=<sha of the newest "chore(release): <v>" commit>
+//                          left_out_count=<n>
+//                          left_out<<DESKHAND_EOF
+//                          <one "<sha> <subject>" line per commit newer than the release commit>
+//                          DESKHAND_EOF
 // Everything takes a `root` directory so tests can run on a copy.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -113,6 +123,18 @@ export function notes(root, version) {
   return m[1].split("\n").filter((l) => !LINK_REF.test(l)).join("\n").trim();
 }
 
+// logLines: `git log --format='%H %s' main`, newest first. The release commit is the newest line
+// whose subject is "chore(release): <version>", optionally followed by a space (a squash adds " (#40)").
+export function findReleaseCommit(logLines, version) {
+  const prefix = `chore(release): ${version}`;
+  const i = logLines.findIndex((line) => {
+    const subject = line.slice(line.indexOf(" ") + 1);
+    return line.includes(" ") && (subject === prefix || subject.startsWith(`${prefix} `));
+  });
+  if (i < 0) throw new Error(`no chore(release): ${version} commit on main`);
+  return { sha: logLines[i].split(" ")[0], leftOut: logLines.slice(0, i) };
+}
+
 export function check(root, version) {
   const bad = [];
   const expect = (file, label, found) => {
@@ -159,8 +181,12 @@ function cli(argv) {
       console.log(`everything is at ${version}`);
     } else if (cmd === "notes" && version) {
       console.log(notes(root, version));
+    } else if (cmd === "release-commit" && version) {
+      const lines = readFileSync(0, "utf8").split("\n").filter((l) => l.trim());
+      const { sha, leftOut } = findReleaseCommit(lines, version);
+      console.log([`sha=${sha}`, `left_out_count=${leftOut.length}`, "left_out<<DESKHAND_EOF", ...leftOut, "DESKHAND_EOF"].join("\n"));
     } else {
-      console.error("usage: release-version.mjs bump <version> | check <version> | notes <version>");
+      console.error("usage: release-version.mjs bump <version> | check <version> | notes <version> | release-commit <version> < git-log");
       process.exit(2);
     }
   } catch (e) {
