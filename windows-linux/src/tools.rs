@@ -1208,7 +1208,7 @@ fn all_tool_defs() -> Value {
         },
         {
             "name": "browser_snapshot",
-            "description": "List the interactive elements (links, buttons, inputs) on the page in one of the agent's tabs, with the index each one has for browser_click, plus the page title and URL. Inputs show their type, such as input[password]. Works on a background tab, so the user can be looking at something else. Use it before browser_click; use browser_read for the page's text. Read-only. Automatically scopes to the topmost visible dialog when one is open, excluding hidden/inert controls but retaining reachable offscreen controls. Results report scope, total and truncation. Continue with offset and limit on the same tab/session. An element keeps its number until a result reports it gone, so earlier numbers stay valid after the page changes. After the first snapshot of a page, pass changes_only to see only what changed instead of the whole list.",
+            "description": "List the interactive elements (links, buttons, inputs) on the page in one of the agent's tabs, with the index each one has for browser_click, plus the page title and URL. Inputs show their type, such as input[password]. Works on a background tab, so the user can be looking at something else. Use it before browser_click; use browser_read for the page's text. Read-only. Automatically scopes to the topmost visible dialog when one is open, excluding hidden/inert controls but retaining reachable offscreen controls. Results report scope, total and truncation. Continue with offset and limit on the same tab/session. An element keeps its number until a result reports it gone or the tab navigates to a different page, so earlier numbers stay valid after the page changes within it. After the first snapshot of a page, pass changes_only to see only what changed instead of the whole list.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1430,7 +1430,7 @@ fn all_tool_defs() -> Value {
                     "expect_label": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "The label this element has in the browser_snapshot you are acting on. If the element now reads differently, nothing is done and the call is refused. A text field's label falls back to its value, so filling it changes its label."
+                        "description": "The label this element has in the browser_snapshot you are acting on. Pass it whenever you reuse a number from an earlier snapshot. If the element now reads differently (the label must match, ignoring case and spacing), nothing is done and the call is refused. It needs an index: a click at x/y refuses it. A text field's label falls back to its value, so filling it changes its label."
                     },
                     "x": {
                         "type": "number",
@@ -1495,7 +1495,7 @@ fn all_tool_defs() -> Value {
                     "expect_label": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "The label this element has in the browser_snapshot you are acting on. If the element now reads differently, nothing is done and the call is refused. A text field's label falls back to its value, so filling it changes its label."
+                        "description": "The label this element has in the browser_snapshot you are acting on. Pass it whenever you reuse a number from an earlier snapshot. If the element now reads differently (the label must match, ignoring case and spacing), nothing is done and the call is refused. It needs an index: a click at x/y refuses it. A text field's label falls back to its value, so filling it changes its label."
                     },
                     "values": {
                         "type": "array",
@@ -1541,7 +1541,7 @@ fn all_tool_defs() -> Value {
                     "expect_label": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "The label this element has in the browser_snapshot you are acting on. If the element now reads differently, nothing is done and the call is refused. A text field's label falls back to its value, so filling it changes its label."
+                        "description": "The label this element has in the browser_snapshot you are acting on. Pass it whenever you reuse a number from an earlier snapshot. If the element now reads differently (the label must match, ignoring case and spacing), nothing is done and the call is refused. It needs an index: a click at x/y refuses it. A text field's label falls back to its value, so filling it changes its label."
                     }
                 },
                 "required": ["tab_id", "index"]
