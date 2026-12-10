@@ -20,6 +20,21 @@ How the `browser_*` tools wait for page UI, scope snapshots, and recover safely.
 
 A snapshot names a control that is only a picture from the image `alt`, an SVG `<title>`, or a label inside it. A dialog whose own box is empty is scoped by the first descendant that has a size.
 
+## Stable numbers, change lists and `expect_label`
+
+A `browser_snapshot` index keeps its number for as long as the element stays on the page, so a number from an earlier snapshot is still good until a change list reports it gone. `browser_snapshot` accepts `changes_only: true`, and so do `browser_click`, `browser_type`, `browser_fill`, `browser_upload_file`, `browser_press_key` and `browser_navigate` together with `return_state: true`. The result starts with:
+
+```
+changes since your last snapshot of this page (scope: page; 0 added, 1 changed, 0 removed, 5 unchanged)
+  ~ [3] button "New label"
+```
+
+`+ [n] …` rows are added elements (with a `(back)` suffix when a removed element returned under its old number), `~ [n] …` rows changed, and `  − gone: [..]` lists numbers that left the page. `  {n} more elements you have not listed yet — page through them with browser_snapshot offset and limit` counts elements that were never listed to you.
+
+When a change list would not be shorter than the page, a full snapshot is printed instead, with `full snapshot: <reason>` after the first line. The reasons are `first snapshot of this page for this caller`, `most of the page changed` and `too many changes`.
+
+`browser_click`, `browser_hover` and `browser_select_option` take `expect_label`, the label you saw for that number. If the element now reads something else the action is refused before anything happens: `element [3] now reads "Submit order", not "Save draft" — read the change list or snapshot again`. A text field with no other name is labelled by its value, so filling it changes its label.
+
 ## Readiness and safe re-observation
 
 `browser_click`, `browser_type`, `browser_press_key`, and `browser_navigate` accept

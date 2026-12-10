@@ -62,12 +62,19 @@ for (const li of l2.children) li.addEventListener("click", () => { c2.textConten
 const SLOW_PAGE = `<!doctype html><meta charset=utf-8><title>Slow</title>
 <form><label>Name <input name=n></label><button type=button>Go</button></form><img src="/never.png" width=1 height=1>`;
 
+// Two buttons that count clicks on the body, for the stable-numbers checks.
+const STABLE_PAGE = `<!doctype html><meta charset=utf-8><title>Stable</title>
+<button id=a onclick="document.body.dataset.clicks = String(Number(document.body.dataset.clicks || 0) + 1)">Alpha</button>
+<button id=b onclick="document.body.dataset.clicks = String(Number(document.body.dataset.clicks || 0) + 1)">Beta</button>
+<p>static text</p>`;
+
 const commands = [];
 const waiting = [];
 const results = new Map();
 const fixtures = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   if (url.pathname === "/combo") return res.end(COMBO_PAGE);
+  if (url.pathname === "/stable") return res.end(STABLE_PAGE);
   if (url.pathname === "/slow") return res.end(SLOW_PAGE);
   if (url.pathname === "/never.png") return; // held open until the server closes
   if (url.pathname === "/ctl/next") {
@@ -245,6 +252,30 @@ try {
   const shot = await ok("browser_screenshot", { tab_id: combo });
   assert.ok(shot.content.some((item) => item.type === "image" && item.data.length > 1000), "a background tab is captured");
   passed("select_option, hover and screenshot");
+
+  // Stable numbers, change lists and expect_label.
+  const stable = tabIdOf(await ok("browser_open_tab", { url: `${base}/stable` }));
+  const first = await ok("browser_snapshot", { tab_id: stable });
+  const alpha = Number(/\[(\d+)\] button "Alpha"/.exec(first.text)[1]);
+  const beta = Number(/\[(\d+)\] button "Beta"/.exec(first.text)[1]);
+  const inPage = async (code) => helper(`return (await browser.tabs.executeScript(${stable}, { code: ${JSON.stringify(code)} }))[0];`);
+  await inPage(`document.getElementById("a").textContent = "Renamed"; true`);
+  const changes = await ok("browser_snapshot", { tab_id: stable, changes_only: true });
+  assert.match(changes.text, /changes since your last snapshot/);
+  assert.match(changes.text, new RegExp(`~ \\[${alpha}\\] button "Renamed"`), changes.text);
+  passed("browser_snapshot changes_only lists the changed element");
+
+  await inPage(`document.getElementById("b").textContent = "Gamma"; true`);
+  const afterClick = await ok("browser_click", { tab_id: stable, index: alpha, return_state: true, changes_only: true });
+  assert.match(afterClick.text, /changes since your last snapshot/, afterClick.text);
+  assert.match(afterClick.text, new RegExp(`~ \\[${beta}\\] button "Gamma"`), afterClick.text);
+  passed("click with return_state and changes_only shows the change list");
+
+  const clicksBefore = await inPage(`document.body.dataset.clicks || "0"`);
+  const refused = await tool("browser_click", { tab_id: stable, index: alpha, expect_label: "Alpha" });
+  assert.match(refused.text, /now reads/, refused.text);
+  assert.equal(await inPage(`document.body.dataset.clicks || "0"`), clicksBefore, "a refused click does nothing");
+  passed("a click with a stale expect_label is refused");
 
   // A target=_blank click: the new tab is the agent's and the user's stays in front.
   const userTab = await helper(`return (await browser.tabs.create({ url: ${JSON.stringify(`${base}/slow`)}, active: true })).id;`);

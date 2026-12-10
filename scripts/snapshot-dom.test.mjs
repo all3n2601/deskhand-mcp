@@ -731,7 +731,7 @@ try {
     };
     const tab = { status: "complete" };
     const context = vm.createContext({
-      setTimeout, Date,
+      setTimeout, Date, TextEncoder, crypto,
       chrome: { tabs: { get: async () => tab }, storage: {session: {set: async () => {}}} },
       requireClientId: () => "test",
       checkTab: async () => {},
