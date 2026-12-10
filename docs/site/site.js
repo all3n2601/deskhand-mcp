@@ -742,6 +742,173 @@ function initVideos(root) {
   groups.forEach(sync);
 }
 
+// ---- hero replay ----
+// A recorded three-agent session replayed over the pre-rendered hero. All of the
+// text is in the markup already; playback only toggles classes and types into
+// the note, so with script off, or reduced motion, the finished state is shown.
+//
+// MARKUP CONTRACT (Task 3 builds to this):
+//   <script type="application/json" id="replay-data"> = docs/site/replay.json,
+//   loaded after <script src="replay-timing.js"> (defines window.DeskhandReplay).
+//   #hero-shots                  container; the cursor is positioned inside it
+//                                (it should be position: relative).
+//   [data-step="<i>"]            one element per replay.json step, i = index in
+//                                steps; pre-rendered and visible when static.
+//                                Optional data-step-target="<name>" names the
+//                                [data-target] the cursor moves to on reveal.
+//   [data-chip="agent-1|2|3"]    tab chip per agent: gets .is-active while the
+//                                agent works and .is-done after its last step.
+//   [data-note]                  the TextEdit text holding the final note text;
+//                                the player types it in, then restores it.
+//   [data-cursor]                absolutely positioned; moved with a transform.
+//   [data-target="<name>"]       things the cursor can point at.
+//   [data-replay-toggle]         Pause / Play button; label and aria-label are set.
+// Hidden-until-revealed steps get .is-pending (removed on reveal); the playing
+// container gets .is-replaying. Nothing is ever removed from the DOM.
+
+function initReplay(root) {
+  const shots = root.querySelector('#hero-shots');
+  const dataEl = root.querySelector('#replay-data');
+  const timing = window.DeskhandReplay;
+  if (!shots || !dataEl || !timing) return;
+  let data;
+  try { data = JSON.parse(dataEl.textContent); } catch (e) { return; }
+  const steps = data.steps || [];
+  const rows = steps.map((_, i) => shots.querySelector('[data-step="' + i + '"]'));
+  const chips = {};
+  shots.querySelectorAll('[data-chip]').forEach((c) => { chips[c.getAttribute('data-chip')] = c; });
+  const note = shots.querySelector('[data-note]');
+  const cursor = shots.querySelector('[data-cursor]');
+  const button = root.querySelector('[data-replay-toggle]');
+  const fullNote = note ? note.textContent : '';
+  const lastOf = {};
+  steps.forEach((s, i) => { lastOf[s.agent] = i; });
+  const typeAt = steps.findIndex((s) => s.tool === 'set_value');
+  const timeline = timing.schedule(steps);
+
+  const query = motionQuery();
+  const reduce = () => !!(query && query.matches);
+  let paused = false;
+  let inView = false;
+  let timer = 0;
+  let queue = [];
+  let pos = 0;
+  let elapsed = 0;
+  let t0 = 0;
+  const CHAR_MS = 22;
+  const HOLD_MS = 3000;
+
+  function finished() {
+    rows.forEach((r) => r && r.classList.remove('is-pending'));
+    Object.keys(chips).forEach((k) => { chips[k].classList.remove('is-active'); chips[k].classList.add('is-done'); });
+    if (note) note.textContent = fullNote;
+    shots.classList.remove('is-replaying');
+  }
+
+  function reset() {
+    shots.classList.add('is-replaying');
+    rows.forEach((r) => r && r.classList.add('is-pending'));
+    Object.keys(chips).forEach((k) => chips[k].classList.remove('is-active', 'is-done'));
+    if (note) note.textContent = '';
+    if (cursor) cursor.style.opacity = '0';
+  }
+
+  function pointAt(name) {
+    const target = name && shots.querySelector('[data-target="' + name + '"]');
+    if (!cursor || !target) return;
+    const a = shots.getBoundingClientRect();
+    const b = target.getBoundingClientRect();
+    cursor.style.opacity = '1';
+    cursor.style.transform = 'translate(' + Math.round(b.left - a.left + b.width / 2) + 'px,' + Math.round(b.top - a.top + b.height / 2) + 'px)';
+  }
+
+  function reveal(i) {
+    const row = rows[i];
+    const step = steps[i];
+    if (row) {
+      row.classList.remove('is-pending');
+      pointAt(row.getAttribute('data-step-target'));
+    }
+    const chip = chips[step.agent];
+    if (chip) {
+      chip.classList.add('is-active');
+      if (lastOf[step.agent] === i) { chip.classList.remove('is-active'); chip.classList.add('is-done'); }
+    }
+  }
+
+  function build() {
+    queue = timeline.map((t) => ({ at: t.atMs, run: () => reveal(t.index) }));
+    if (note && typeAt >= 0) {
+      const start = timeline.find((t) => t.index === typeAt).atMs;
+      for (let n = 1; n <= fullNote.length; n++) {
+        queue.push({ at: start + n * CHAR_MS, run: () => { note.textContent = fullNote.slice(0, n); } });
+      }
+    }
+    queue.sort((a, b) => a.at - b.at);
+    const end = queue.length ? queue[queue.length - 1].at : 0;
+    queue.push({ at: end + HOLD_MS, run: () => { restart = true; } });
+  }
+
+  let restart = false;
+  function tick() {
+    timer = 0;
+    const now = performance.now() - t0;
+    while (pos < queue.length && queue[pos].at <= now) queue[pos++].run();
+    if (restart) { restart = false; begin(); return; }
+    if (pos < queue.length) timer = setTimeout(tick, Math.max(0, queue[pos].at - now));
+  }
+
+  function begin() {
+    reset();
+    build();
+    pos = 0;
+    elapsed = 0;
+    t0 = performance.now();
+    tick();
+  }
+
+  function stop() {
+    if (timer) { clearTimeout(timer); timer = 0; elapsed = performance.now() - t0; }
+  }
+
+  function resume() {
+    if (timer) return;
+    if (!queue.length || pos >= queue.length) { begin(); return; }
+    t0 = performance.now() - elapsed;
+    tick();
+  }
+
+  function sync() {
+    if (reduce()) {
+      stop();
+      queue = [];
+      finished();
+    } else if (paused || !inView) {
+      stop();
+    } else {
+      resume();
+    }
+    if (button) {
+      button.hidden = reduce();
+      button.setAttribute('data-paused', paused ? 'true' : 'false');
+      button.textContent = paused ? 'Play' : 'Pause';
+      button.setAttribute('aria-label', paused ? 'Play the replay' : 'Pause the replay');
+    }
+  }
+
+  if (button) button.addEventListener('click', () => { paused = !paused; sync(); });
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver((entries) => {
+      entries.forEach((e) => { inView = e.isIntersecting; });
+      sync();
+    }, { threshold: 0.25 }).observe(shots);
+  } else {
+    inView = true;
+  }
+  onQueryChange(query, sync);
+  sync();
+}
+
 // ---- print ----
 // Closed <details> do not print their content in every browser, so open them all
 // for printing and put them back afterwards.
@@ -763,7 +930,7 @@ function initPrint(root) {
 
 function init() {
   const root = document.documentElement;
-  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initPalette, initReveals, initCounters, initTerminal, initDepth, initVideos, initPrint];
+  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initPalette, initReveals, initCounters, initTerminal, initDepth, initVideos, initReplay, initPrint];
   steps.forEach((step) => {
     try { step(step === initTheme ? root : document); } catch (e) { /* one feature failing must not stop the rest */ }
   });
