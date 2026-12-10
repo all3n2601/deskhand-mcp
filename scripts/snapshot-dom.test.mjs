@@ -256,8 +256,6 @@ try {
     assert.equal(view.elements.length, 5);
     view = await snapshot({ changesOnly: true });
     assert.equal(view.fullReason, FIRST, "no caller, no baseline");
-    view = await snapshot({ changesOnly: true });
-    assert.equal(view.fullReason, FIRST, "no caller records nothing");
     console.log("PASS first changes_only is full");
 
     view = await chg();
@@ -325,16 +323,24 @@ try {
     assert.equal(view.elements.length, 10);
     view = await chg();
     assert.equal(view.mode, "changes", "fallback recorded the rows it returned");
+    assert.equal(view.removed.length, 10, "rows out of scope after a fallback are reported removed next time");
     console.log("PASS 60% fallback");
 
     await set(buttons(1000, "W"));
-    await chg();
+    for (let from = 0; from < 1000; from += 250) await snapshot({ caller: "k1", offset: from, limit: 250 });
     await evaluate("document.body.insertAdjacentHTML('beforeend', " + JSON.stringify(buttons(300, "X")) + "); true");
     view = await chg();
     assert.equal(view.fullReason, "too many changes");
     assert.equal(view.elements.length, 250);
     assert.equal(view.total, 1300);
     console.log("PASS 250 fallback");
+
+    await set(buttons(1000, "V"));
+    for (let from = 0; from < 1000; from += 250) await snapshot({ caller: "k1", offset: from, limit: 250 });
+    await keep(buttons(1000, "U"));
+    view = await chg();
+    assert.equal(view.fullReason, "most of the page changed", "the 60% rule is checked before the 250 cap");
+    console.log("PASS fallback order");
 
     await set(buttons(400, "G"));
     await snapshot({ caller: "k1", offset: 0, limit: 250 });

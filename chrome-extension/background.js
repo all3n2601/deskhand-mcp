@@ -1311,8 +1311,8 @@ const SNAPSHOT_JS = `((options = {}) => {
     if (before === undefined) added.push(base.seen.has(row.i) ? { ...row, back: true } : row);
     else if (before !== fingerprint(row)) changed.push(row);
   }
-  if (added.length + changed.length > 250) return full('too many changes');
   if (added.length + changed.length > position * 0.6) return full('most of the page changed');
+  if (added.length + changed.length > 250) return full('too many changes');
   const removed = Array.from(base.rows.keys()).filter((i) => !now.has(i)).sort((x, y) => x - y);
   for (const i of removed) base.rows.delete(i);
   record(added.concat(changed));
