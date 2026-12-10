@@ -811,7 +811,7 @@ html.js .film-foot .vid-bar { margin-top: 0; }
    The markup is generated from replay.json by scripts/build-hero-replay.mjs. It
    does not animate. The frame is drawn here: no vendor chrome. */
 
-.replay { max-width: 62rem; }
+.replay { max-width: none; }
 
 .rp-agent-1 { --agent: var(--area-see); }
 .rp-agent-2 { --agent: var(--area-browser); }
