@@ -1362,6 +1362,9 @@ const SNAPSHOT_JS = `((options = {}) => {
   if (added.length + changed.length > position * 0.6) return full('most of the page changed');
   if (added.length + changed.length > 250) return full('too many changes');
   const removed = Array.from(base.rows.keys()).filter((i) => !now.has(i)).sort((x, y) => x - y);
+  // When most of what the caller saw left scope (a small dialog opened over a
+  // long page), the full list is no longer than the change list: send it.
+  if (removed.length && position <= added.length + changed.length + 1) return full('most of the page changed');
   for (const i of removed) base.rows.delete(i);
   record(added.concat(changed));
   return { title: document.title, url: location.href, scope: modal ? 'modal' : 'page', mode: 'changes',

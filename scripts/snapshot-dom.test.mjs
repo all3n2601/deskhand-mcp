@@ -343,6 +343,16 @@ try {
     assert.equal(view.fullReason, "most of the page changed", "the 60% rule is checked before the 250 cap");
     console.log("PASS fallback order");
 
+    // A one-control dialog over a long page: the full list (1 row) is shorter
+    // than a change list naming every removed number.
+    await set(buttons(50, "L") + '<div id="dlg"><button>Close dialog</button></div>');
+    await chg();
+    await evaluate("const d = document.getElementById('dlg'); d.setAttribute('role','dialog'); d.setAttribute('aria-modal','true'); d.style.cssText='position:fixed;inset:0;background:white'; true");
+    view = await chg();
+    assert.equal(view.fullReason, "most of the page changed", "a tiny modal sends the full list, not 50 removed numbers");
+    assert.deepEqual(view.elements.map((row) => row.label), ["Close dialog"]);
+    console.log("PASS small dialog over a long page sends the full list");
+
     await set(buttons(400, "G"));
     await snapshot({ caller: "k1", offset: 0, limit: 250 });
     await snapshot({ caller: "k1", offset: 250, limit: 250 });
