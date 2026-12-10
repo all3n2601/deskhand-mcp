@@ -1902,7 +1902,7 @@ let toolDefs: [[String: Any]] = [
                     "maxLength": 128,
                     "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
                 ],
-            ] as [String: Any],
+            ],
         ],
         "annotations": [
             "title": "Close all agent tabs",
