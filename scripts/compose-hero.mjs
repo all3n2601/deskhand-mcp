@@ -186,11 +186,11 @@ function changeTimes(list) {
  * recently; CLOSED when every tab seen so far has closed; null before any tab.
  * tabs: { [id]: [{ms, file, hash?}] }.
  */
-export function pickTab(tabs, ms, lastT3Ms, polls) {
+export function pickTab(tabs, ms, lastT3Ms, polls, closedAt = {}) {
   let best = null;
   let seen = false;
-  for (const list of Object.values(tabs ?? {})) {
-    const f = sourceAt(changeTimes(byMs(list)), ms, lastT3Ms, polls);
+  for (const [id, list] of Object.entries(tabs ?? {})) {
+    const f = ms >= (closedAt[`tab:${id}`] ?? Infinity) ? CLOSED : sourceAt(changeTimes(byMs(list)), ms, lastT3Ms, polls);
     if (f === null) continue;
     seen = true;
     if (f !== CLOSED && (!best || f.changedAt > best.changedAt)) best = f;
@@ -200,6 +200,19 @@ export function pickTab(tabs, ms, lastT3Ms, polls) {
 
 export function captionText(call) {
   return call ? `${call.tool} ${String(call.summary ?? "").replace(/\s+/g, " ")}`.trim() : "";
+}
+
+/**
+ * When the take's own calls closed a source: { textedit: ms, "tab:<id>": ms } from calls
+ * carrying `closes` ("textedit" or "tab:<id>"). The transcript is the record of what the
+ * agent did, so this holds even when that source's capture had stalled.
+ */
+export function closeTimes(calls) {
+  const out = {};
+  for (const c of calls ?? []) {
+    if (typeof c.closes === "string" && Number.isFinite(c.ms)) out[c.closes] = Math.min(out[c.closes] ?? Infinity, c.ms);
+  }
+  return out;
 }
 
 /**
@@ -215,13 +228,14 @@ export function planFrames({ frames, calls, startMs, endMs, fps, speed }) {
   const textedit = byMs(frames.textedit ?? []);
   const tabs = Object.fromEntries(Object.entries(frames.tabs ?? {}).map(([id, list]) => [id, changeTimes(byMs(list))]));
   const sortedCalls = byMs(calls ?? []);
+  const closedAt = closeTimes(calls);
   const plan = [];
   for (let i = 0; i < count; i++) {
     const ms = i === count - 1 ? endMs : Math.min(endMs, startMs + i * step);
-    const te = sourceAt(textedit, ms, lastT3Ms, frames.polls?.textedit);
+    const te = ms >= (closedAt.textedit ?? Infinity) ? CLOSED : sourceAt(textedit, ms, lastT3Ms, frames.polls?.textedit);
     plan.push({
       t3: latestAt(t3, ms)?.file ?? t3[0]?.file ?? null,
-      tab: pickTab(tabs, ms, lastT3Ms, frames.polls?.tabs),
+      tab: pickTab(tabs, ms, lastT3Ms, frames.polls?.tabs, closedAt),
       textedit: te === CLOSED ? CLOSED : te?.file ?? null,
       caption: captionText(latestAt(sortedCalls, ms)),
     });

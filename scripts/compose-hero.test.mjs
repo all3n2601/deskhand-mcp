@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BAR_H, CANVAS, CLOSED, FFMPEG, PANES, POSTER_WIDTHS, computeSpeed, filterT3, paneFilter, parseArgs, parseCrop,
-  pickTab, planFrames, resolveFramePaths, resolveMissing, resolveTool, sourceAt, trimT3,
+  closeTimes, pickTab, planFrames, resolveFramePaths, resolveMissing, resolveTool, sourceAt, trimT3,
 } from "./compose-hero.mjs";
 
 const FFPROBE = path.join(path.dirname(FFMPEG), "ffprobe");
@@ -280,3 +280,19 @@ try {
   rmSync(elsewhere, { recursive: true, force: true });
 }
 console.log("compose-hero tests passed");
+
+// a call that closed a source ends that pane at its time, even with a stalled capture
+{
+  const calls = [{ ms: 500, tool: "x" }, { ms: 3000, tool: "click", closes: "textedit" }, { ms: 3500, tool: "close", closes: "tab:1" }];
+  assert.deepEqual(closeTimes(calls), { textedit: 3000, "tab:1": 3500 });
+  const frames = {
+    t3: [0, 1000, 2000, 3000, 4000].map((ms) => ({ ms, file: `t${ms}` })),
+    textedit: [{ ms: 1000, file: "e1" }], // capture stalled after 1000
+    tabs: { 1: [{ ms: 0, file: "a0" }], 2: [{ ms: 0, file: "b0" }] },
+    polls: { textedit: [], tabs: [0, 1000, 2000, 3000, 4000] },
+  };
+  const plan = planFrames({ frames, calls, startMs: 0, endMs: 4000, fps: 1, speed: 1 });
+  assert.deepEqual(plan.map((p) => p.textedit), [null, "e1", "e1", CLOSED, CLOSED]);
+  assert.equal(pickTab(frames.tabs, 3600, 4000, [0], { "tab:1": 3500, "tab:2": 3600 }), CLOSED);
+  console.log("close-call tests passed");
+}
