@@ -5,3 +5,6 @@ dist/
 
 # Playwright MCP session output
 .playwright-mcp/
+
+# web-ext sign leaves this behind
+firefox-extension/.amo-upload-uuid

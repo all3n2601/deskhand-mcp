@@ -188,7 +188,7 @@ async function fetch(url) {
 }
 
 // URL is not an enumerable global, so the spread below would leave it out.
-const extensionContext = vm.createContext({ ...globalThis, URL, crypto:globalThis.crypto, chrome, console, fetch, importScripts:()=>{} });
+const extensionContext = vm.createContext({ ...globalThis, URL, crypto:globalThis.crypto, TextEncoder, chrome, console, fetch, importScripts:()=>{} });
 vm.runInContext(fs.readFileSync(path.join(here,"draft-preservation-core.js"),"utf8"),extensionContext);
 vm.runInContext(source, extensionContext, {
   filename: "background.js",
@@ -777,6 +777,68 @@ test("navigation loading is bounded and is not confused with an explicit conditi
   tab.status = "complete";
 });
 
+test("changes_only is refused with paging and without return_state, before any input", async () => {
+  const evaluated = [];
+  pageEval = (method, params) => {
+    evaluated.push({ method, expression: params.expression ?? "" });
+    return { result: { value: {} } };
+  };
+  assert.match(await refuses("snapshot", { tabId: pageTab, changesOnly: true, offset: 5 }), /changes_only cannot be combined with offset or limit/);
+  assert.match(await refuses("snapshot", { tabId: pageTab, changesOnly: true, limit: 5 }), /changes_only cannot be combined with offset or limit/);
+  assert.match(await refuses("click", { tabId: pageTab, index: 1, changesOnly: true }), /changes_only requires return_state=true on actions/);
+  assert.equal(evaluated.length, 0, "nothing reached the page");
+  pageEval = () => ({ result: { value: {} } });
+});
+
+test("snapshots carry a hashed caller key, never the raw client id", async () => {
+  const evaluated = [];
+  pageEval = (method, params) => {
+    const expression = params.expression ?? "";
+    evaluated.push(expression);
+    if (expression.includes("byIndex(3)")) return { result: { value: { ok: true, tag: "button", x: 5, y: 5 } } };
+    return { result: { value: { title: "T", url: "https://shop.example/", elements: [] } } };
+  };
+  await callAndWait("snapshot", { tabId: pageTab, changesOnly: true });
+  await callAndWait("click", { tabId: pageTab, index: 3, returnState: true, changesOnly: true });
+  const { createHmac } = await import("node:crypto");
+  assert.match(storage.callerSecret, /^[0-9a-f]{64}$/, "a random per-install secret is kept in storage.session");
+  const key = createHmac("sha256", Buffer.from(storage.callerSecret, "hex")).update("agentA").digest("hex").slice(0, 16);
+  assert.notEqual(key, (await import("node:crypto")).createHash("sha256").update("agentA").digest("hex").slice(0, 16), "not a bare hash");
+  const snaps = evaluated.filter((e) => e.includes("changesOnly"));
+  assert.ok(snaps.length >= 2);
+  for (const e of snaps) {
+    assert.ok(e.includes(`"caller":"${key}"`), "hashed caller present");
+    assert.ok(e.includes('"changesOnly":true'));
+    assert.ok(!e.includes("agentA"), "raw client id absent");
+  }
+  pageEval = () => ({ result: { value: {} } });
+});
+
+test("expect_label reaches the click, hover and select lookups", async () => {
+  const evaluated = [];
+  pageEval = (method, params) => {
+    evaluated.push(params.expression ?? "");
+    return { result: { value: { ok: false, error: "x" } } };
+  };
+  for (const command of ["click", "hover", "select_option"]) {
+    evaluated.length = 0;
+    await call(command, { tabId: pageTab, index: 2, values: ["a"], expectLabel: "Pay now" }).catch(() => {});
+    assert.ok(evaluated.some((e) => e.includes('"Pay now"')), `${command} passes expectLabel`);
+  }
+  pageEval = () => ({ result: { value: {} } });
+});
+
+test("a coordinate click with expect_label is refused before anything is sent", async () => {
+  const evaluated = [];
+  pageEval = (method, params) => {
+    evaluated.push(method);
+    return { result: { value: {} } };
+  };
+  assert.match(await refuses("click", { tabId: pageTab, x: 5, y: 6, expectLabel: "Pay" }), /^expect_label needs an index from browser_snapshot$/);
+  assert.equal(evaluated.length, 0, "no debugger command (page script or input) was sent");
+  pageEval = () => ({ result: { value: {} } });
+});
+
 test("a click index that is not a plain number never reaches the page as script", async () => {
   const evaluated = [];
   pageEval = (method, params) => {
@@ -932,7 +994,7 @@ test("snapshot forwards bounded pagination and refuses malformed options before 
     return { result: { value: {} } };
   };
   await call("snapshot", { tabId: pageTab, offset: 250, limit: 20 });
-  assert.ok(expressions[0].endsWith('({"offset":250,"limit":20})'));
+  assert.match(expressions[0], /\(\{"offset":250,"limit":20,"changesOnly":false,"caller":"[0-9a-f]{16}"\}\)$/);
   const count = expressions.length;
   const malformed = [
     { offset: -1 }, { offset: "250" }, { offset: 1.5 },
@@ -944,10 +1006,10 @@ test("snapshot forwards bounded pagination and refuses malformed options before 
   }
   assert.equal(expressions.length, count, "malformed pagination reached page script");
   await call("snapshot", { tabId: pageTab });
-  assert.ok(expressions.at(-1).endsWith('({"offset":0,"limit":250})'));
+  assert.match(expressions.at(-1), /\(\{"offset":0,"limit":250,"changesOnly":false,"caller":"[0-9a-f]{16}"\}\)$/);
   // A client that sends null for an unset optional argument gets the default.
   await call("snapshot", { tabId: pageTab, offset: null, limit: null, waitForSelector: null, waitTimeoutMs: null });
-  assert.ok(expressions.at(-1).endsWith('({"offset":0,"limit":250})'));
+  assert.match(expressions.at(-1), /\(\{"offset":0,"limit":250,"changesOnly":false,"caller":"[0-9a-f]{16}"\}\)$/);
   pageEval = () => ({ result: { value: {} } });
 });
 
@@ -985,8 +1047,9 @@ test("a snapshot clears indices an earlier snapshot left on now-hidden elements"
   });
   const result = vm.runInContext(vm.runInContext("SNAPSHOT_JS", extensionContext), page);
   assert.equal(result.elements.length, 1);
-  assert.equal(next.getAttribute("data-cu-idx"), "0");
-  assert.equal(stale.getAttribute("data-cu-idx"), null, "the hidden element still answers to index 0");
+  // With no page record, the old number 0 is retired: the visible button gets a fresh one.
+  assert.equal(next.getAttribute("data-cu-idx"), "1");
+  assert.equal(stale.getAttribute("data-cu-idx"), null, "the hidden element no longer answers to its old index");
 });
 
 test("a blocked site is refused before the tab is opened", async () => {

@@ -29,7 +29,7 @@ const FUNCTIONS = [
  * The credential prompt, copied with chrome.* rewritten to browser.*: in a
  * Firefox background script chrome.* takes callbacks and returns no promise.
  */
-const BROWSER_FUNCTIONS = ["originOf", "finishPrompt", "askUser", "requestCredentials"];
+const BROWSER_FUNCTIONS = ["callerKey", "originOf", "finishPrompt", "askUser", "requestCredentials"];
 /** Values copied as literals: in-page expressions, limits and prompt settings. */
 const VALUES = [
   "SNAPSHOT_JS", "READ_DEFAULT_CHARS", "READ_MAX_CHARS", "SELECT_MAX_VALUES",
@@ -43,7 +43,7 @@ const BUILDERS = [
 ];
 /** In-page helpers the expressions interpolate. */
 const PAGE_FUNCTIONS = [
-  "readPageInPage", "pageDomInPage", "formEngine", "isElementVisibleInPage", "ordinaryTextEntryGuard",
+  "readPageInPage", "pageDomInPage", "formEngine", "isElementVisibleInPage", "snapshotLabelInPage", "labelRefusalInPage", "ordinaryTextEntryGuard",
   "describeFieldsInPage", "fillFieldsInPage", "visibleSelectorInPage",
 ];
 /** The prompt page, copied beside the Zen background script. */

@@ -154,7 +154,7 @@ browser.storage = { session: {
 
 // Short timers (reconnects) run at once; long ones (a prompt's minutes-long timeout) never fire here.
 const immediateTimeout = (fn, ms = 0) => { if (ms >= 10_000) return 0; fn(); return 1; };
-const extensionContext = vm.createContext({ browser, chrome, setTimeout: immediateTimeout, clearTimeout, console, URL });
+const extensionContext = vm.createContext({ browser, chrome, setTimeout: immediateTimeout, clearTimeout, console, URL, TextEncoder, crypto: globalThis.crypto });
 vm.runInContext(pageScripts, extensionContext, { filename: "page-scripts.js" });
 vm.runInContext(source, extensionContext, { filename: "background.js" });
 assert.equal(connectedHost, "dev.deskhand.zen");
@@ -304,16 +304,35 @@ assert.deepEqual(reply.result, {
   matches: 1,
 });
 
+const expectedCaller = await (async () => {
+  // callerKey keeps a random per-install secret in storage.session and HMACs the id with it.
+  const probe = await vm.runInContext(`callerKey(${JSON.stringify(JSON.stringify(["c1", "s1"]))})`, extensionContext);
+  const secret = sessionStorage.callerSecret;
+  assert.match(secret, /^[0-9a-f]{64}$/, "the secret is a random 32-byte hex string");
+  const { createHmac, createHash } = await import("node:crypto");
+  const key = createHmac("sha256", Buffer.from(secret, "hex")).update(JSON.stringify(["c1", "s1"])).digest("hex").slice(0, 16);
+  assert.equal(probe, key);
+  assert.notEqual(key, createHash("sha256").update(JSON.stringify(["c1", "s1"])).digest("hex").slice(0, 16), "not a bare hash");
+  return key;
+})();
 pageAnswer = (code) => {
   assert.ok(code.startsWith(vm.runInContext("SNAPSHOT_JS.slice(0, -2)", extensionContext)), "snapshot runs the shared expression");
-  assert.ok(code.endsWith(`(${JSON.stringify({ offset: 0, limit: 5 })})`));
+  assert.ok(code.endsWith(`({"offset":0,"limit":5,"changesOnly":false,"caller":"${expectedCaller}"})`), `snapshot sends the hashed session caller: ${code.slice(-90)}`);
   return { title: "Example", url: "https://example.test/", elements: [{ index: 0, tag: "a" }], scope: "page", total: 1,
     offset: 0, limit: 5, frames: [], uploadIdentity: { key: "u1" }, truncated: false, nextOffset: null };
 };
-reply = await command(22, "snapshot", { tabId: 9, offset: 0, limit: 5 });
+reply = await command(22, "snapshot", { tabId: 9, offset: 0, limit: 5, clientId: "c1", sessionId: "s1" });
 assert.equal(reply.ok, true);
 assert.deepEqual(reply.result.elements, [{ index: 0, tag: "a" }]);
 assert.deepEqual(sessionStorage["uploadSnapshot:9"], { key: "u1" });
+
+reply = await command(220, "snapshot", { tabId: 9, changesOnly: true, limit: 5 });
+assert.match(reply.error, /changes_only cannot be combined with offset or limit/);
+pageAnswer = () => ({ title: "Example", url: "https://example.test/", elements: [], scope: "page", total: 0, offset: 0, limit: 250, frames: 0, truncated: false, nextOffset: null });
+reply = await command(222, "snapshot", { tabId: 9, changesOnly: true, offset: null, limit: null });
+assert.equal(reply.error, undefined, "null offset and limit mean absent, as in Chrome");
+reply = await command(221, "click", { tabId: 9, index: 3, changesOnly: true });
+assert.match(reply.error, /changes_only requires return_state=true on actions/);
 
 reply = await command(23, "snapshot", { tabId: 9, limit: 999 });
 assert.match(reply.error, /limit must be an integer from 1 to 250/, "snapshot keeps Chrome's argument contract");
@@ -469,6 +488,25 @@ assert.ok(scripts.some((script) => /__cuClickProbe/.test(script.code) && !script
   "the real-input probe the target lookup installs is removed again");
 assert.match(scripts[0].code, /Deskhand is using this tab/, "the tab glows while Deskhand clicks");
 
+scripts.length = 0;
+reply = await command(600, "click", { tabId: 9, index: 3, expectLabel: "Apply" });
+assert.ok(scripts.some((script) => script.code.includes('"Apply"') && script.code.includes("scrollIntoView")), "expectLabel reaches the click lookup");
+pageAnswer = (code) => {
+  if (code.includes("scrollIntoView")) return { ok: false, reason: "label changed" };
+  return {};
+};
+scripts.length = 0;
+reply = await command(601, "click", { tabId: 9, index: 3, expectLabel: "Other" });
+assert.match(reply.error, /label changed/);
+assert.ok(!scripts.some((script) => script.code.includes("'pointerdown'")), "a refused lookup fires no events");
+pageAnswer = (code) => {
+  if (code.includes("scrollIntoView")) return { ok: true, tag: "button", label: "Apply", href: null, x: 40, y: 60, reachable: true };
+  if (code.includes("'pointerdown'")) return { ok: true };
+  if (code.includes("__cuClickProbe")) return {};
+  throw new Error(`unexpected click script ${code.slice(0, 60)}`);
+};
+reply = await command(60, "click", { tabId: 9, x: 10, y: 20, expectLabel: "Apply" });
+assert.equal(reply.error, "expect_label needs an index from browser_snapshot");
 reply = await command(61, "click", { tabId: 9, x: 10, y: 20 });
 assert.match(reply.error, /index from browser_snapshot/, "coordinates need real input, which Zen cannot send");
 

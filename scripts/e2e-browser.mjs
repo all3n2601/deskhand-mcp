@@ -602,18 +602,28 @@ check("an invalid policy file blocks instead of being ignored", async () => {
   fs.rmSync(policyPath);
 });
 
+// Element numbers are stable for a document's life: a control keeps its number
+// until it is gone, and new controls get numbers above every one handed out
+// before, so a stale number can never reach a different element. Replacing the
+// body therefore numbers the new controls from where the page left off, not 0.
+const numbered = (text, pattern) => [...text.matchAll(pattern)].map((m) => [Number(m[1]), m[2]]);
+
 check("snapshot scopes appended modal controls and indexed actions reach them", async () => {
-  await ok("browser_navigate", { tab_id: tab, url: `${base}/next`, return_state: true });
+  const page = await ok("browser_navigate", { tab_id: tab, url: `${base}/next`, return_state: true });
+  const continued = Number(/\[(\d+)\] button "Continue"/.exec(page)[1]);
   const background = Array.from({ length: 260 }, (_, i) => `<button>Background ${i}</button>`).join("");
   const html = `<main aria-hidden="true">${background}</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><input aria-label="Domain"><button id="modal-next">Next</button><button>Verify</button></div>`;
   await evaluateIn((url) => url === `${base}/next`, `document.body.innerHTML = ${JSON.stringify(html)}; document.getElementById('modal-next').onclick = () => document.title = 'Modal target clicked'; true`);
   const state = await ok("browser_snapshot", { tab_id: tab });
   assert.match(state, /scope: modal; offset=0, limit=250, total=3/);
-  assert.match(state, /\[0\] input "Domain"/);
-  assert.match(state, /\[1\] button "Next"/);
-  assert.match(state, /\[2\] button "Verify"/);
+  const rows = numbered(state, /\[(\d+)\] ((?:input|button) "[^"]*")/g);
+  assert.deepEqual(rows.map(([, row]) => row), ['input "Domain"', 'button "Next"', 'button "Verify"']);
+  // New numbers, one per control in document order, above the retired "Continue".
+  const first = rows[0][0];
+  assert.ok(first > continued, `modal numbers start at ${first}, not above the retired ${continued}`);
+  assert.deepEqual(rows.map(([n]) => n), [first, first + 1, first + 2]);
   assert.doesNotMatch(state, /Background/);
-  const after = await ok("browser_click", { tab_id: tab, index: 1, return_state: true });
+  const after = await ok("browser_click", { tab_id: tab, index: rows[1][0], return_state: true });
   assert.match(after, /Modal target clicked/);
   assert.match(after, /scope: modal/);
 });
@@ -624,13 +634,23 @@ check("snapshot pagination reaches all controls with stable global indices", asy
   const first = await ok("browser_snapshot", { tab_id: tab });
   assert.match(first, /scope: page; offset=0, limit=250, total=270/);
   assert.match(first, /truncated — continue with browser_snapshot offset=250, limit=250/);
-  assert.doesNotMatch(first, /\[250\] button/);
+  // offset and limit count rows; the numbers are the elements' own. Page one
+  // lists Control 0–249, numbered consecutively from wherever the document's
+  // numbering has reached.
+  const pageOne = numbered(first, /\[(\d+)\] button "Control (\d+)"/g);
+  const start = pageOne[0][0];
+  assert.deepEqual(pageOne, Array.from({ length: 250 }, (_, i) => [start + i, String(i)]));
   const second = await ok("browser_snapshot", { tab_id: tab, offset: 250, limit: 20 });
   assert.match(second, /scope: page; offset=250, limit=20, total=270/);
-  assert.match(second, /\[250\] button "Control 250"/);
-  assert.match(second, /\[269\] button "Control 269"/);
+  // Page two continues with the following numbers, and nothing repeats.
+  assert.deepEqual(
+    numbered(second, /\[(\d+)\] button "Control (\d+)"/g),
+    Array.from({ length: 20 }, (_, i) => [start + 250 + i, String(250 + i)]),
+  );
   assert.doesNotMatch(second, /truncated/);
-  const after = await ok("browser_click", { tab_id: tab, index: 250, return_state: true });
+  // Reading page one again hands out the same numbers.
+  assert.match(await ok("browser_snapshot", { tab_id: tab, limit: 1 }), new RegExp(`\\[${start}\\] button "Control 0"`));
+  const after = await ok("browser_click", { tab_id: tab, index: start + 250, return_state: true });
   assert.match(after, /Page two clicked/);
   for (const options of [{ offset: -1 }, { limit: 251 }]) {
     const result = await tool("browser_snapshot", { tab_id: tab, ...options });

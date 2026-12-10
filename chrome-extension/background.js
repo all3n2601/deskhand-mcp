@@ -1099,18 +1099,81 @@ function pageDomInPage() {
   return { queryAll, contains, stack, hit, byIndex, byId };
 }
 
+/// The label a snapshot row shows for an element. One copy, used by the
+/// snapshot and by the action lookups' expect_label check, so they cannot drift.
+/// `dom` is pageDomInPage's result and `visible` is isElementVisibleInPage.
+function snapshotLabelInPage(el, dom, visible) {
+  const fileInput = el.matches('input[type="file"]') && !el.disabled;
+  // A password field's value is the secret itself: never let it reach the
+  // model as a label (browser_request_credentials fills these instead).
+  const secret = (el.tagName === 'INPUT' && el.type === 'password') || (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).some(token => ['current-password','new-password','one-time-code','cc-csc'].includes(token));
+  // A control drawn only as a picture has no text. Name it from an image alt,
+  // an SVG title, or a label inside it, so a logo-only choice is not blank.
+  const pictureName = () => {
+    let looked = 0;
+    for (const inner of dom.queryAll(el, 'img[alt],svg title,[aria-label],[title]')) {
+      if (++looked > 20) break;
+      const shown = inner.localName === 'title' ? inner.closest('svg') : inner;
+      if (!shown || !visible(shown)) continue;
+      const name = (inner.localName === 'title' ? inner.textContent
+        : inner.getAttribute('aria-label') || inner.getAttribute('alt') || inner.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      if (name) return name;
+    }
+    return '';
+  };
+  return (el.getAttribute('aria-label') || (fileInput ? Array.from(el.labels || [], l => l.innerText).join(' ') : '') || (secret ? '' : el.innerText) || (secret || fileInput ? '' : el.value) ||
+          el.getAttribute('title') || el.getAttribute('placeholder') || pictureName() || '')
+    .replace(/\s+/g, ' ').trim().slice(0, 90).trim();
+}
+
+/// Whether an element still reads what the caller last saw. Returns null when
+/// it does (or no label was expected), else the refusal. Case and spacing are
+/// ignored and the label must equal the expectation: a lengthened label
+/// ("Delete" now "Delete account") is a different control. Only an expectation
+/// of 90 or more characters is compared by prefix, since a snapshot label is
+/// cut at 90. An empty label matches only an empty expectation.
+function labelRefusalInPage(index, current, expected) {
+  if (typeof expected !== 'string') return null;
+  const norm = (text) => text.replace(/\s+/g, ' ').trim();
+  const full = norm(expected);
+  const want = full.slice(0, 90);
+  const now = current.toLowerCase();
+  const wanted = full.toLowerCase();
+  const matches = now === '' || wanted === '' ? now === wanted : now === wanted || (wanted.length >= 90 && now === wanted.slice(0, 90).trim());
+  return matches ? null : 'element [' + index + '] now reads "' + current + '", not "' + want + '" — read the change list or snapshot again';
+}
+
 /// A compact outline of the interactive elements on the page, with ids the
 /// agent can click. Mirrors the accessibility-tree tools on the desktop side.
 const SNAPSHOT_JS = `((options = {}) => {
   const offset = options.offset ?? 0;
   const limit = options.limit ?? 250;
-  const out = [];
+  const changesOnly = options.changesOnly === true;
+  const caller = typeof options.caller === 'string' && options.caller ? options.caller : '';
+  const built = [];
   const uploadIdentity = { nonce: Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-'), url: location.href.split('#')[0] };
   const uploadNodes = new Map();
   document.__deskhandUploadSnapshot = { ...uploadIdentity, nodes: uploadNodes };
   const sel = 'a,button,input,textarea,select,cfc-select,mat-option,[role=button],[role=link],[role=textbox],[role=combobox],[role=listbox],[role=option],[role=menu],[role=menuitem],[aria-haspopup],[contenteditable=true],summary';
-  let i = 0;
+  // Numbers belong to the element for the life of this document: a WeakMap
+  // remembers each node's number, and numbers are never reused.
   const dom = (${pageDomInPage.toString()})();
+  // The record can be lost inside a live document (the Zen add-on reloading, or
+  // a page replacing the expando). A high-water mark in the DOM, which both
+  // browser worlds share, keeps the numbering from restarting at 0: a lost record
+  // retires every old number, so none lands on a different element.
+  const root = document.documentElement;
+  const storedNext = () => { const n = Number(root && root.getAttribute('data-cu-next')); return Number.isInteger(n) && n > 0 ? n : 0; };
+  let state = document.__deskhandSnapshot;
+  if (!state || typeof state !== 'object' || !(state.ids instanceof WeakMap) || !Number.isInteger(state.next) || !(state.baselines instanceof Map)) {
+    let seed = storedNext();
+    for (const old of dom.queryAll(document, '[data-cu-idx]')) {
+      const n = Number(old.getAttribute('data-cu-idx'));
+      if (Number.isInteger(n) && n + 1 > seed) seed = n + 1;
+    }
+    state = document.__deskhandSnapshot = { ids: new WeakMap(), next: seed, baselines: new Map() };
+  } else if (storedNext() > state.next) state.next = storedNext();
+  let position = 0;
   // Clear the previous snapshot's indices first. An element hidden since then
   // would otherwise keep its old number, and querySelector, which returns the
   // first match, could send a click or a credential fill to it instead.
@@ -1133,20 +1196,7 @@ const SNAPSHOT_JS = `((options = {}) => {
     drawn.set(dialog, at);
     return at;
   };
-  // A control drawn only as a picture has no text. Name it from an image alt,
-  // an SVG title, or a label inside it, so a logo-only choice is not blank.
-  const pictureName = (el) => {
-    let looked = 0;
-    for (const inner of dom.queryAll(el, 'img[alt],svg title,[aria-label],[title]')) {
-      if (++looked > 20) break;
-      const shown = inner.localName === 'title' ? inner.closest('svg') : inner;
-      if (!shown || !visible(shown)) continue;
-      const name = (inner.localName === 'title' ? inner.textContent
-        : inner.getAttribute('aria-label') || inner.getAttribute('alt') || inner.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
-      if (name) return name;
-    }
-    return '';
-  };
+  const snapshotLabel = (el) => (${snapshotLabelInPage.toString()})(el, dom, visible);
   // Native modal dialogs live in Chrome's top layer, above ordinary z-indexes.
   // For custom dialogs, use paint order at their visible centre, not DOM order
   // or raw z-index (which is only meaningful inside a stacking context).
@@ -1239,19 +1289,16 @@ const SNAPSHOT_JS = `((options = {}) => {
       if (r.width >= 100 && r.height >= 40) frames++;
       continue;
     }
-    const index = i++;
-    // Tag the full selected scope so indices stay global and earlier pages remain
+    const at = position++;
+    let index = state.ids.get(el);
+    if (index === undefined) { index = state.next++; state.ids.set(el, index); }
+    // Tag the full selected scope so numbers stay global and earlier pages remain
     // actionable when paging an unchanged UI. Only label/serialize this page.
     el.setAttribute('data-cu-idx', String(index));
     if (fileInput) uploadNodes.set(index, el);
-    if (index < offset || index >= offset + limit) continue;
+    if (!changesOnly && (at < offset || at >= offset + limit)) continue;
     const r = el.getBoundingClientRect();
-    // A password field's value is the secret itself: never let it reach the
-    // model as a label (browser_request_credentials fills these instead).
-    const secret = (el.tagName === 'INPUT' && el.type === 'password') || (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/).some(token => ['current-password','new-password','one-time-code','cc-csc'].includes(token));
-    const label = (el.getAttribute('aria-label') || (fileInput ? Array.from(el.labels || [], l => l.innerText).join(' ') : '') || (secret ? '' : el.innerText) || (secret || fileInput ? '' : el.value) ||
-                   el.getAttribute('title') || el.getAttribute('placeholder') || pictureName(el) || '')
-                  .replace(/\\s+/g, ' ').trim().slice(0, 90);
+    const label = snapshotLabel(el);
     const kind = el.tagName === 'INPUT' && el.type && el.type !== 'text' ? '[' + el.type + ']' : '';
     const row = {
       i: index,
@@ -1267,22 +1314,91 @@ const SNAPSHOT_JS = `((options = {}) => {
       if (el.accept) row.accept = el.accept;
       row.selectedCount = el.files ? el.files.length : 0;
     }
-    out.push(row);
+    built.push(row);
   }
-  const end = Math.min(i, offset + out.length);
-  return { title: document.title, url: location.href, elements: out,
-    scope: modal ? 'modal' : 'page', total: i, offset, limit, frames, uploadIdentity,
-    truncated: end < i, nextOffset: end < i ? end : null };
+  if (root) root.setAttribute('data-cu-next', String(state.next));
+  // What the agent is shown for a row, minus coordinates and inView, so
+  // scrolling never reports every element as changed.
+  const fingerprint = (row) => JSON.stringify([row.tag, row.label, row.fileInput, row.multiple, row.accept, row.selectedCount]);
+  // A caller's baseline accumulates everything it has been shown.
+  const record = (rows) => {
+    if (!caller) return;
+    let base = state.baselines.get(caller);
+    if (!base) { base = { rows: new Map(), seen: new Set(), nextAt: 0 }; state.baselines.set(caller, base); }
+    for (const row of rows) { base.rows.set(row.i, fingerprint(row)); base.seen.add(row.i); }
+    base.nextAt = state.next;
+    // Bounded memory: a baseline that grows past the cap is dropped, and the
+    // next change list for this caller falls back to a full snapshot.
+    if (base.rows.size > 5000) state.baselines.delete(caller);
+  };
+  const full = (fullReason) => {
+    const rows = changesOnly ? built.slice(0, 250) : built;
+    const from = changesOnly ? 0 : offset;
+    const size = changesOnly ? 250 : limit;
+    record(rows);
+    const end = Math.min(position, from + rows.length);
+    const payload = { title: document.title, url: location.href, elements: rows,
+      scope: modal ? 'modal' : 'page', total: position, offset: from, limit: size, frames, uploadIdentity,
+      truncated: end < position, nextOffset: end < position ? end : null };
+    if (fullReason) payload.fullReason = fullReason;
+    return payload;
+  };
+  if (!changesOnly) return full('');
+  const base = caller ? state.baselines.get(caller) : null;
+  if (!base) return full('first snapshot of this page for this caller');
+  const now = new Set(built.map((row) => row.i));
+  const added = [], changed = [];
+  // A row the caller was never shown, that already existed when it last looked,
+  // is unlisted: not new, and not something it has seen to compare against.
+  let unlisted = 0;
+  for (const row of built) {
+    const before = base.rows.get(row.i);
+    if (before === undefined) {
+      if (base.seen.has(row.i)) added.push({ ...row, back: true });
+      else if (row.i >= (base.nextAt ?? 0)) added.push(row);
+      else unlisted++;
+    } else if (before !== fingerprint(row)) changed.push(row);
+  }
+  if (added.length + changed.length > position * 0.6) return full('most of the page changed');
+  if (added.length + changed.length > 250) return full('too many changes');
+  const removed = Array.from(base.rows.keys()).filter((i) => !now.has(i)).sort((x, y) => x - y);
+  // When most of what the caller saw left scope (a small dialog opened over a
+  // long page), the full list is no longer than the change list: send it.
+  if (removed.length && position <= added.length + changed.length + 1) return full('most of the page changed');
+  for (const i of removed) base.rows.delete(i);
+  record(added.concat(changed));
+  return { title: document.title, url: location.href, scope: modal ? 'modal' : 'page', mode: 'changes',
+    added, changed, removed, unchanged: position - added.length - changed.length - unlisted, unlisted, total: position, frames, uploadIdentity };
 })()`;
 
-async function snapshot(tabId, { offset = 0, limit = 250 } = {}) {
+/**
+ * A page-safe stand-in for a client id: the first 16 hex characters of an
+ * HMAC-SHA-256 of it, keyed by a random per-install secret kept in
+ * storage.session. Unlike a bare hash it is not the same on every site and a
+ * page cannot compute it. A lost secret only changes the key, which makes the
+ * next change list a full snapshot.
+ */
+async function callerKey(id) {
+  const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  let secret = (await chrome.storage.session.get("callerSecret"))?.callerSecret;
+  if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) {
+    secret = hex(crypto.getRandomValues(new Uint8Array(32)));
+    await chrome.storage.session.set({ callerSecret: secret });
+  }
+  const bytes = Uint8Array.from(secret.match(/../g), (pair) => parseInt(pair, 16));
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(String(id)));
+  return hex(new Uint8Array(mac).slice(0, 8));
+}
+
+async function snapshot(tabId, { offset = 0, limit = 250, changesOnly = false, caller = null } = {}) {
   // Zen loads this function without the Chrome dialog map.
   const dialog = typeof dialogs !== "undefined" ? dialogs.get(tabId) : undefined;
   if (dialog) return { jsDialog: publicDialog(dialog), title: "", url: "", elements: [] };
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 2147483647) throw new Error("offset must be an integer from 0 to 2147483647");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 250) throw new Error("limit must be an integer from 1 to 250");
   const res = await send(tabId, "Runtime.evaluate", {
-    expression: SNAPSHOT_JS.slice(0, -2) + `(${JSON.stringify({ offset, limit })})`,
+    expression: SNAPSHOT_JS.slice(0, -2) + `(${JSON.stringify({ offset, limit, changesOnly: changesOnly === true, caller: caller || "" })})`,
     returnByValue: true,
   });
   if (res?.exceptionDetails) throw new Error(res.exceptionDetails.text || "evaluate failed");
@@ -1574,10 +1690,13 @@ async function hideCursor(tabId) {
 /// when the element itself is what a press at its centre would hit. When it
 /// can, a probe records which trusted events land on it, so the click can
 /// check its hover reached the element before pressing anything.
-const CLICK_TARGET_JS = (index) => `(() => {
+const CLICK_TARGET_JS = (index, expectLabel = null) => `(() => {
   const dom = (${pageDomInPage.toString()})();
   const el = dom.byIndex(${index});
   if (!el) return { ok: false, reason: 'element ${index} is no longer on the page' };
+  // Refuse before scrolling or any event: the number may now be another control.
+  const refusal = (${labelRefusalInPage.toString()})(${index}, (${snapshotLabelInPage.toString()})(el, dom, ${isElementVisibleInPage.toString()}), ${JSON.stringify(typeof expectLabel === "string" ? expectLabel : null)});
+  if (refusal) return { ok: false, reason: refusal };
   // Instant, so a page with smooth scrolling is not measured mid-flight.
   el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
   const r = el.getBoundingClientRect();
@@ -1768,13 +1887,13 @@ async function uploadFileToInput(tabId, index, files, expectedFiles, identity, b
 /// works whether or not the tab is rendered, the whole point of working in a
 /// tab the user is not looking at. `route` says which one ran, and `target`
 /// which element it was, so an ignored click can be told from a stale index.
-async function clickElement(tabId, index) {
+async function clickElement(tabId, index, expectLabel) {
   // The index is spliced into the scripts that run in the page, so only a
   // plain snapshot index may reach them: anything else would run as page script.
   if (!Number.isInteger(index) || index < 0) {
     throw new Error("index must be an element index from browser_snapshot");
   }
-  const found = await evaluateValue(tabId, CLICK_TARGET_JS(index), "click failed");
+  const found = await evaluateValue(tabId, CLICK_TARGET_JS(index, expectLabel), "click failed");
   if (!found.ok) throw new Error(found.reason || "click failed");
   const { x, y } = found;
   let route = "page-events";
@@ -1834,11 +1953,11 @@ const HOVER_EVENTS_JS = (index) => `(() => {
   return { ok: true };
 })()`;
 
-async function hoverElement(tabId, index) {
+async function hoverElement(tabId, index, expectLabel) {
   if (!Number.isInteger(index) || index < 0) {
     throw new Error("index must be an element index from browser_snapshot");
   }
-  const found = await evaluateValue(tabId, CLICK_TARGET_JS(index), "hover failed");
+  const found = await evaluateValue(tabId, CLICK_TARGET_JS(index, expectLabel), "hover failed");
   if (!found.ok) throw new Error(found.reason || "hover failed");
   if (found.why === "another element covers it") {
     await evaluateValue(tabId, CLICK_PROBE_JS(true), "hover failed").catch(() => {});
@@ -1873,10 +1992,12 @@ async function hoverElement(tabId, index) {
 const SELECT_MAX_VALUES = 100;
 /// Choose a native select by value or visible label. Chrome draws the popup
 /// outside the page, so a snapshot and a click cannot reach the option.
-const SELECT_OPTION_JS = (index, wanted) => `(() => {
+const SELECT_OPTION_JS = (index, wanted, expectLabel = null) => `(() => {
   const dom = (${pageDomInPage.toString()})();
   const el = dom.byIndex(${index});
   if (!el) return { ok: false, reason: 'element ${index} is no longer on the page — call browser_snapshot again' };
+  const refusal = (${labelRefusalInPage.toString()})(${index}, (${snapshotLabelInPage.toString()})(el, dom, ${isElementVisibleInPage.toString()}), ${JSON.stringify(typeof expectLabel === "string" ? expectLabel : null)});
+  if (refusal) return { ok: false, reason: refusal };
   const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
   if (el.tagName !== 'SELECT') {
     const role = el.getAttribute('role');
@@ -1915,7 +2036,7 @@ const SELECT_OPTION_JS = (index, wanted) => `(() => {
   return { ok: true, tag: 'select', label: name, changed, selected: [...el.selectedOptions].map(label) };
 })()`;
 
-async function selectOption(tabId, index, values) {
+async function selectOption(tabId, index, values, expectLabel) {
   if (!Number.isInteger(index) || index < 0) {
     throw new Error("index must be an element index from browser_snapshot");
   }
@@ -1924,7 +2045,7 @@ async function selectOption(tabId, index, values) {
       !wanted.every((value) => typeof value === "string")) {
     throw new Error(`values must list 1 to ${SELECT_MAX_VALUES} option values or labels, as strings`);
   }
-  const result = await evaluateValue(tabId, SELECT_OPTION_JS(index, wanted), "select failed");
+  const result = await evaluateValue(tabId, SELECT_OPTION_JS(index, wanted, expectLabel), "select failed");
   if (!result.ok && result.missing) {
     const options = (result.options || [])
       .map((option) => `"${option.label}"${option.value !== option.label ? ` (value "${option.value}")` : ""}${option.disabled ? " disabled" : ""}`)
@@ -2365,6 +2486,10 @@ const sleep = (ms) => new Promise((resume) => setTimeout(resume, ms));
 
 /** Validate the wait contract before an action can have side effects. */
 function validateReadiness(p, action = false) {
+  if (p.changesOnly === true) {
+    if (p.offset !== undefined || p.limit !== undefined) throw new Error("changes_only cannot be combined with offset or limit");
+    if (action && p.returnState !== true) throw new Error("changes_only requires return_state=true on actions");
+  }
   if (p.waitForSelector === undefined && p.waitTimeoutMs === undefined) return;
   if (typeof p.waitForSelector !== "string" || !p.waitForSelector.trim() || p.waitForSelector.length > 2000) {
     throw new Error("wait_for_selector must be a nonempty CSS selector (at most 2000 characters)");
@@ -2473,7 +2598,7 @@ async function withState(p, result) {
   if (p.returnState !== true) return result;
   const readiness = p.waitForSelector !== undefined ? await waitForReadiness(p) : await settle(p.tabId);
   await checkTab(requireClientId(p), p.tabId, p.sites, "read");
-  return { ...result, readiness, snapshot: await snapshot(p.tabId) };
+  return { ...result, readiness, snapshot: await snapshot(p.tabId, { changesOnly: p.changesOnly === true, caller: await callerKey(requireClientId(p)) }) };
 }
 
 /**
@@ -4032,7 +4157,7 @@ const handlers = {
     await checkTab(clientId, p.tabId, p.sites, "read", p.backgroundOnly === true);
     const readiness = p.waitForSelector !== undefined ? await waitForReadiness(p) : undefined;
     await checkTab(clientId, p.tabId, p.sites, "read", p.backgroundOnly === true);
-    const state = await snapshot(p.tabId, { offset: p.offset, limit: p.limit });
+    const state = await snapshot(p.tabId, { offset: p.offset, limit: p.limit, changesOnly: p.changesOnly === true, caller: await callerKey(clientId) });
     return readiness ? { ...state, readiness } : state;
   },
   read: async (p) => {
@@ -4060,22 +4185,23 @@ const handlers = {
     if (!Number.isInteger(p.index) || p.index < 0) {
       throw new Error("index must be an element index from browser_snapshot");
     }
-    return hoverElement(p.tabId, p.index);
+    return hoverElement(p.tabId, p.index, p.expectLabel);
   },
   select_option: async (p) => {
     const clientId = requireClientId(p);
     assertOwned(clientId, p.tabId);
     await checkTab(clientId, p.tabId, p.sites, "choose in", p.backgroundOnly === true);
-    return selectOption(p.tabId, p.index, p.values);
+    return selectOption(p.tabId, p.index, p.values, p.expectLabel);
   },
   click: async (p) => {
     validateReadiness(p, true);
     const clientId = requireClientId(p);
     assertOwned(clientId, p.tabId);
     requireNoDialog(p.tabId);
+    if (p.index === undefined && p.expectLabel !== undefined) throw new Error("expect_label needs an index from browser_snapshot");
     await checkTab(clientId, p.tabId, p.sites, "click in", p.backgroundOnly === true);
     noteAgentInput(clientId, p.tabId);
-    const result = p.index !== undefined ? await clickElement(p.tabId, p.index) : await clickAt(p.tabId, p.x, p.y);
+    const result = p.index !== undefined ? await clickElement(p.tabId, p.index, p.expectLabel) : await clickAt(p.tabId, p.x, p.y);
     return withState(p, result);
   },
   type: async (p) => {

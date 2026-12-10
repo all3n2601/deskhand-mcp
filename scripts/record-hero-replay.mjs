@@ -404,7 +404,7 @@ async function main() {
     if (textEdit.docOpen) throw new Error(`the close button left "${textEdit.docName}" open`);
 
     const doc = { recorded: "2026-12-10", client: CLIENT, prompt: TASK, agents: AGENTS, steps: [...steps].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs).map(sanitise) };
-    const json = `${JSON.stringify(doc, null, 2)}\n`;
+    const json = `${JSON.stringify(doc)}\n`;
     // The public owner/repo slug on a page we read (URL or breadcrumb) is not the local user leaking.
     const leaks = withoutPublicSlug(json);
     try { assertNoUserName(leaks, os.userInfo().username); } catch (error) {

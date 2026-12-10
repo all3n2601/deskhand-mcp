@@ -17,7 +17,7 @@ const option = (name) => {
   return at >= 0 ? process.argv[at + 1] : undefined;
 };
 const suite = option("--suite") || "all";
-assert.ok(["all", "snapshot", "readiness", "shadow", "audit-r1", "audit-r2", "audit-r3", "upload", "forms", "frames", "fill", "secret-review", "async-review"].includes(suite), "invalid --suite");
+assert.ok(["all", "snapshot", "readiness", "shadow", "audit-r1", "audit-r2", "audit-r3", "upload", "forms", "frames", "fill", "secret-review", "async-review", "stable"].includes(suite), "invalid --suite");
 const chromePath = option("--chrome");
 if (!chromePath) throw new Error("provide --chrome <Chrome for Testing binary>");
 if (suite === "all" || suite === "audit-r3") {
@@ -114,11 +114,14 @@ try {
   const clickDeclaration = source.slice(source.indexOf(`const ${clickName} =`), source.indexOf(clickEnd));
   // The shadow-root-aware lookups the page scripts share (none before #46).
   const domDeclaration = source.includes("function pageDomInPage(")
-    ? source.slice(source.indexOf("function pageDomInPage("), source.indexOf("\n/// A compact outline")) : "";
+    ? source.slice(source.indexOf(source.includes("function isElementVisibleInPage(") ? "function isElementVisibleInPage(" : "function pageDomInPage("), source.indexOf("\n/// A compact outline")) : "";
   const domArgument = domDeclaration ? `, (${vm.runInNewContext(domDeclaration + "; pageDomInPage").toString()})()` : "";
   const click = vm.runInNewContext(domDeclaration + clickDeclaration + `\n${clickName}`);
   const snapshot = (options = {}) => evaluate(expression.slice(0, -2) + `(${JSON.stringify(options)})`);
-  const set = (html) => evaluate(`document.body.innerHTML = ${JSON.stringify(html)}; true`);
+  // A fresh page: element numbers restart, as after a navigation. Use keep() to
+  // swap the body inside the same document and keep the numbering state.
+  const set = (html) => evaluate(`delete document.__deskhandSnapshot; document.documentElement.removeAttribute('data-cu-next'); document.body.innerHTML = ${JSON.stringify(html)}; true`);
+  const keep = (html) => evaluate(`document.body.innerHTML = ${JSON.stringify(html)}; true`);
   const buttons = (count, prefix = "Background") => Array.from({ length: count }, (_, i) => `<button>${prefix} ${i}</button>`).join("");
   if (suite === "upload") {
     const file=path.join(profile,'resume.pdf'); fs.writeFileSync(file,'%PDF-1.4 fixture');
@@ -185,6 +188,305 @@ try {
     assert.equal((await evaluate('('+guard.toString()+')()')).allowed,true);
     console.log('PASS real password/code focus refused; ordinary text allowed');
 
+  }
+  if (suite === "all" || suite === "stable") {
+    const numberOf = (view, label) => view.elements.find((el) => el.label === label)?.i;
+    await evaluate("delete document.__deskhandSnapshot; true");
+    await set("<button>A</button><button>B</button>");
+    let view = await snapshot();
+    const a = numberOf(view, "A"), b = numberOf(view, "B");
+    await evaluate("document.body.insertBefore(Object.assign(document.createElement('button'), { textContent: 'N' }), document.body.firstChild); true");
+    view = await snapshot();
+    assert.equal(numberOf(view, "A"), a);
+    assert.equal(numberOf(view, "B"), b);
+    assert.ok(numberOf(view, "N") >= 2, "inserted element gets a fresh number");
+    assert.deepEqual(view.elements.map((el) => el.label), ["N", "A", "B"], "rows stay in document order");
+    console.log("PASS insert above keeps numbers");
+
+    await evaluate("Array.from(document.querySelectorAll('button')).find((el) => el.textContent === 'B').remove(); document.body.append(Object.assign(document.createElement('button'), { textContent: 'C' })); true");
+    view = await snapshot();
+    assert.notEqual(numberOf(view, "C"), b);
+    assert.ok(numberOf(view, "C") > b);
+    console.log("PASS removed number is never reused");
+
+    const find = "Array.from(document.querySelectorAll('button')).find((el) => el.textContent === 'A')";
+    await evaluate(`${find}.hidden = true; true`);
+    view = await snapshot();
+    assert.equal(numberOf(view, "A"), undefined);
+    assert.equal(await evaluate("document.querySelectorAll('[data-cu-idx]').length"), view.elements.length);
+    assert.equal(await evaluate(`${find}.hasAttribute('data-cu-idx')`), false);
+    await evaluate(`${find}.hidden = false; true`);
+    view = await snapshot();
+    assert.equal(numberOf(view, "A"), a);
+    assert.equal(await evaluate(`${find}.getAttribute('data-cu-idx')`), String(a));
+    console.log("PASS hidden element loses its attribute, then gets its number back");
+
+    const used = Math.max(...view.elements.map((el) => el.i));
+    await keep("<button>A</button>");
+    view = await snapshot();
+    assert.ok(numberOf(view, "A") > used, "replaced body gets new numbers");
+    console.log("PASS body replaced");
+
+    // A new document has neither the page record nor the DOM high-water mark.
+    await evaluate("delete document.__deskhandSnapshot; document.documentElement.removeAttribute('data-cu-next'); document.querySelectorAll('[data-cu-idx]').forEach((el) => el.removeAttribute('data-cu-idx')); true");
+    view = await snapshot();
+    assert.equal(numberOf(view, "A"), 0);
+    console.log("PASS new document restarts");
+
+    await evaluate("delete document.__deskhandSnapshot; true");
+    await set(buttons(300, "P"));
+    const all = await snapshot({ offset: 0, limit: 250 });
+    // Shift numbers away from positions, then page by position.
+    await evaluate("for (const t of ['Y', 'Z']) document.body.insertBefore(Object.assign(document.createElement('button'), { textContent: t }), document.body.firstChild); true");
+    view = await snapshot({ offset: 250, limit: 60 });
+    assert.equal(view.total, 302);
+    assert.equal(view.nextOffset, null);
+    assert.equal(view.elements.length, 52);
+    assert.equal(view.elements[0].label, "P 248");
+    assert.equal(view.elements[0].i, numberOf(all, "P 248"));
+    assert.notEqual(view.elements[0].i, 250, "number is the stable id, not the position");
+    console.log("PASS paging positions");
+
+    // Change lists.
+    const chg = (extra = {}) => snapshot({ changesOnly: true, caller: "k1", ...extra });
+    const nums = (rows) => rows.map((r) => r.i);
+    const FIRST = "first snapshot of this page for this caller";
+    await set("<button>One</button><button>Two</button><button>Three</button><button>Four</button><button>Five</button>");
+    view = await chg();
+    assert.equal(view.fullReason, FIRST);
+    assert.equal(view.elements.length, 5);
+    view = await snapshot({ changesOnly: true });
+    assert.equal(view.fullReason, FIRST, "no caller, no baseline");
+    console.log("PASS first changes_only is full");
+
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.deepEqual([view.added, view.changed, view.removed], [[], [], []]);
+    assert.equal(view.unchanged, view.total);
+    assert.equal(view.total, 5);
+    console.log("PASS nothing changed");
+
+    const btn = (t) => `Array.from(document.querySelectorAll('button')).find((el) => el.textContent === ${JSON.stringify(t)})`;
+    const two = await evaluate(`${btn("Two")}.getAttribute('data-cu-idx')`);
+    await evaluate(`${btn("Two")}.textContent = 'Two (2)'; true`);
+    view = await chg();
+    assert.deepEqual(nums(view.changed), [Number(two)]);
+    assert.deepEqual([view.added, view.removed], [[], []]);
+    assert.equal(view.changed[0].label, "Two (2)");
+    assert.equal(view.unchanged, 4);
+    await evaluate("(() => { const [first, , third] = document.querySelectorAll('button'); [first.textContent, third.textContent] = [third.textContent, first.textContent]; })(); true");
+    view = await chg();
+    assert.equal(view.changed.length, 2, "swapped recycled rows are both changed");
+    assert.deepEqual([view.added, view.removed], [[], []]);
+    console.log("PASS label change is changed");
+
+    await set(Array.from({ length: 40 }, (_, i) => `<button style="display:block;margin-bottom:60px">T ${i}</button>`).join(""));
+    await chg();
+    await evaluate("scrollTo(0, 500); true");
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.deepEqual([view.added, view.changed, view.removed], [[], [], []]);
+    await evaluate("scrollTo(0, 0); true");
+    console.log("PASS scroll is not a change");
+
+    // The dialog's controls are in scope before and after, so only the page's controls move.
+    await set('<button>P1</button><button>P2</button><button>P3</button><div id="m" role="dialog" aria-modal="false" style="position:fixed;left:0;bottom:0;background:white"><button>D1</button><button>D2</button><button>D3</button><button>D4</button></div>');
+    view = await chg();
+    const pageNums = nums(view.elements).slice(0, 3);
+    await evaluate("(() => { const m = document.getElementById('m'); m.setAttribute('aria-modal', 'true'); m.style.inset = '0'; })(); true");
+    view = await chg();
+    assert.equal(view.scope, "modal");
+    assert.deepEqual(view.removed, pageNums);
+    assert.deepEqual([view.added, view.changed], [[], []]);
+    await evaluate("(() => { const m = document.getElementById('m'); m.setAttribute('aria-modal', 'false'); m.style.inset = ''; })(); true");
+    view = await chg();
+    assert.deepEqual(nums(view.added), pageNums);
+    assert.ok(view.added.every((r) => r.back === true), "returning rows are marked back");
+    assert.deepEqual(view.removed, []);
+    console.log("PASS modal hides page then returns");
+
+    await set("<button>A1</button><button>A2</button><button>A3</button><button>A4</button>");
+    await chg();
+    await snapshot({ changesOnly: true, caller: "k2" });
+    await evaluate("document.querySelector('button').textContent = 'A1x'; true");
+    view = await snapshot({ changesOnly: true, caller: "k2" });
+    assert.equal(view.changed.length, 1);
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.equal(view.changed.length, 1, "k1 still sees its own change");
+    console.log("PASS two callers");
+
+    await set(buttons(10, "Q"));
+    await chg();
+    await keep(buttons(8, "R") + buttons(2, "Q"));
+    view = await chg();
+    assert.equal(view.fullReason, "most of the page changed");
+    assert.equal(view.elements.length, 10);
+    view = await chg();
+    assert.equal(view.mode, "changes", "fallback recorded the rows it returned");
+    assert.equal(view.removed.length, 10, "rows out of scope after a fallback are reported removed next time");
+    console.log("PASS 60% fallback");
+
+    await set(buttons(1000, "W"));
+    for (let from = 0; from < 1000; from += 250) await snapshot({ caller: "k1", offset: from, limit: 250 });
+    await evaluate("document.body.insertAdjacentHTML('beforeend', " + JSON.stringify(buttons(300, "X")) + "); true");
+    view = await chg();
+    assert.equal(view.fullReason, "too many changes");
+    assert.equal(view.elements.length, 250);
+    assert.equal(view.total, 1300);
+    console.log("PASS 250 fallback");
+
+    await set(buttons(1000, "V"));
+    for (let from = 0; from < 1000; from += 250) await snapshot({ caller: "k1", offset: from, limit: 250 });
+    await keep(buttons(1000, "U"));
+    view = await chg();
+    assert.equal(view.fullReason, "most of the page changed", "the 60% rule is checked before the 250 cap");
+    console.log("PASS fallback order");
+
+    // A one-control dialog over a long page: the full list (1 row) is shorter
+    // than a change list naming every removed number.
+    await set(buttons(50, "L") + '<div id="dlg"><button>Close dialog</button></div>');
+    await chg();
+    await evaluate("const d = document.getElementById('dlg'); d.setAttribute('role','dialog'); d.setAttribute('aria-modal','true'); d.style.cssText='position:fixed;inset:0;background:white'; true");
+    view = await chg();
+    assert.equal(view.fullReason, "most of the page changed", "a tiny modal sends the full list, not 50 removed numbers");
+    assert.deepEqual(view.elements.map((row) => row.label), ["Close dialog"]);
+    console.log("PASS small dialog over a long page sends the full list");
+
+    await set(buttons(400, "G"));
+    await snapshot({ caller: "k1", offset: 0, limit: 250 });
+    await snapshot({ caller: "k1", offset: 250, limit: 250 });
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.deepEqual(view.added, []);
+    console.log("PASS paged baseline accumulates");
+
+    await set(buttons(1000, "L"));
+    view = await chg();
+    assert.equal(view.fullReason, FIRST);
+    assert.equal(view.elements.length, 250);
+    const target = await evaluate("document.querySelectorAll('button')[10].getAttribute('data-cu-idx')");
+    await evaluate("document.querySelectorAll('button')[10].textContent = 'L ten'; true");
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.equal(view.fullReason, undefined);
+    assert.deepEqual(nums(view.changed), [Number(target)]);
+    assert.deepEqual([view.added, view.removed], [[], []]);
+    assert.equal(view.unlisted, 750);
+    assert.equal(view.unchanged, 249);
+    await evaluate("document.body.append(Object.assign(document.createElement('button'), { textContent: 'Tail' })); true");
+    view = await chg();
+    assert.deepEqual(view.added.map((r) => r.label), ["Tail"]);
+    assert.ok(!view.added[0].back);
+    assert.equal(view.unlisted, 750);
+    for (let from = 250; from < 1001; from += 250) await snapshot({ caller: "k1", offset: from, limit: 250 });
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.equal(view.unlisted, 0);
+    assert.deepEqual([view.added, view.changed, view.removed], [[], [], []]);
+    console.log("PASS unlisted rows on a long page");
+
+    await set(buttons(3, "H"));
+    await chg();
+    await evaluate("delete document.__deskhandSnapshot; true");
+    view = await chg();
+    assert.equal(view.fullReason, FIRST);
+    console.log("PASS reload falls back");
+
+    // A lost page record inside a live document must not restart numbering.
+    await set(buttons(4, "R"));
+    view = await snapshot();
+    const oldMax = Math.max(...nums(view.elements));
+    const oldFirst = view.elements[0].i;
+    await evaluate("delete document.__deskhandSnapshot; true");
+    view = await snapshot();
+    assert.ok(Math.min(...nums(view.elements)) > oldMax, "every number after a loss is above the old maximum");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-cu-idx="${oldFirst}"]').length`), 0, "the retired number resolves to nothing");
+    await evaluate("delete document.__deskhandSnapshot; document.documentElement.removeAttribute('data-cu-next'); true");
+    view = await snapshot();
+    assert.ok(Math.min(...nums(view.elements)) > oldMax + 4 - 1, "with the high-water mark gone, existing indexes still seed the counter");
+    console.log("PASS lost record keeps numbers retired");
+
+    // A change-only snapshot still refreshes the upload identity.
+    await set('<button>Go</button><input type="file" aria-label="Resume">');
+    view = await chg();
+    const stored = view.uploadIdentity;
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.ok(view.uploadIdentity && view.uploadIdentity.nonce !== stored.nonce);
+    assert.equal(await evaluate("document.__deskhandUploadSnapshot.nonce"), view.uploadIdentity.nonce, "stored identity matches the page's current nonce");
+    assert.equal(await evaluate("document.__deskhandUploadSnapshot.nodes.size"), 1);
+    console.log("PASS change-only snapshot carries the upload identity");
+
+    // A baseline past 5,000 rows is dropped.
+    await set(buttons(5001, "Z"));
+    for (let from = 0; from < 5001; from += 250) await snapshot({ caller: "big", offset: from, limit: 250 });
+    assert.equal(await evaluate("document.__deskhandSnapshot.baselines.has('big')"), false, "baseline over the cap is dropped");
+    view = await snapshot({ changesOnly: true, caller: "big" });
+    assert.equal(view.fullReason, FIRST);
+    await set(buttons(300, "Y"));
+    await snapshot({ caller: "small", offset: 0, limit: 250 });
+    assert.equal(await evaluate("document.__deskhandSnapshot.baselines.has('small')"), true);
+    console.log("PASS baseline cap");
+
+    // expect_label: the lookups refuse, with nothing dispatched, when a number now names another control.
+    const lookups = vm.runInNewContext(
+      source.slice(source.indexOf("function isElementVisibleInPage("), source.indexOf("\n/// A compact outline")) + "\n" +
+      source.slice(source.indexOf("const CLICK_TARGET_JS ="), source.indexOf("\n/// What the click probe has seen")) +
+      "\n" + source.slice(source.indexOf("const SELECT_MAX_VALUES"), source.indexOf("async function selectOption")) +
+      "\n({ CLICK_TARGET_JS, SELECT_OPTION_JS })");
+    await set('<button id="b">  Save   draft </button><input id="pw" type="password" value="hunter2"><select id="s"><option>One</option></select>');
+    await evaluate("window.clicks = 0; document.getElementById('b').addEventListener('click', () => window.clicks++); window.moves = 0; addEventListener('mousemove', () => window.moves++, true); true");
+    view = await snapshot();
+    const bIndex = numberOf(view, "Save draft");
+    for (const expected of ["Save draft", "save   DRAFT"]) {
+      const found = await evaluate(lookups.CLICK_TARGET_JS(bIndex, expected));
+      assert.equal(found.ok, true, `${expected}: ${JSON.stringify(found)}`);
+    }
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex))).ok, true, "no expectation, no check");
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex, "Save"))).ok, false, "a shortened expectation is a different label");
+    const refused = await evaluate(lookups.CLICK_TARGET_JS(bIndex, "Delete"));
+    assert.deepEqual(refused, { ok: false, reason: `element [${bIndex}] now reads "Save draft", not "Delete" \u2014 read the change list or snapshot again` });
+    assert.deepEqual(await evaluate("[window.clicks, window.moves]"), [0, 0], "nothing dispatched");
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex, 'x"</script>`${1}\\'))).ok, false, "odd text is escaped, not run");
+    console.log("PASS click lookup honours expect_label");
+
+
+    const pwIndex = (await snapshot()).elements.find((el) => el.tag === "input[password]").i;
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(pwIndex, ""))).ok, true);
+    const pwRefused = await evaluate(lookups.CLICK_TARGET_JS(pwIndex, "x"));
+    assert.equal(pwRefused.ok, false);
+    assert.equal(pwRefused.reason, `element [${pwIndex}] now reads "", not "x" \u2014 read the change list or snapshot again`);
+    assert.ok(!pwRefused.reason.includes("hunter2"));
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex, ""))).ok, false, "an empty expectation does not match a labelled control");
+    console.log("PASS expect_label never leaks or matches a secret value");
+
+    const sIndex = (await snapshot()).elements.find((el) => el.tag === "select").i;
+    const sLabel = await evaluate(`document.getElementById("s").getAttribute("data-cu-idx") && 1`);
+    assert.equal(sLabel, 1);
+    const selectRefused = await evaluate(lookups.SELECT_OPTION_JS(sIndex, ["One"], "Country"));
+    assert.equal(selectRefused.ok, false);
+    assert.match(selectRefused.reason, /^element \[\d+\] now reads "One", not "Country"/);
+    assert.equal((await evaluate(lookups.SELECT_OPTION_JS(sIndex, ["One"], "One"))).ok, true);
+    console.log("PASS select lookup honours expect_label");
+
+    // A lengthened label is a different control; only a 90+ character expectation is a prefix.
+    await set('<button>Delete account</button>');
+    const delIndex = numberOf(await snapshot(), "Delete account");
+    const lengthened = await evaluate(lookups.CLICK_TARGET_JS(delIndex, "Delete"));
+    assert.equal(lengthened.ok, false);
+    assert.match(lengthened.reason, /now reads "Delete account", not "Delete"/);
+    const longLabel = "Please confirm that you have read the terms and conditions in full before you continue ok";
+    const longText = longLabel + " and more words that the snapshot cuts off";
+    assert.ok(longLabel.length >= 90 - 5 && longText.length > 90);
+    await set(`<button>${longText}</button>`);
+    const longIndex = (await snapshot()).elements[0].i;
+    const cut = (await snapshot()).elements[0].label;
+    assert.ok(cut.length >= 88 && cut.length <= 90, cut);
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(longIndex, cut))).ok, true, "the exact snapshot label matches");
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(longIndex, longText))).ok, true, "an untruncated copy of a cut label matches by prefix");
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(longIndex, cut.slice(0, 60)))).ok, false, "a short prefix does not");
+    console.log("PASS expect_label is equality, with prefix only at 90 characters");
   }
   if (suite === "all" || suite === "snapshot") {
     await set(`<main aria-hidden="true">${buttons(260)}</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><input aria-label="Domain"><button>Next</button><button>Verify</button></div>`);
@@ -378,15 +680,16 @@ try {
     console.log("PASS a dialog in an open shadow root scopes the snapshot to its controls");
 
     // Background controls are not indexed while the dialog blocks them, and
-    // the index Connect had a snapshot ago now names a dialog control.
+    // the number Connect had a snapshot ago names nothing now (numbers are
+    // stable, so it is not handed to a dialog control).
     assert.equal(await evaluate("document.getElementById('connect').hasAttribute('data-cu-idx')"), false);
     await evaluate(`document.getElementById('interop-outlet').shadowRoot.getElementById('add-note').onclick = () => (window.noteClicks = (window.noteClicks || 0) + 1); true`);
-    assert.equal((await evaluate(click(staleConnect))).ok, true);
+    assert.equal((await evaluate(click(staleConnect))).ok, false);
     assert.equal(await evaluate("window.backgroundClicks"), undefined, "a stale index clicked the blocked background");
     const addNote = blocked.elements.find((el) => el.label === "Add a note");
     assert.equal((await evaluate(click(addNote.i))).ok, true);
     assert.equal(await evaluate("window.noteClicks"), 1);
-    assert.equal((await evaluate(click(blocked.total))).ok, false, "an index past the snapshot must not resolve");
+    assert.equal((await evaluate(click(blocked.total + 1000))).ok, false, "an index past the snapshot must not resolve");
     assert.equal(await evaluate("window.backgroundClicks"), undefined);
     // A press at the button's centre lands on it, not on the shadow host.
     assert.equal(await evaluate(`(() => {
@@ -495,8 +798,8 @@ try {
     };
     const tab = { status: "complete" };
     const context = vm.createContext({
-      setTimeout, Date,
-      chrome: { tabs: { get: async () => tab }, storage: {session: {set: async () => {}}} },
+      setTimeout, Date, TextEncoder, crypto,
+      chrome: { tabs: { get: async () => tab }, storage: {session: (() => { const kept = {}; return {set: async (items) => Object.assign(kept, items), get: async (key) => (key in kept ? {[key]: kept[key]} : {})}; })()} },
       requireClientId: () => "test",
       checkTab: async () => {},
       send: async (_tabId, _method, params) => {

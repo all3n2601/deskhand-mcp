@@ -64,10 +64,10 @@ func zenBrowserTool(
         var stateful = withReturnState(params, args)
         // Zen keeps which session opened or took over each tab, so one task's
         // browser_close_all_tabs leaves another's tabs open.
-        if ["open_tab", "click", "use_tab", "close_all_tabs"].contains(command) {
-            if let session = args["session_id"] as? String { stateful["sessionId"] = session }
-            stateful["clientId"] = mcpBrowserClientId
-        }
+        // Every command carries the caller, so snapshots and actions can
+        // keep per-caller state (changes_only baselines) apart.
+        if let session = args["session_id"] as? String { stateful["sessionId"] = session }
+        stateful["clientId"] = mcpBrowserClientId
         let waits = stateful["returnState"] != nil || stateful["waitForSelector"] != nil
         // A Zen action can wait for a loading document (up to 5 s per page
         // script) or wake an unloaded tab (up to 10 s), so allow more than
@@ -112,8 +112,17 @@ func browserCallTimeout(_ command: String, _ args: [String: Any], sitesAsk: Bool
 func withReturnState(_ params: [String: Any], _ args: [String: Any]) -> [String: Any] {
     var params = params
     if args["return_state"] as? Bool == true { params["returnState"] = true }
+    if let changesOnly = args["changes_only"] { params["changesOnly"] = changesOnly }
     if let selector = args["wait_for_selector"] { params["waitForSelector"] = selector }
     if let timeout = args["wait_timeout_ms"] { params["waitTimeoutMs"] = timeout }
+    return params
+}
+
+/// `expect_label` for element actions: the extension refuses when the element's
+/// label no longer matches.
+func withExpectLabel(_ params: [String: Any], _ args: [String: Any]) -> [String: Any] {
+    var params = params
+    if let label = args["expect_label"] { params["expectLabel"] = label }
     return params
 }
 
@@ -121,7 +130,7 @@ func withReturnState(_ params: [String: Any], _ args: [String: Any]) -> [String:
 /// extension sent one back (return_state).
 func withPageAfter(_ line: String, _ payload: [String: Any]) -> String {
     guard let snapshot = payload["snapshot"] as? [String: Any] else { return line }
-    return line + "\n\n" + describeReadiness(payload) + "page after the action (earlier indices are no longer valid):\n" + describeSnapshot(snapshot)
+    return line + "\n\n" + describeReadiness(payload) + "page after the action (a number stays valid until it is reported gone):\n" + describeSnapshot(snapshot)
 }
 
 /// Readiness is separate from action success; never imply a retry is safe.

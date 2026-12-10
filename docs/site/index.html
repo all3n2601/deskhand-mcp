@@ -846,6 +846,19 @@ agent-3: deskhand-mcp</div></div>
           <p>Earlier README numbers for these cases and for other servers came from a different codebase and machine, and were removed.</p>
         </details>
       </div>
+      <div class="not-measured" id="change-lists">
+        <h3>Next release: snapshots that send only what changed <span class="tag">not released yet</span></h3>
+        <p>Element numbers stay put while an element stays on the page, so after an action the agent can ask for <code>changes_only</code> and get the added, changed and removed elements instead of the whole page again. Actions can carry <code>expect_label</code>, so a number whose element now reads differently is refused instead of pressed.</p>
+        <ul class="nm-list">
+          <li>Wikipedia article, 507 elements: 10,692 → 2,830 characters after a click (−74%)</li>
+          <li>GitHub repository page, 207 elements: 9,867 → 597 characters after a click (−94%)</li>
+          <li>Checking a page that did not change: 9,473–83,913 → 132–314 characters (−98 to −99%)</li>
+        </ul>
+        <details class="evidence method">
+          <summary>Method</summary>
+          <p>Measured on 10 December 2026 in a headless Zen with a throwaway profile, release build of the <code>feat/stable-snapshots</code> branch. The agent first read each whole page with <code>browser_snapshot</code>, then clicked the page's search control with <code>return_state: true</code>, once without and once with <code>changes_only</code>, in fresh tabs. Characters of tool output; tokens are about characters divided by 4. Pages: Wikipedia "Web browser", the GitHub page of the MCP reference servers, and MDN's <code>&lt;input&gt;</code> reference (1,801 elements) for the unchanged check.</p>
+        </details>
+      </div>
     </section>
 
     <!-- Install -->

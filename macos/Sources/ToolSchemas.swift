@@ -1179,7 +1179,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_snapshot",
-        "description": "List the interactive elements (links, buttons, inputs) on the page in one of the agent's tabs, with the index each one has for browser_click, plus the page title and URL. Inputs show their type, such as input[password]. Works on a background tab, so the user can be looking at something else. Use it before every browser_click, because indices change when the page changes; use browser_read for the page's text. Read-only. Automatically scopes to the topmost visible dialog when one is open, excluding hidden/inert controls but retaining reachable offscreen controls. Results report scope, total and truncation. Continue with offset and limit on the same tab/session; indices stay global across pages of an unchanged UI. Snapshot again after UI changes.",
+        "description": "List the interactive elements (links, buttons, inputs) on the page in one of the agent's tabs, with the index each one has for browser_click, plus the page title and URL. Inputs show their type, such as input[password]. Works on a background tab, so the user can be looking at something else. Use it before browser_click; use browser_read for the page's text. Read-only. Automatically scopes to the topmost visible dialog when one is open, excluding hidden/inert controls but retaining reachable offscreen controls. Results report scope, total and truncation. Continue with offset and limit on the same tab/session. An element keeps its number until a result reports it gone or the tab navigates to a different page, so earlier numbers stay valid after the page changes within it. After the first snapshot of a page, pass changes_only to see only what changed instead of the whole list.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1209,6 +1209,10 @@ let toolDefs: [[String: Any]] = [
                     "minimum": 1,
                     "maximum": 250,
                     "description": "Maximum controls returned per page (default 250, maximum 250).",
+                ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "List only what changed since this caller last saw this page (added, changed and removed elements) instead of every element. The first snapshot of a page, and one where most of it changed, is a full list and says why. Cannot be combined with offset or limit.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1288,7 +1292,7 @@ let toolDefs: [[String: Any]] = [
                 ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1424,6 +1428,11 @@ let toolDefs: [[String: Any]] = [
                     "type": "integer",
                     "description": "Element index from the latest browser_snapshot of this tab. Preferred over coordinates.",
                 ],
+                "expect_label": [
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "The label this element has in the browser_snapshot you are acting on. Pass it whenever you reuse a number from an earlier snapshot. If the element now reads differently (the label must match, ignoring case and spacing), nothing is done and the call is refused. It needs an index: a click at x/y refuses it. A text field's label falls back to its value, so filling it changes its label.",
+                ],
                 "x": [
                     "type": "number",
                     "description": "Page x coordinate in CSS pixels, used together with y when no index is given",
@@ -1432,9 +1441,13 @@ let toolDefs: [[String: Any]] = [
                     "type": "number",
                     "description": "Page y coordinate in CSS pixels, used together with x when no index is given",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1485,6 +1498,11 @@ let toolDefs: [[String: Any]] = [
                     "minimum": 0,
                     "description": "Index of the select from the latest browser_snapshot of this tab",
                 ],
+                "expect_label": [
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "The label this element has in the browser_snapshot you are acting on. Pass it whenever you reuse a number from an earlier snapshot. If the element now reads differently (the label must match, ignoring case and spacing), nothing is done and the call is refused. It needs an index: a click at x/y refuses it. A text field's label falls back to its value, so filling it changes its label.",
+                ],
                 "values": [
                     "type": "array",
                     "items": [
@@ -1530,6 +1548,11 @@ let toolDefs: [[String: Any]] = [
                     "type": "integer",
                     "minimum": 0,
                     "description": "Element index from the latest browser_snapshot of this tab",
+                ],
+                "expect_label": [
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "The label this element has in the browser_snapshot you are acting on. Pass it whenever you reuse a number from an earlier snapshot. If the element now reads differently (the label must match, ignoring case and spacing), nothing is done and the call is refused. It needs an index: a click at x/y refuses it. A text field's label falls back to its value, so filling it changes its label.",
                 ],
             ],
             "required": ["tab_id", "index"],
@@ -1634,9 +1657,13 @@ let toolDefs: [[String: Any]] = [
                     "type": "string",
                     "description": "Exact text to type into the focused field",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1707,9 +1734,13 @@ let toolDefs: [[String: Any]] = [
                         "required": ["index", "value"],
                     ],
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1775,9 +1806,13 @@ let toolDefs: [[String: Any]] = [
                     ],
                     "description": "Local file(s) to attach. Use one path for single-file inputs; use several only when the snapshot shows a multiple file input.",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1887,9 +1922,13 @@ let toolDefs: [[String: Any]] = [
                     "enum": ["Enter", "Tab", "Escape", "Backspace"],
                     "description": "Key to press",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1966,9 +2005,13 @@ let toolDefs: [[String: Any]] = [
                     "type": "string",
                     "description": "Absolute URL to load in the tab",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
