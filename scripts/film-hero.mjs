@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Frame capture for filming the site's hero. Nothing is staged and no window is
-// touched: T3 and TextEdit frames come from `screencapture -l <window id>`, and
-// browser frames from `browser_screenshot` of the demo env's tabs.
+// touched: T3 frames come from `screencapture -l <window id>`, TextEdit frames
+// from Deskhand's read-only `screenshot` (it works on a hidden app), and browser
+// frames from `browser_screenshot` of the demo env's tabs.
 //
 //   node scripts/film-hero.mjs <demo dir> <out dir> --t3-window <id> [--seconds 240]
 //
@@ -46,20 +47,6 @@ export function inheritedComputerUse(env) {
   return Object.keys(env).filter((key) => key.startsWith("COMPUTER_USE_"));
 }
 
-const isDocumentWindow = (w) =>
-  w.owner === "TextEdit" && w.layer === 0 && w.onscreen && w.title !== "" && w.w >= 300 && w.h >= 200;
-
-/**
- * The TextEdit document window to film: keep `currentId` while it is still a
- * document window on screen, otherwise the largest titled one of reasonable
- * size. Open/Save panels, tiny and titleless windows are never picked.
- */
-export function findTextEditWindow(windows, currentId = null) {
-  const candidates = windows.filter(isDocumentWindow);
-  if (currentId !== null && candidates.some((w) => w.id === currentId)) return candidates.find((w) => w.id === currentId);
-  return candidates.sort((a, b) => b.w * b.h - a.w * a.h)[0] ?? null;
-}
-
 export function titleOf(windows, id) {
   return windows.find((w) => w.id === id)?.title ?? "";
 }
@@ -77,6 +64,23 @@ export function parseTabList(text) {
     if (m) tabs.push({ id: Number(m[1]), url: m[2] });
   }
   return tabs;
+}
+
+/**
+ * One TextEdit frame through Deskhand's read-only `screenshot` (works for a
+ * hidden app, raises nothing). Returns {ms, file} or null when TextEdit is not
+ * running, the call fails (e.g. no window) or returns no image.
+ */
+export async function captureTextEdit(server, { running, elapsed, write }) {
+  if (!running()) return null;
+  try {
+    const ms = elapsed();
+    const shot = await server.call("screenshot", { app: "TextEdit", format: "png", max_width: 1400 });
+    if (shot.isError || !shot.images?.length) return null;
+    const file = `textedit/${ms}.png`;
+    await write(file, Buffer.from(shot.images[0].data, "base64"));
+    return { ms, file };
+  } catch { return null; }
 }
 
 /**
@@ -147,6 +151,9 @@ async function main() {
   if (stripped.length) console.error(`film-hero: ignoring inherited ${stripped.join(", ")}`);
   for (const key of stripped) delete process.env[key];
   const server = await McpServer.start(demo.mcp.command, demo.mcp.env);
+  // A terminal's Ctrl-C also reaches the server child; writes to its closed
+  // stdin then raise EPIPE, which must not crash the run (it exited 1 before).
+  server.child.stdin.on("error", () => {});
   const startedAt = new Date().toISOString();
   const t0 = performance.now();
   const elapsed = () => Math.round(performance.now() - t0);
@@ -154,17 +161,20 @@ async function main() {
   let stopping = false;
   let t3Warned = false;
   let windows = [];
-  let textEditId = null;
+  let textEditRunning = false;
   const write = async (rel, buf) => {
     const file = path.join(outDir, rel);
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, buf);
   };
-  const save = async () => {
+  // Saves are serialized: the periodic save can still be running when the final
+  // one starts, and two writers sharing frames.json.tmp make one rename fail.
+  let saving = Promise.resolve();
+  const save = () => (saving = saving.catch(() => {}).then(async () => {
     const tmp = path.join(outDir, "frames.json.tmp");
     await writeFile(tmp, JSON.stringify(assembleFrames({ startedAt, t3, textedit, tabs })));
     await rename(tmp, path.join(outDir, "frames.json"));
-  };
+  }));
   const shoot = async (id, rel) => {
     const file = path.join(outDir, rel);
     try {
@@ -184,6 +194,10 @@ async function main() {
     }
   })();
 
+  // Late errors from calls still in flight at shutdown must not fail the run.
+  for (const event of ["uncaughtException", "unhandledRejection"]) {
+    process.on(event, (error) => console.error(`film-hero: ${event}: ${error?.message ?? error}`));
+  }
   const finish = () => {
     if (stopping) process.exit(130); // a second signal forces the exit
     stopping = true;
@@ -192,7 +206,6 @@ async function main() {
   process.on("SIGTERM", finish);
   const refresh = async () => {
     windows = parseWindowList(await run(helper, []));
-    textEditId = findTextEditWindow(windows, textEditId)?.id ?? null;
   };
   await refresh(); // titles are known from the first frame
   setTimeout(() => { stopping = true; }, seconds * 1000);
@@ -205,10 +218,12 @@ async function main() {
         if (!t3Warned) { t3Warned = true; console.error(`film-hero: cannot capture window ${t3Window} (not on screen?)`); }
       } else t3.push({ ms, file: `t3/${ms}.png`, title: titleOf(windows, t3Window) });
     }),
-    every(1000 / 6, async () => {
-      if (textEditId === null) return;
-      const ms = elapsed();
-      if (await shoot(textEditId, `textedit/${ms}.png`)) textedit.push({ ms, file: `textedit/${ms}.png` });
+    every(1000, async () => {
+      textEditRunning = await run("pgrep", ["-x", "TextEdit"]).then(() => true, () => false);
+    }),
+    every(1000 / 3, async () => {
+      const frame = await captureTextEdit(server, { running: () => textEditRunning, elapsed, write });
+      if (frame) textedit.push(frame);
     }),
     every(1000 / 3, async () => {
       for (const { tabId, entry } of await captureTabs(server, { elapsed, write })) {

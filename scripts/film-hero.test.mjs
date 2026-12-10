@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { parseWindowList, findTextEditWindow, inheritedComputerUse, parseTabList, titleOf, assembleFrames, captureTabs } from "./film-hero.mjs";
+import { parseWindowList, captureTextEdit, inheritedComputerUse, parseTabList, titleOf, assembleFrames, captureTabs } from "./film-hero.mjs";
 
 // parseWindowList: JSON lines -> {id, owner, title, layer, onscreen, w, h}; junk lines are ignored.
 const out = [
@@ -15,17 +15,21 @@ const windows = parseWindowList(out);
 assert.equal(windows.length, 4);
 assert.deepEqual(windows[0], { id: 12, owner: "T3 Code (Beta)", title: "Thread", layer: 0, onscreen: true, w: 1400, h: 900 });
 
-// TextEdit picker: only titled, reasonably sized, layer-0 on-screen document windows.
-const te = (id, o = {}) => ({ id, owner: "TextEdit", title: "Doc", layer: 0, onscreen: true, w: 600, h: 400, ...o });
-assert.equal(findTextEditWindow(windows).id, 13);
-assert.equal(findTextEditWindow(windows.filter((w) => w.id !== 13)), null);
-assert.equal(findTextEditWindow([te(1, { title: "" }), te(2, { w: 200 }), te(3, { h: 100 }), te(4, { layer: 25 }), te(5, { onscreen: false })]), null);
-assert.equal(findTextEditWindow([te(1, { w: 500, h: 300 }), te(2, { w: 900, h: 700 }), te(3, { w: 800, h: 100 })]).id, 2);
-// sticky: keep the current document while it qualifies, even if a larger one appears
-assert.equal(findTextEditWindow([te(1), te(2, { w: 900, h: 700 })], 1).id, 1);
-assert.equal(findTextEditWindow([te(1, { onscreen: false }), te(2)], 1).id, 2);
-// a Save panel (titleless/small) never displaces the document
-assert.equal(findTextEditWindow([te(1), te(9, { title: "", w: 500, h: 400 })], 1).id, 1);
+// captureTextEdit: not running -> no call; errors/no image/throw -> null; success -> frame.
+{
+  const calls = [];
+  const wrote = [];
+  const mk = (reply) => ({ async call(name, args) { calls.push([name, args]); if (reply instanceof Error) throw reply; return reply; } });
+  const opts = (running) => ({ running: () => running, elapsed: () => 7, write: async (f, b) => wrote.push([f, b.toString()]) });
+  assert.equal(await captureTextEdit(mk({ isError: false, images: [{ data: "eA==" }] }), opts(false)), null);
+  assert.equal(calls.length, 0);
+  assert.equal(await captureTextEdit(mk({ isError: true, images: [], text: "no window" }), opts(true)), null);
+  assert.equal(await captureTextEdit(mk({ isError: false, images: [] }), opts(true)), null);
+  assert.equal(await captureTextEdit(mk(new Error("x")), opts(true)), null);
+  assert.deepEqual(await captureTextEdit(mk({ isError: false, images: [{ data: Buffer.from("png").toString("base64") }] }), opts(true)), { ms: 7, file: "textedit/7.png" });
+  assert.deepEqual(calls.at(-1), ["screenshot", { app: "TextEdit", format: "png", max_width: 1400 }]);
+  assert.deepEqual(wrote, [["textedit/7.png", "png"]]);
+}
 
 // COMPUTER_USE_* variables are all reported for stripping
 assert.deepEqual(inheritedComputerUse({ PATH: "/x", COMPUTER_USE_BRIDGE_SOCKET: "s", COMPUTER_USE_PROFILE: "p", COMPUTER_USE_X: "1" }), ["COMPUTER_USE_BRIDGE_SOCKET", "COMPUTER_USE_PROFILE", "COMPUTER_USE_X"]);
