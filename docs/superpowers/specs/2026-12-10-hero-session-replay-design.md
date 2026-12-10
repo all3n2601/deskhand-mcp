@@ -13,14 +13,17 @@ with one agent cursor moving to what it acts on.
 ## Decisions
 
 - **Approach A (chosen by the user): a replay of a real session.** A real task
-  is run through Deskhand from T3 Code. Its tool calls, their outputs and their
-  timings are saved. The hero animates exactly that transcript in HTML/CSS.
+  is run through Deskhand by three MCP clients driven by
+  `scripts/record-hero-replay.mjs` (revised 10 December: the calls are
+  scripted, not chosen by a model, and the page says so). Its tool calls, their
+  outputs and their timings are saved. The hero animates exactly that transcript in HTML/CSS.
   Nothing is invented: every step, its text and its duration come from the
   recording.
 - **Keep the user's windows clean (the user's condition):**
-  - The run is background-only. Every app the task opens is quit afterwards
-    unless it was already running. A document it creates is closed without
-    saving. Browser tabs it opens are closed. Nothing the user has open is
+  - The run is background-only. TextEdit must not be running at the start. If
+    it shows any window right after launch (a restored draft), the run stops and
+    touches nothing. Otherwise only the document the run created is closed,
+    by name, without saving, and TextEdit is quit only when no document is left. Browser tabs it opens are closed. Nothing the user has open is
     focused, moved or changed.
   - No screen capture is taken. The replay holds only the task's own tool data,
     so the user's sidebar, thread titles, other apps and window titles never
@@ -60,7 +63,7 @@ with one agent cursor moving to what it acts on.
 │ a2  ░████░░░█                 │  └───────────────────────────────┘  │
 │ a3   ░░████░█                 │          ↖ agent cursor             │
 ├───────────────────────────────┴─────────────────────────────────────┤
-│ ❚❚ Pause      Full transcript ↗                                     │
+│ ❚❚ Pause      Transcript (JSON, outputs trimmed) ↗                  │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -73,14 +76,21 @@ with one agent cursor moving to what it acts on.
   drawn by the page) shows the note's real text as it is typed.
   - The agent cursor glides to the control that was acted on. Its position is
     illustrative, placed on the drawn element, and the caption says so.
-- **Labelled** "Replay of a real session, 10 December 2026", with a link to the
-  full sanitised transcript.
-- **The client is named** "recorded in T3 Code". The pane uses the site's own
-  neutral styling, not a copy of T3's interface or logo.
+- **Labelled** "Replay of a real session, 10 December 2026", with a link,
+  "Transcript (JSON, outputs trimmed)", to the sanitised transcript.
+- **What drove the calls is named** (revised 10 December). The first line is
+  labelled "Task", not "Prompt", and the caption reads exactly: "Replay of a
+  real session, 10 December 2026: three Deskhand clients driven by
+  scripts/record-hero-replay.mjs, one browser, then TextEdit. The window frame
+  is drawn by this page, and the cursor's path is illustrative. Replayed slower
+  than real time so each step can be followed; each step shows its real
+  duration." The pane uses the site's own neutral styling.
 
 ## Constraints
 
-- **Size:** about 20 KB for HTML, CSS, JS and transcript data together. The two
+- **Size:** about 20 KB for HTML, CSS, JS and transcript data together. The
+  page inlines only the step fields the player reads (agent, tool, startMs,
+  endMs); the full transcript stays in `replay.json`. The two
   hero videos and their posters (about 85 KB) go, and the feature-tab
   recordings stay. The site stays under 400 KB.
 - **Motion and access:**

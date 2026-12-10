@@ -4,7 +4,7 @@
 
 **Goal:** Replace the hero's two stacked recordings with one window that replays a real three-agent Deskhand session: background tabs in parallel, then a note typed into TextEdit.
 
-**Architecture:** A recorder script runs the real session against a throwaway browser profile and the local build, then writes a sanitised transcript (`docs/site/replay.json`). The hero renders that transcript's finished state as static HTML. A small player in `site.js` animates it from the same data, inlined in the page.
+**Architecture:** A recorder script runs the real session against a throwaway browser profile and the local build, then writes a sanitised transcript (`docs/site/replay.json`). The hero renders that transcript's finished state as static HTML. A small player in `site.js` animates it from the step timings, inlined in the page.
 
 **Tech Stack:** Node (recorder, using `scripts/mcp-client.mjs` and the headless-Zen launch pattern of `scripts/zen-e2e.mjs`), plain HTML/CSS/JS for the site, `scripts/site-check.mjs`.
 
@@ -16,7 +16,7 @@
 - The user's windows stay clean:
   - The browser is a throwaway profile, deleted afterwards.
   - Desktop calls run with `COMPUTER_USE_BACKGROUND_ONLY=1`.
-  - TextEdit is quit afterwards if it wasn't running before, and its document is closed without saving.
+  - TextEdit must not be running at the start. If it shows any window right after launch (a restored draft), the recorder stops and closes nothing. Otherwise it closes only the document it created, by name, without saving, and quits TextEdit only when no document is left. Ctrl-C, SIGTERM and a browser that fails to spawn run the same cleanup.
   - Nothing is screen-captured.
   - `list_apps` and whole-browser tab lists are never recorded.
 - Three agents = three MCP server processes sharing one `COMPUTER_USE_SUPPORT_DIR` (one owner, two peers), with `session_id` values `agent-1`, `agent-2`, `agent-3`.
@@ -25,9 +25,10 @@
   - agent-2: `https://modelcontextprotocol.io/introduction`
   - agent-3: `https://www.npmjs.com/package/deskhand-mcp`
 - Exact copy on the page:
-  - Caption: `Replay of a real session, 10 December 2026. Three agents, recorded in T3 Code; the window frame is drawn by this page, and the cursor's path is illustrative. Replayed slower than real time so each step can be followed; each step shows its real duration.`
-  - Link text: `Full transcript`
-- `replay.json` schema: `{ "recorded": "2026-12-10", "client": "T3 Code", "prompt": string, "agents": [{ "id": "agent-1", "page": url }...], "steps": [{ "agent": "agent-1"|"agent-2"|"agent-3"|"writer", "tool": string, "args": object, "startMs": number, "endMs": number, "output": string }] }`. `startMs`/`endMs` are relative to the first call, and `output` is at most 400 characters.
+  - Caption (revised 10 December): `Replay of a real session, 10 December 2026: three Deskhand clients driven by scripts/record-hero-replay.mjs, one browser, then TextEdit. The window frame is drawn by this page, and the cursor's path is illustrative. Replayed slower than real time so each step can be followed; each step shows its real duration.`
+  - Link text: `Transcript (JSON, outputs trimmed)`
+  - The first line's label: `Task` (not `Prompt`)
+- `replay.json` schema: `{ "recorded": "2026-12-10", "client": "scripts/record-hero-replay.mjs", "prompt": string (a description of the task; the key is kept for compatibility), "agents": [{ "id": "agent-1", "page": url }...], "steps": [{ "agent": "agent-1"|"agent-2"|"agent-3"|"writer", "tool": string, "args": object, "startMs": number, "endMs": number, "output": string }] }`. `startMs`/`endMs` are relative to the first call, and `output` is at most 400 characters.
 - The hero container keeps `id="hero-shots"`; the feature-tab recordings stay; `docs/site` stays under 400 KB.
 - Reduced motion or no JavaScript shows the finished state, with every step listed and nothing animating. Otherwise playback starts only while the hero is on screen, behind a visible Pause/Play button.
 
@@ -67,15 +68,15 @@
     - `browser_open_tab` (browser zen, its page);
     - `browser_read` with `max_chars: 1500`;
     - `browser_snapshot` (full);
-    - `browser_click` on the first link with `return_state: true, changes_only: true`;
+    - `browser_click` with `return_state: true` on the first link matching the agent's intent (agent-1 README, agent-2 Architecture or Quickstart, agent-3 Readme or the repository), else the first ordinary link (revised 10 December: was the first link, which was a site banner);
     - `browser_close_all_tabs`.
   - Then the writer (agent-1's server, `COMPUTER_USE_BACKGROUND_ONLY=1`):
     - `open_app` TextEdit (activate omitted);
     - `get_app_state` with a query for the document text area;
-    - `set_value` or `type_text`: three lines, one per agent, from each read's first heading;
+    - `set_value` or `type_text`: three lines, one per agent, from each read's page title, without the site's name (GitHub, npm), keeping a GitHub repo's description;
     - `get_app_state` to read it back;
-    - close the document without saving through `menu_action` / the Don't Save button;
-    - quit TextEdit if it wasn't running at the start (check with `list_windows`; the result is not recorded).
+    - close the document through its window's close button (the `get_app_state` that finds it is recorded);
+    - in cleanup, close only the recorder's document by name without saving, and quit TextEdit only when no document is left.
   - Record `{agent, tool, args, startMs, endMs, output}` per call, sanitise, check with `assertNoUserName(os.userInfo().username)`, and write the file.
   - Cleanup in `finally`: kill the browser, delete the profile and support dir.
   - Throw if any step returned an error; don't write partial files.
@@ -89,7 +90,7 @@
 - Create: `scripts/replay-timing.test.mjs`
 
 **Interfaces:**
-- Consumes: the inline `<script type="application/json" id="replay-data">` holding `replay.json` (Task 3 puts it in the page; this task's test uses a fixture).
+- Consumes: the inline `<script type="application/json" id="replay-data">` holding `{ steps: [{ agent, tool, startMs, endMs }] }` from `replay.json` (Task 3 puts it in the page; this task's test uses a fixture).
 - Produces: `export function schedule(steps, { maxGapMs = 1500, speed = 1, minStepMs = 650 })` (revised 10 December: was `speed = 4` without `minStepMs`; each reveal now comes at least `minStepMs` after the previous one), exported from a block that both Node and the browser can load. Put it in `docs/site/replay-timing.js` and load it with a classic `<script>` before `site.js`. It returns `[{ index, atMs }]`, where `atMs` is when step `index` is revealed.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -110,12 +111,12 @@
 
 **Files:**
 - Modify: `docs/site/index.html`:
-  - replace the two hero `<video>` windows inside `#hero-shots` with the replay window: static finished state with every step row, a timeline bar per agent drawn from `startMs`/`endMs`, three tab chips, the TextEdit frame with the final note, the cursor, the caption, a `Full transcript` link to `replay.json`, and a Pause/Play button;
-  - inline `replay.json` as `#replay-data`.
+  - replace the two hero `<video>` windows inside `#hero-shots` with the replay window: static finished state with every step row, a timeline bar per agent drawn from `startMs`/`endMs`, three tab chips, the TextEdit frame with the final note, the cursor, the caption, a `Transcript (JSON, outputs trimmed)` link to `replay.json`, and a Pause/Play button;
+  - inline the step fields the player reads (agent, tool, startMs, endMs) as `#replay-data`.
 - Modify: `docs/site/site.css` (replay window, lanes, timeline, chips, cursor; dark and light; phone width stacks the panes).
 - Modify: `scripts/site-check.mjs`:
   - `replay.json` exists, parses and matches the schema's keys;
-  - the inline copy equals the file;
+  - each inline step's agent, tool, startMs and endMs equal the file's, and nothing else is inlined;
   - the caption text is exact;
   - every step's tool name appears in the static HTML;
   - the hero has no `<video>`;
