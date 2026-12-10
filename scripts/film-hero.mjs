@@ -51,9 +51,14 @@ export function titleOf(windows, id) {
   return windows.find((w) => w.id === id)?.title ?? "";
 }
 
-export function assembleFrames({ startedAt, t3, textedit, tabs }) {
+export function assembleFrames({ startedAt, t3, textedit, tabs, polls }) {
   const tabEntries = tabs instanceof Map ? [...tabs.entries()] : Object.entries(tabs ?? {});
-  return { startedAt, t3, textedit, tabs: Object.fromEntries(tabEntries) };
+  const out = { startedAt, t3, textedit, tabs: Object.fromEntries(tabEntries) };
+  // polls: times a source was observed for certain (frame taken, or known to be
+  // gone). compose-hero shows a pane as closed only when polls continued after
+  // its last frame, so a stalled capture never reads as a closed window.
+  if (polls) out.polls = polls;
+  return out;
 }
 
 // browser_list_tabs answers in text: `  tab_id=1  Title  [https://url/]  (note)`.
@@ -66,21 +71,25 @@ export function parseTabList(text) {
   return tabs;
 }
 
+export const CALL_TIMEOUT_MS = 4000;
+
 /**
  * One TextEdit frame through Deskhand's read-only `screenshot` (works for a
- * hidden app, raises nothing). Returns {ms, file} or null when TextEdit is not
- * running, the call fails (e.g. no window) or returns no image.
+ * hidden app, raises nothing). Returns {ms, frame, observed}: frame is {ms,
+ * file} or null; observed is true when the answer is certain (TextEdit not
+ * running, a frame, or an error reply such as no window) and false when the
+ * call threw or timed out.
  */
 export async function captureTextEdit(server, { running, elapsed, write }) {
-  if (!running()) return null;
+  const ms = elapsed();
+  if (!running()) return { ms, frame: null, observed: true };
   try {
-    const ms = elapsed();
-    const shot = await server.call("screenshot", { app: "TextEdit", format: "png", max_width: 1400 });
-    if (shot.isError || !shot.images?.length) return null;
+    const shot = await server.call("screenshot", { app: "TextEdit", format: "png", max_width: 1400 }, CALL_TIMEOUT_MS);
+    if (shot.isError || !shot.images?.length) return { ms, frame: null, observed: true };
     const file = `textedit/${ms}.png`;
     await write(file, Buffer.from(shot.images[0].data, "base64"));
-    return { ms, file };
-  } catch { return null; }
+    return { ms, frame: { ms, file }, observed: true };
+  } catch { return { ms, frame: null, observed: false }; }
 }
 
 /**
@@ -88,12 +97,14 @@ export async function captureTextEdit(server, { running, elapsed, write }) {
  * screenshot fails (typically closed between list and screenshot) is skipped.
  * Returns [{tabId, entry: {ms, file, url}}].
  */
-export async function captureTabs(server, { elapsed, write }) {
+export async function captureTabs(server, { elapsed, write, observed = () => {} }) {
   let tabs;
   try {
-    const listed = await server.call("browser_list_tabs", { browser: "zen", all: true });
+    const at = elapsed();
+    const listed = await server.call("browser_list_tabs", { browser: "zen", all: true }, CALL_TIMEOUT_MS);
     if (listed.isError) return [];
     tabs = parseTabList(listed.text);
+    observed(at);
   } catch { return []; }
   const frames = [];
   for (const tab of tabs) {
@@ -101,7 +112,7 @@ export async function captureTabs(server, { elapsed, write }) {
     if (id === undefined || id === null) continue;
     try {
       const ms = elapsed();
-      const shot = await server.call("browser_screenshot", { browser: "zen", tab_id: id });
+      const shot = await server.call("browser_screenshot", { browser: "zen", tab_id: id }, CALL_TIMEOUT_MS);
       if (shot.isError || !shot.images?.length) continue;
       const file = `tabs/${id}/${ms}.png`;
       await write(file, Buffer.from(shot.images[0].data, "base64"));
@@ -156,14 +167,19 @@ async function main() {
   const stripped = inheritedComputerUse(process.env);
   if (stripped.length) console.error(`film-hero: ignoring inherited ${stripped.join(", ")}`);
   for (const key of stripped) delete process.env[key];
+  // Two peers, so a stalled TextEdit screenshot can't hold up the tab frames
+  // (in take 3 both stopped together at ~51 s).
   const server = await McpServer.start(demo.mcp.command, demo.mcp.env);
-  // A terminal's Ctrl-C also reaches the server child; writes to its closed
+  const tabServer = await McpServer.start(demo.mcp.command, demo.mcp.env);
+  // A terminal's Ctrl-C also reaches the server children; writes to a closed
   // stdin then raise EPIPE, which must not crash the run (it exited 1 before).
   server.child.stdin.on("error", () => {});
+  tabServer.child.stdin.on("error", () => {});
   const startedAt = new Date().toISOString();
   const t0 = performance.now();
   const elapsed = () => Math.round(performance.now() - t0);
   const t3 = [], textedit = [], tabs = new Map();
+  const polls = { textedit: [], tabs: [] };
   let stopping = false;
   let t3Warned = false;
   let windows = [];
@@ -178,7 +194,7 @@ async function main() {
   let saving = Promise.resolve();
   const save = () => (saving = saving.catch(() => {}).then(async () => {
     const tmp = path.join(outDir, "frames.json.tmp");
-    await writeFile(tmp, JSON.stringify(assembleFrames({ startedAt, t3, textedit, tabs })));
+    await writeFile(tmp, JSON.stringify(assembleFrames({ startedAt, t3, textedit, tabs, polls })));
     await rename(tmp, path.join(outDir, "frames.json"));
   }));
   const shoot = async (id, rel) => {
@@ -227,12 +243,14 @@ async function main() {
     every(1000, async () => {
       textEditRunning = await run("pgrep", ["-x", "TextEdit"]).then(() => true, () => false);
     }),
-    every(1000 / 3, async () => {
-      const frame = await captureTextEdit(server, { running: () => textEditRunning, elapsed, write });
+    // 1 Hz: the agent's own TextEdit screenshot timed out in take 3 while this ran at 3 Hz.
+    every(1000, async () => {
+      const { ms, frame, observed } = await captureTextEdit(server, { running: () => textEditRunning, elapsed, write });
       if (frame) textedit.push(frame);
+      if (observed) polls.textedit.push(ms);
     }),
     every(1000 / 3, async () => {
-      for (const { tabId, entry } of await captureTabs(server, { elapsed, write })) {
+      for (const { tabId, entry } of await captureTabs(tabServer, { elapsed, write, observed: (ms) => polls.tabs.push(ms) })) {
         if (!tabs.has(tabId)) tabs.set(tabId, []);
         tabs.get(tabId).push(entry);
       }
@@ -245,6 +263,7 @@ async function main() {
   })]);
   await save();
   server.close();
+  tabServer.close();
   await rm(helperDir, { recursive: true, force: true });
   console.log(`film-hero: ${t3.length} t3, ${textedit.length} textedit, ${[...tabs.values()].reduce((n, a) => n + a.length, 0)} tab frames over ${(elapsed() / 1000).toFixed(1)} s`);
   process.exit(0);

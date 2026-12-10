@@ -99,6 +99,11 @@ assert.equal(resolveTool("cwebp", "", () => false), "/opt/homebrew/bin/cwebp");
   assert.equal(sourceAt(te, 9000, 10000), CLOSED);
   // the take ended with the source still captured: never closed
   assert.equal(sourceAt(te, 9000, 2600).file, "e2");
+  // with polls: closed only once the source was observed after its newest frame
+  assert.equal(sourceAt(te, 9000, 10000, []).file, "e2"); // capture stalled: hold the last frame
+  assert.equal(sourceAt(te, 9000, 10000, [5000]), CLOSED); // observed gone at 5000
+  assert.equal(sourceAt(te, 4500, 10000, [5000]).file, "e2"); // not yet observed at 4500
+
 }
 
 // tab pane: the live tab whose content changed most recently; closed tabs fall back to live ones

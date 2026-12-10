@@ -159,11 +159,15 @@ const latestAt = (list, ms) => {
  * What a TextEdit or tab source shows at `ms` (its list sorted by ms): null before its
  * first frame; CLOSED when its newest frame is more than 1500 ms old and T3 ran on past
  * its last frame (lastT3Ms); otherwise that newest frame.
+ * polls (film-hero's certain observations of that source, sorted ms) tighten CLOSED: the
+ * source must also have been observed after its newest frame, so a capture that stalled
+ * keeps showing its last frame instead of claiming the window closed.
  */
-export function sourceAt(list, ms, lastT3Ms) {
+export function sourceAt(list, ms, lastT3Ms, polls) {
   const f = latestAt(list, ms);
   if (!f) return null;
-  if (ms - f.ms > GONE_AFTER_MS && lastT3Ms > list[list.length - 1].ms) return CLOSED;
+  if (ms - f.ms > GONE_AFTER_MS && lastT3Ms > list[list.length - 1].ms
+      && (!polls || polls.some((p) => p > f.ms && p <= ms))) return CLOSED;
   return f;
 }
 
@@ -182,11 +186,11 @@ function changeTimes(list) {
  * recently; CLOSED when every tab seen so far has closed; null before any tab.
  * tabs: { [id]: [{ms, file, hash?}] }.
  */
-export function pickTab(tabs, ms, lastT3Ms) {
+export function pickTab(tabs, ms, lastT3Ms, polls) {
   let best = null;
   let seen = false;
   for (const list of Object.values(tabs ?? {})) {
-    const f = sourceAt(changeTimes(byMs(list)), ms, lastT3Ms);
+    const f = sourceAt(changeTimes(byMs(list)), ms, lastT3Ms, polls);
     if (f === null) continue;
     seen = true;
     if (f !== CLOSED && (!best || f.changedAt > best.changedAt)) best = f;
@@ -214,10 +218,10 @@ export function planFrames({ frames, calls, startMs, endMs, fps, speed }) {
   const plan = [];
   for (let i = 0; i < count; i++) {
     const ms = i === count - 1 ? endMs : Math.min(endMs, startMs + i * step);
-    const te = sourceAt(textedit, ms, lastT3Ms);
+    const te = sourceAt(textedit, ms, lastT3Ms, frames.polls?.textedit);
     plan.push({
       t3: latestAt(t3, ms)?.file ?? t3[0]?.file ?? null,
-      tab: pickTab(tabs, ms, lastT3Ms),
+      tab: pickTab(tabs, ms, lastT3Ms, frames.polls?.tabs),
       textedit: te === CLOSED ? CLOSED : te?.file ?? null,
       caption: captionText(latestAt(sortedCalls, ms)),
     });

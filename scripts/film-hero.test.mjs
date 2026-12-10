@@ -21,12 +21,13 @@ assert.deepEqual(windows[0], { id: 12, owner: "T3 Code (Beta)", title: "Thread",
   const wrote = [];
   const mk = (reply) => ({ async call(name, args) { calls.push([name, args]); if (reply instanceof Error) throw reply; return reply; } });
   const opts = (running) => ({ running: () => running, elapsed: () => 7, write: async (f, b) => wrote.push([f, b.toString()]) });
-  assert.equal(await captureTextEdit(mk({ isError: false, images: [{ data: "eA==" }] }), opts(false)), null);
+  // not running, an error reply and an empty image are certain observations; a throw (timeout) is not
+  assert.deepEqual(await captureTextEdit(mk({ isError: false, images: [{ data: "eA==" }] }), opts(false)), { ms: 7, frame: null, observed: true });
   assert.equal(calls.length, 0);
-  assert.equal(await captureTextEdit(mk({ isError: true, images: [], text: "no window" }), opts(true)), null);
-  assert.equal(await captureTextEdit(mk({ isError: false, images: [] }), opts(true)), null);
-  assert.equal(await captureTextEdit(mk(new Error("x")), opts(true)), null);
-  assert.deepEqual(await captureTextEdit(mk({ isError: false, images: [{ data: Buffer.from("png").toString("base64") }] }), opts(true)), { ms: 7, file: "textedit/7.png" });
+  assert.deepEqual(await captureTextEdit(mk({ isError: true, images: [], text: "no window" }), opts(true)), { ms: 7, frame: null, observed: true });
+  assert.deepEqual(await captureTextEdit(mk({ isError: false, images: [] }), opts(true)), { ms: 7, frame: null, observed: true });
+  assert.deepEqual(await captureTextEdit(mk(new Error("timed out")), opts(true)), { ms: 7, frame: null, observed: false });
+  assert.deepEqual(await captureTextEdit(mk({ isError: false, images: [{ data: Buffer.from("png").toString("base64") }] }), opts(true)), { ms: 7, frame: { ms: 7, file: "textedit/7.png" }, observed: true });
   assert.deepEqual(calls.at(-1), ["screenshot", { app: "TextEdit", format: "png", max_width: 1400 }]);
   assert.deepEqual(wrote, [["textedit/7.png", "png"]]);
 }
@@ -74,3 +75,17 @@ assert.deepEqual(written, [["tabs/1/42.png", "png"]]);
 const none = await captureTabs({ async call() { throw new Error("boom"); } }, { elapsed: () => 1, write: async () => {} });
 assert.deepEqual(none, []);
 console.log("film-hero tests passed");
+
+// captureTabs reports a successful list as an observation; a failed list is not one.
+{
+  const seen = [];
+  const ok = { async call(name) { return name === "browser_list_tabs" ? { isError: false, text: "" } : { isError: true }; } };
+  await captureTabs(ok, { elapsed: () => 5, write: async () => {}, observed: (ms) => seen.push(ms) });
+  await captureTabs({ async call() { throw new Error("timed out"); } }, { elapsed: () => 6, write: async () => {}, observed: (ms) => seen.push(ms) });
+  assert.deepEqual(seen, [5]);
+}
+
+// assembleFrames carries polls only when given
+assert.deepEqual(assembleFrames({ startedAt: "s", t3: [], textedit: [], tabs: {}, polls: { textedit: [1], tabs: [2] } }).polls, { textedit: [1], tabs: [2] });
+assert.equal("polls" in assembleFrames({ startedAt: "s", t3: [], textedit: [], tabs: {} }), false);
+console.log("film-hero poll tests passed");
