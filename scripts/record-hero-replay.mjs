@@ -38,6 +38,11 @@ export function sanitise(step) {
   return { ...step, args: JSON.parse(scrub(JSON.stringify(step.args ?? {}))), output };
 }
 
+/** Hide the public repo slug (URL or breadcrumb) so only a real leak of the login is left to find. */
+export function withoutPublicSlug(jsonText) {
+  return jsonText.replace(/all3n2601(?:\/|\\n|\s)+deskhand-mcp\b/gi, "owner/deskhand-mcp");
+}
+
 export function assertNoUserName(jsonText, login) {
   if (login && jsonText.toLowerCase().includes(login.toLowerCase())) {
     throw new Error("transcript mentions the local user");
@@ -104,6 +109,7 @@ async function main() {
   const quiet = (server, tool, args) => server.call(tool, args, 30_000); // not recorded
 
   try {
+    if (textEditWasRunning) throw new Error("TextEdit is open: close it before recording, so the recorder can't touch your documents");
     // The first server becomes the bridge owner; the others join as peers.
     servers.push(await McpServer.start(binary, { ...baseEnv, COMPUTER_USE_BACKGROUND_ONLY: "1" }));
     servers.push(await McpServer.start(binary, baseEnv));
@@ -159,12 +165,13 @@ async function main() {
     // The writer: agent-1's server, background-only.
     const writer = servers[0];
     const note = AGENTS.map(({ id }, index) => `${id}: ${reads[index] || "(no heading)"}`).join("\n");
+    launchedTextEdit = !textEditWasRunning; // set first: a launch that throws is still quit in cleanup
     await record("writer", writer, "open_app", { app: "TextEdit", wait_for_window_ms: 5000 }, { sessionId: null });
-    launchedTextEdit = !textEditWasRunning;
     createdDocument = true;
     // TextEdit opens on a file chooser; File > New gives it a blank document.
     await record("writer", writer, "menu_action", { app: "TextEdit", path: "File > New" }, { sessionId: null });
     const area = await record("writer", writer, "get_app_state", { app: "TextEdit", query: "TextArea" }, { sessionId: null });
+    if (!/windows=1\b/.test(area.text)) throw new Error(`expected exactly the one TextEdit window this script made: ${area.text.slice(0, 120)}`);
     const areaId = /\[(e\d+)\][^\n]*TextArea/i.exec(area.text)?.[1];
     if (!areaId) throw new Error(`no text area in TextEdit: ${area.text.slice(0, 300)}`);
     await record("writer", writer, "set_value", { element_id: areaId, value: note }, { sessionId: null });
@@ -178,12 +185,11 @@ async function main() {
     await record("writer", writer, "click", { app: "TextEdit", element_id: closeButton }, { sessionId: null });
     createdDocument = false;
     await record("writer", writer, "get_app_state", { app: "TextEdit" }, { sessionId: null });
-    if (!textEditWasRunning) launchedTextEdit = true; // quit in cleanup, discarding any autosaved draft
 
-    const doc = { recorded: "2026-12-10", client: "T3 Code", prompt: PROMPT, agents: AGENTS, steps: steps.map(sanitise) };
+    const doc = { recorded: "2026-12-10", client: "T3 Code", prompt: PROMPT, agents: AGENTS, steps: [...steps].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs).map(sanitise) };
     const json = `${JSON.stringify(doc, null, 2)}\n`;
     // The public owner/repo slug on a page we read (URL or breadcrumb) is not the local user leaking.
-    const leaks = json.replace(/all3n2601(?:\/|\\n|\s)+deskhand-mcp/gi, "owner/deskhand-mcp");
+    const leaks = withoutPublicSlug(json);
     try { assertNoUserName(leaks, os.userInfo().username); } catch (error) {
       const login = os.userInfo().username.toLowerCase();
       for (const m of leaks.toLowerCase().matchAll(new RegExp(login.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")))
@@ -199,7 +205,7 @@ async function main() {
   } finally {
     try {
       if (createdDocument && servers[0]) {
-        // The document was not closed through the sheet: close it and discard.
+        // The close button did not run (a step threw first): if this script launched TextEdit, discard its documents and quit; otherwise leave it and warn.
         if (launchedTextEdit) execFileSync("osascript", ["-e", TEXTEDIT_QUIT]);
         else console.error("warning: could not close the recorder's TextEdit document; close it by hand");
       } else if (launchedTextEdit) {

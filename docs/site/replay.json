@@ -29,18 +29,6 @@
       "output": "opened https://github.com/all3n2601/deskhand-mcp in a new background Zen tab (tab_id=1)"
     },
     {
-      "agent": "agent-1",
-      "tool": "browser_read",
-      "args": {
-        "browser": "zen",
-        "tab_id": 1,
-        "max_chars": 1500
-      },
-      "startMs": 575,
-      "endMs": 608,
-      "output": "GitHub - all3n2601/deskhand-mcp: Deskhand: background computer-use MCP server for macOS, Windows and Linux, with Chrome and Firefox (Zen) browser control. · GitHub  [https://github.com/all3n2601/deskhand-mcp]\n\nSkip to content\n## Navigation Menu\nProducts\nDevelopers\nBusinesses\n### Resources\nPricing\nSign in\nSign up\nall3n2601\ndeskhand-mcp\n## Repository navigation\nCode\nIssues\nPull requests\n2\n(2)\nActio…"
-    },
-    {
       "agent": "agent-2",
       "tool": "browser_open_tab",
       "args": {
@@ -50,17 +38,6 @@
       "startMs": 0,
       "endMs": 632,
       "output": "opened https://modelcontextprotocol.io/introduction in a new background Zen tab (tab_id=2)"
-    },
-    {
-      "agent": "agent-1",
-      "tool": "browser_snapshot",
-      "args": {
-        "browser": "zen",
-        "tab_id": 1
-      },
-      "startMs": 608,
-      "endMs": 658,
-      "output": "GitHub - all3n2601/deskhand-mcp: Deskhand: background computer-use MCP server for macOS, Windows and Linux, with Chrome and Firefox (Zen) browser control. · GitHub  [https://github.com/all3n2601/deskhand-mcp]\nscope: page; offset=0, limit=250, total=167\n  [0] a \"Homepage\"\n  [1] button \"Products\"\n  [2] button \"Developers\"\n  [3] button \"Businesses\"\n  [4] button \"Resources\"\n  [5] a \"Pricing\"\n  [6] bu…"
     },
     {
       "agent": "agent-3",
@@ -74,6 +51,29 @@
       "output": "opened https://www.npmjs.com/package/deskhand-mcp in a new background Zen tab (tab_id=3)"
     },
     {
+      "agent": "agent-1",
+      "tool": "browser_read",
+      "args": {
+        "browser": "zen",
+        "tab_id": 1,
+        "max_chars": 1500
+      },
+      "startMs": 575,
+      "endMs": 608,
+      "output": "GitHub - all3n2601/deskhand-mcp: Deskhand: background computer-use MCP server for macOS, Windows and Linux, with Chrome and Firefox (Zen) browser control. · GitHub  [https://github.com/all3n2601/deskhand-mcp]\n\nSkip to content\n## Navigation Menu\nProducts\nDevelopers\nBusinesses\n### Resources\nPricing\nSign in\nSign up\nall3n2601\ndeskhand-mcp\n## Repository navigation\nCode\nIssues\nPull requests\n2\n(2)\nActio…"
+    },
+    {
+      "agent": "agent-1",
+      "tool": "browser_snapshot",
+      "args": {
+        "browser": "zen",
+        "tab_id": 1
+      },
+      "startMs": 608,
+      "endMs": 658,
+      "output": "GitHub - all3n2601/deskhand-mcp: Deskhand: background computer-use MCP server for macOS, Windows and Linux, with Chrome and Firefox (Zen) browser control. · GitHub  [https://github.com/all3n2601/deskhand-mcp]\nscope: page; offset=0, limit=250, total=167\n  [0] a \"Homepage\"\n  [1] button \"Products\"\n  [2] button \"Developers\"\n  [3] button \"Businesses\"\n  [4] button \"Resources\"\n  [5] a \"Pricing\"\n  [6] bu…"
+    },
+    {
       "agent": "agent-2",
       "tool": "browser_read",
       "args": {
@@ -84,6 +84,19 @@
       "startMs": 632,
       "endMs": 674,
       "output": "What is the Model Context Protocol (MCP)? - Model Context Protocol  [https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro]\n\n## Documentation Index\n\nFetch the complete documentation index at: /llms.txt\n\nUse this file to discover all available pages before exploring further.\n\nSkip to main content\nAssistant\nResponses are generated using AI and may contain mistakes.\n\nWant to contribu…"
+    },
+    {
+      "agent": "agent-1",
+      "tool": "browser_click",
+      "args": {
+        "browser": "zen",
+        "tab_id": 1,
+        "index": 0,
+        "return_state": true
+      },
+      "startMs": 658,
+      "endMs": 2559,
+      "output": "clicked in tab 1 — [0] a \"Homepage\", as page events (Zen extensions cannot send real mouse input)\n\nreadiness: not_requested (document_load, 351 ms); only the stated condition was checked, not general app readiness. Re-observe with browser_snapshot before repeating a non-idempotent action.\npage after the action (earlier indices are no longer valid):\nGitHub · Change is constant. GitHub keeps you ah…"
     },
     {
       "agent": "agent-3",
@@ -164,19 +177,6 @@
       "startMs": 1126,
       "endMs": 1188,
       "output": "closed 2 agent tabs"
-    },
-    {
-      "agent": "agent-1",
-      "tool": "browser_click",
-      "args": {
-        "browser": "zen",
-        "tab_id": 1,
-        "index": 0,
-        "return_state": true
-      },
-      "startMs": 658,
-      "endMs": 2559,
-      "output": "clicked in tab 1 — [0] a \"Homepage\", as page events (Zen extensions cannot send real mouse input)\n\nreadiness: not_requested (document_load, 351 ms); only the stated condition was checked, not general app readiness. Re-observe with browser_snapshot before repeating a non-idempotent action.\npage after the action (earlier indices are no longer valid):\nGitHub · Change is constant. GitHub keeps you ah…"
     },
     {
       "agent": "agent-1",
