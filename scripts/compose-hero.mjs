@@ -45,9 +45,9 @@
 // every encode succeeded within budget, so a failed run leaves the previous take intact.
 // Requires macOS (swift, CoreText), ffmpeg (libvpx-vp9, libx264) and cwebp, found on PATH
 // (else /opt/homebrew/bin).
-// Writes <out-dir>/hero-take.json = { durationMs, speed, startedAt } (durationMs and speed
-// are read by build-hero-replay.mjs for the caption's speed bracket, and by site-check;
-// startedAt is frames.json's). Prints { durationMs, speed, bytes: { webm, mp4, webp } }.
+// Writes <out-dir>/hero-take.json = { durationMs, speed, startedAt, width, height }, read by
+// build-hero-replay.mjs (the caption's speed bracket and date, the <video>'s size) and by
+// site-check; startedAt is frames.json's, width and height the canvas's. Prints { durationMs, speed, bytes: { webm, mp4, webp } }.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
@@ -493,7 +493,7 @@ export async function compose(opts) {
     bytes.webm = await encode("vp9", master, path.join(stage, "hero-take.webm"), durationS, opts.maxBytes, work);
     bytes.mp4 = await encode("h264", master, path.join(stage, "hero-take.mp4"), durationS, opts.maxBytes, work);
     bytes.webp = await poster(master, path.join(stage, "hero-take.webp"), work);
-    await writeFile(path.join(stage, "hero-take.json"), `${JSON.stringify({ durationMs: realMs, speed, startedAt: frames.startedAt ?? null })}\n`);
+    await writeFile(path.join(stage, "hero-take.json"), `${JSON.stringify({ durationMs: realMs, speed, startedAt: frames.startedAt ?? null, width: CANVAS.w, height: CANVAS.h })}\n`);
     // every output exists and fits: only now replace the previous take
     await mkdir(opts.outDir, { recursive: true });
     for (const name of OUTPUTS) await rename(path.join(stage, name), path.join(opts.outDir, name));

@@ -226,7 +226,7 @@ try {
   const mp4 = readFileSync(path.join(a.out, "hero-take.mp4"));
   assert.ok(mp4.indexOf("moov") < mp4.indexOf("mdat"));
   // hero-take.json carries the capture start
-  assert.deepEqual(JSON.parse(readFileSync(path.join(a.out, "hero-take.json"), "utf8")), { durationMs: 40000, speed: 1, startedAt: "2026-01-02T03:04:05.000Z" });
+  assert.deepEqual(JSON.parse(readFileSync(path.join(a.out, "hero-take.json"), "utf8")), { durationMs: 40000, speed: 1, startedAt: "2026-01-02T03:04:05.000Z", width: 1920, height: 900 });
   // TextEdit pane (x 1280.., y 452..852): orange while captured, closed (dark) at the end
   const mp4A = path.join(a.out, "hero-take.mp4");
   assert.ok(isOrange(regionColor(mp4A, 12, 1300, 470)), `textedit at 12 s: ${regionColor(mp4A, 12, 1300, 470)}`);

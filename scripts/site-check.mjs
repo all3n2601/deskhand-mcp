@@ -28,14 +28,22 @@ const AREAS = ['See', 'Act', 'Clipboard', 'Browser', 'File picker'];
 const MAX_BYTES = 400_000;
 const SECTION_IDS = ['top', 'steps', 'how', 'live', 'why', 'tools', 'measurements', 'install', 'faq', 'limits', 'try', 'credits'];
 const HOOK_IDS = ['hero-shots', 'transcript', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'feature-tabs', 'theme-toggle'];
-// The hero film: its caption, word for word. When the take was sped up, a bracket
-// " [N× speed.]" follows, N from img/hero-take.json (written by compose-hero.mjs).
-const FILM_CAPTION = 'A real Claude session in T3 Code driving Deskhand, filmed window by window on 10 December 2026. The browser is a throwaway profile; nothing on screen was staged.';
+// The hero film: its caption, word for word, dated (UTC) from img/hero-take.json's
+// startedAt. When the take was sped up, a bracket " [N× speed.]" follows, N from
+// img/hero-take.json (written by compose-hero.mjs).
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const utcDay = (iso) => { const d = new Date(iso); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; };
+const FILM_CAPTION_ON = (date) => `A real Claude session in T3 Code driving Deskhand, filmed window by window on ${date}. The browser is a throwaway profile; nothing on screen was staged.`;
 const FILM_BRACKET = / \[\d+(\.\d)?× speed\.\]$/;
+// The film's text alternative: a <details> under the video listing the take's
+// calls in order, from hero-take.transcript.json.
+const FILM_CALLS = 'hero-take.transcript.json';
+const FILM_CALLS_SUMMARY = 'What happens in the film';
 // The page's total (docs/site without these two files), each video file, and the poster.
 const FILM_VIDEOS = ['img/hero-take.webm', 'img/hero-take.mp4'];
 const FILM_POSTER = 'img/hero-take.webp';
 const FILM_JSON = 'img/hero-take.json';
+const FILM_JSON_KEYS = ['durationMs', 'speed', 'startedAt', 'width', 'height'];
 const FILM_VIDEO_MAX = 1_500_000;
 const FILM_POSTER_MAX = 40_000;
 const FILM_MISSING = 'hero-take.* missing: film the take (Task 5)';
@@ -110,6 +118,7 @@ const OPTIONAL_FILES = [
       ['the tab semantics added at init: role "tabpanel" with aria-labelledby', /setAttribute\('role',\s*'tabpanel'\)[\s\S]*setAttribute\('aria-labelledby'/],
       ['the tab semantics added at init: aria-selected and a roving tabindex', /setAttribute\('aria-selected'[\s\S]*\.tabIndex\s*=/],
       ['a clamped counter progress (Math.max(0, ...)) so it can never print -0', /Math\.max\(0,\s*Math\.min\(/],
+      ['a Save-Data check (navigator.connection.saveData) that starts the videos paused: poster and Play, no autoplay', /const\s+saveData\s*=\s*!!\(navigator\.connection\s*&&\s*navigator\.connection\.saveData\)[\s\S]*paused:\s*saveData\b/],
       ['a reveal-ready class added only inside a try with a catch that shows every reveal', /try\s*\{[\s\S]*observe\([\s\S]*classList\.add\('reveal-ready'\)[\s\S]*\}\s*catch[\s\S]*classList\.remove\('reveal-ready'\)/],
     ],
   },
@@ -406,10 +415,11 @@ if (existsSync(gen)) {
 const generated = (start, end) => raw.split(start)[1]?.split(end)[0];
 
 // hero: a film of a real Claude session. compose-hero.mjs writes the two video
-// files, the poster and img/hero-take.json ({ durationMs, speed }); the figure is
-// written from hero-take.json by scripts/build-hero-replay.mjs. The video is muted,
-// inline, not preloaded and has no autoplay attribute: site.js plays it while it is
-// in view, never with reduced motion; without script the native controls stay.
+// files, the poster and img/hero-take.json ({ durationMs, speed, startedAt, width,
+// height }); the figure is written from it and from hero-take.transcript.json (the
+// take's calls) by scripts/build-hero-replay.mjs. The video is muted, inline, not
+// preloaded and has no autoplay attribute: site.js plays it while it is in view,
+// never with reduced motion or Save-Data; without script the native controls stay.
 {
   const shots = elementById(html, 'hero-shots');
   const shotsHtml = shots ? shots.inner : '';
@@ -421,8 +431,10 @@ const generated = (start, end) => raw.split(start)[1]?.split(end)[0];
     try { take = JSON.parse(readFileSync(join(siteDir, FILM_JSON), 'utf8')); } catch (e) { check(false, `${FILM_JSON} does not parse: ${e.message}`); }
   }
   if (take) {
-    check(sameKeys(take, ['durationMs', 'speed']), `${FILM_JSON} must be exactly { durationMs, speed }`);
+    check(sameKeys(take, FILM_JSON_KEYS), `${FILM_JSON} must be exactly { ${FILM_JSON_KEYS.join(', ')} }`);
     check(Number.isFinite(take.durationMs) && take.durationMs > 0, `${FILM_JSON} durationMs must be a positive number of milliseconds`);
+    check(typeof take.startedAt === 'string' && !Number.isNaN(Date.parse(take.startedAt)), `${FILM_JSON} startedAt must be an ISO date-time (the caption's date comes from it)`);
+    check(Number.isInteger(take.width) && take.width > 0 && Number.isInteger(take.height) && take.height > 0, `${FILM_JSON} width and height must be positive integers (the video's size in pixels)`);
     try {
       const { computeSpeed } = await import(join(root, 'scripts', 'compose-hero.mjs'));
       const want = Number.isFinite(take.durationMs) ? computeSpeed(take.durationMs).speed : NaN;
@@ -452,7 +464,7 @@ const generated = (start, end) => raw.split(start)[1]?.split(end)[0];
     check(a.poster === FILM_POSTER, `the hero <video> poster must be ${FILM_POSTER}`);
     check('muted' in a && 'playsinline' in a, 'the hero <video> must be muted and playsinline');
     check('controls' in a, 'the hero <video> must keep native controls in the HTML (site.js swaps them for the Pause button)');
-    check(a.width === '1600' && a.height === '900', 'the hero <video> must be width="1600" height="900"');
+    if (take) check(a.width === String(take.width) && a.height === String(take.height), `the hero <video> must be width="${take.width}" height="${take.height}" (from ${FILM_JSON})`);
     check(a.src === undefined, 'the hero <video> takes its files from <source> children, not src');
     const body = /^[\s\S]*?<\/video>/i.exec(shotsHtml.slice(v.index))?.[0] ?? '';
     const sources = openTags(body, 'source').map((t) => [t.attrs.src, t.attrs.type]);
@@ -464,11 +476,35 @@ const generated = (start, end) => raw.split(start)[1]?.split(end)[0];
   const cap = /<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/.exec(shotsHtml);
   const text = cap ? collapse(textOf(cap[1])) : '';
   const bracket = FILM_BRACKET.exec(text);
-  const exact = text === FILM_CAPTION || (!!bracket && text === FILM_CAPTION + bracket[0]);
-  check(exact, `the hero caption must read exactly: ${FILM_CAPTION} (followed by " [N× speed.]" only when the take was sped up)`);
-  if (take && Number.isFinite(take.speed)) {
-    const want = take.speed > 1 ? `${FILM_CAPTION} [${take.speed.toFixed(1)}× speed.]` : FILM_CAPTION;
+  const filmed = take && typeof take.startedAt === 'string' && !Number.isNaN(Date.parse(take.startedAt)) ? FILM_CAPTION_ON(utcDay(take.startedAt)) : null;
+  if (filmed) {
+    const exact = text === filmed || (!!bracket && text === filmed + bracket[0]);
+    check(exact, `the hero caption must read exactly: ${filmed} (followed by " [N× speed.]" only when the take was sped up)`);
+  } else check(false, `the hero caption's date needs ${FILM_JSON} startedAt`);
+  if (filmed && Number.isFinite(take.speed)) {
+    const want = take.speed > 1 ? `${filmed} [${take.speed.toFixed(1)}× speed.]` : filmed;
     check(text === want, `the hero caption must match ${FILM_JSON} (speed ${take.speed}): ${want}`);
+  }
+
+  // the text alternative (WCAG 1.2.1): every call of the take, in order, with its time in the film
+  let calls = null;
+  if (existsSync(join(siteDir, FILM_CALLS))) {
+    try { calls = JSON.parse(readFileSync(join(siteDir, FILM_CALLS), 'utf8')); } catch (e) { check(false, `${FILM_CALLS} does not parse: ${e.message}`); }
+  } else check(false, `docs/site/${FILM_CALLS} is missing (the take's calls, for the film's text alternative)`);
+  if (calls) {
+    check(sameKeys(calls, ['startedAt', 'filmStartMs', 'filmEndMs', 'calls']), `${FILM_CALLS} must be exactly { startedAt, filmStartMs, filmEndMs, calls }`);
+    check(Number.isFinite(calls.filmStartMs) && Number.isFinite(calls.filmEndMs) && calls.filmEndMs > calls.filmStartMs, `${FILM_CALLS} needs filmStartMs < filmEndMs`);
+    check(Array.isArray(calls.calls) && calls.calls.length > 0 && calls.calls.every((c) => Number.isFinite(c.ms) && typeof c.tool === 'string' && typeof c.summary === 'string'), `${FILM_CALLS} calls must be [{ ms, tool, summary }]`);
+    check(!take || calls.startedAt === take.startedAt, `${FILM_CALLS} startedAt must match ${FILM_JSON} (same take)`);
+  }
+  const det = /<details\b[^>]*>([\s\S]*?)<\/details>/.exec(shotsHtml);
+  const detSummary = det ? /<summary\b[^>]*>([\s\S]*?)<\/summary>/.exec(det[1]) : null;
+  check(!!detSummary && collapse(textOf(detSummary[1])) === FILM_CALLS_SUMMARY, `#hero-shots needs a <details> with the summary "${FILM_CALLS_SUMMARY}"`);
+  check(!!det && det.index > shotsHtml.indexOf('</video>') && det.index < shotsHtml.search(/<figcaption\b/), 'the film\'s <details> must come right under the video, before the caption');
+  if (det && calls && Array.isArray(calls.calls)) {
+    const items = [...det[1].matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map((m) => collapse(textOf(m[1])));
+    const tools = items.map((t) => /^\d\d:\d\d (\S+) — /.exec(t)?.[1]);
+    check(JSON.stringify(tools) === JSON.stringify(calls.calls.map((c) => c.tool)), `the film's <details> must list every call's tool in order as "mm:ss tool — summary" (${calls.calls.length} calls in ${FILM_CALLS}, found ${items.length})`);
   }
   check(/<button\b[^>]*\sclass="vid-toggle"[^>]*>\s*Pause\s*<\/button>/.test(shotsHtml), 'the hero needs a .vid-toggle Pause button');
   check(!/\sdata-step=/.test(shotsHtml), 'the step-by-step transcript must not be inside the hero');
@@ -476,7 +512,7 @@ const generated = (start, end) => raw.split(start)[1]?.split(end)[0];
   if (generator) {
     const block = generated(generator.FILM_START, generator.FILM_END);
     check(block !== undefined, `index.html needs the ${generator.FILM_START} ... ${generator.FILM_END} block`);
-    check(block !== undefined && block === generator.renderHeroFilm(take), 'the hero film markup is stale: run node scripts/build-hero-replay.mjs');
+    check(block !== undefined && block === generator.renderHeroFilm(take, calls), 'the hero film markup is stale: run node scripts/build-hero-replay.mjs');
   }
 }
 
@@ -757,7 +793,10 @@ const generated = (start, end) => raw.split(start)[1]?.split(end)[0];
 
 // size, and the files later tasks add
 {
-  // the page's own weight: everything except the two hero video files, which load only on play
+  // the page's own weight: everything except the two hero video files, which are
+  // budgeted on their own (FILM_VIDEO_MAX each). preload="none" keeps them out of the
+  // HTML's load, but they are not "load only on play": site.js plays the film while
+  // it is in view (on load, for the hero) unless reduced motion or Save-Data is on.
   const films = FILM_VIDEOS.map((p) => join(siteDir, p)).filter((p) => existsSync(p)).reduce((n, p) => n + statSync(p).size, 0);
   const size = dirSize(siteDir) - films;
   check(size <= MAX_BYTES, `docs/site without the hero video files is ${size} bytes; must be at most ${MAX_BYTES}`);

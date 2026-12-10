@@ -80,7 +80,7 @@
               <div class="depth-layer depth-lattice" data-depth="0.32" data-tilt="4" aria-hidden="true"></div>
               <div class="depth-layer depth-lamp" data-depth="0.26" data-tilt="6" aria-hidden="true"></div>
               <div class="film-frame">
-                <video poster="img/hero-take.webp" width="1600" height="900" muted loop playsinline controls preload="none" aria-label="Film of a Claude session in T3 Code calling Deskhand tools: the chat on the left; on the right the agent's background browser tab above the TextEdit window. The tool calls are captioned along the bottom.">
+                <video poster="img/hero-take.webp" width="1920" height="900" muted loop playsinline controls preload="none" aria-label="Film of a Claude session in T3 Code calling Deskhand tools: the chat on the left; on the right the agent's background browser tab above the TextEdit window. The tool calls are captioned along the bottom.">
                   <source src="img/hero-take.webm" type="video/webm">
                   <source src="img/hero-take.mp4" type="video/mp4">
                 </video>
@@ -88,9 +88,33 @@
             </div>
             <div class="film-foot">
               <div class="vid-bar"><button type="button" class="vid-toggle" data-paused="false" data-name="the film" aria-label="Pause the film">Pause</button></div>
-              <p class="film-length">Real length: 1 min 23 s.</p>
+              <p class="film-length">Real length: 44 s.</p>
             </div>
-            <figcaption class="fig">A real Claude session in T3 Code driving Deskhand, filmed window by window on 10 December 2026. The browser is a throwaway profile; nothing on screen was staged. [2.8× speed.]</figcaption>
+            <details class="evidence film-calls"><summary>What happens in the film</summary><ol>
+<li>00:06 browser_open_tab — agent-1 · github.com/all3n2601/deskhand-mcp</li>
+<li>00:06 browser_open_tab — agent-2 · modelcontextprotocol.io/introduction</li>
+<li>00:07 browser_open_tab — agent-3 · npmjs.com/package/deskhand-mcp</li>
+<li>00:09 browser_read — agent-1 · tab 1</li>
+<li>00:10 browser_read — agent-2 · tab 2</li>
+<li>00:10 browser_read — agent-3 · tab 3</li>
+<li>00:12 open_app — TextEdit, in the background</li>
+<li>00:13 list_windows — TextEdit · only the Open panel, no documents</li>
+<li>00:15 menu_action — File &gt; New</li>
+<li>00:16 get_app_state — find the text area</li>
+<li>00:19 type_text — three lines, one per page</li>
+<li>00:20 read_text — 263 characters, all three lines as typed</li>
+<li>00:24 menu_action — File &gt; Close · disabled in the background</li>
+<li>00:25 get_app_state — find the window's close button</li>
+<li>00:27 list_windows — macOS suggested a title; still the same document</li>
+<li>00:29 get_app_state — search the text · 1 match</li>
+<li>00:32 click — close button · save sheet opens</li>
+<li>00:34 click — Delete · document closed unsaved</li>
+<li>00:36 list_windows — TextEdit · no windows left</li>
+<li>00:36 browser_close_all_tabs — agent-1</li>
+<li>00:36 browser_close_all_tabs — agent-2</li>
+<li>00:37 browser_close_all_tabs — agent-3</li>
+            </ol></details>
+            <figcaption class="fig">A real Claude session in T3 Code driving Deskhand, filmed window by window on 10 December 2026. The browser is a throwaway profile; nothing on screen was staged.</figcaption>
           </figure>
           <!-- hero-film:end -->
         </div>

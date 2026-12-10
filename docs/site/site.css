@@ -768,7 +768,7 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
    The figure is generated from img/hero-take.json by scripts/build-hero-replay.mjs.
    The footage is the windows themselves (T3, the agent's tab, TextEdit), composed
    side by side; this frame only rounds and lights it. site.js (initVideos) plays it
-   in view unless reduced motion is on, and swaps the native controls for the
+   in view unless reduced motion or Save-Data is on, and swaps the native controls for the
    .vid-toggle button. */
 
 .depth.depth-film { aspect-ratio: auto; perspective: none; }
@@ -785,7 +785,7 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
   background: #0b0d10;
   box-shadow: var(--shadow-lg), 0 0 0 1px color-mix(in srgb, var(--lamp) 18%, transparent), 0 0 60px -20px var(--lamp-glow);
 }
-.film-frame video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #0b0d10; }
+.film-frame video { display: block; width: 100%; height: auto; background: #0b0d10; }
 .film-foot {
   position: relative;
   z-index: 3;
@@ -798,6 +798,7 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 }
 html.js .film-foot .vid-bar { margin-top: 0; }
 .film-length { color: var(--faint); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.film-calls { position: relative; z-index: 3; }
 
 /* ---------- step by step: a static transcript of a real recorded run ----------
    The markup is generated from replay.json by scripts/build-hero-replay.mjs. It
@@ -1425,7 +1426,7 @@ h3, h4 { font-family: var(--font-head); font-weight: 600; font-synthesis: none; 
 }
 .evidence[open] summary::before { transform: rotate(45deg) translate(-1px, -1px); }
 .evidence summary:hover { color: var(--fg); }
-.evidence > p {
+.evidence > p, .film-calls ol {
   margin: 0.15rem 0 0.6rem;
   padding-left: 0.95rem;
   border-left: 1px solid var(--line-2);

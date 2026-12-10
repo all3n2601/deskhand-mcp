@@ -694,10 +694,12 @@ function initDepth(root) {
 
 function initVideos(root) {
   const toggles = Array.from(root.querySelectorAll('.vid-toggle'));
+  // Save-Data: nothing plays on its own; the poster stays until Play
+  const saveData = !!(navigator.connection && navigator.connection.saveData);
   const groups = toggles.map((button) => {
     const figure = button.closest('figure');
     const name = button.getAttribute('data-name') || 'the recordings';
-    return { button, name, bar: button.parentElement, videos: figure ? Array.from(figure.querySelectorAll('video')) : [], paused: false };
+    return { button, name, bar: button.parentElement, videos: figure ? Array.from(figure.querySelectorAll('video')) : [], paused: saveData };
   }).filter((g) => g.videos.length);
   if (!groups.length) return;
   const query = motionQuery();
