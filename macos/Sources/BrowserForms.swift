@@ -214,7 +214,7 @@ func toolBrowserFormSnapshot(_ args: [String: Any]) -> String {
         let describe: ([String: Any]) -> String = { payload in
             var line = describeReadiness(payload) + describeFormSnapshot(payload)
             if let snapshot = payload["snapshot"] as? [String: Any] {
-                line += "\n\npage after the action (earlier indices are no longer valid):\n" + describeSnapshot(snapshot)
+                line += "\n\npage after the action (a number stays valid until it is reported gone):\n" + describeSnapshot(snapshot)
             }
             return line
         }
