@@ -248,13 +248,22 @@ func toolDrag(_ args: [String: Any]) -> String {
 /// so the default is to stop and let the human type it. Operator-style agents
 /// take the same line and hand control back at password prompts.
 ///
+/// A field the last snapshot listed as a password field counts as one, and
+/// a field whose role cannot be read is refused rather than assumed safe.
+/// `id` is an element id, or a description such as "the field that has focus".
+///
 /// Set `COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1` to opt out.
 func refuseSecureFieldInput(_ element: AXUIElement, _ id: String) -> String? {
-    guard refusesSecureInput(
-        role: axString(element, kAXRoleAttribute as String) ?? "",
+    switch secureInputDecision(
+        role: axString(element, kAXRoleAttribute as String),
         subrole: axString(element, kAXSubroleAttribute as String),
-        allowed: Identity.current.tunable("ALLOW_SECURE_FIELD_INPUT") == "1")
-    else { return nil }
+        listedSecure: Registry.listedSecure(id),
+        allowed: secureFieldInputAllowed())
+    {
+    case .allow: return nil
+    case .refuseUnconfirmed: return unconfirmedSecureFieldRefusal(id)
+    case .handBack: break
+    }
 
     // Hand back rather than just refusing. Operator-class agents solve password
     // prompts by pausing and giving the human the keyboard — the credential is
@@ -276,6 +285,24 @@ func refuseSecureFieldInput(_ element: AXUIElement, _ id: String) -> String? {
         + "deliberately not routed through the model. Tell the user it is ready, wait for them to "
         + "say they are done, then continue — do not retry this call. "
         + "(COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1 lets the agent type throwaway credentials.)"
+}
+
+/// COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1: the user lets the agent type into password fields.
+func secureFieldInputAllowed() -> Bool {
+    Identity.current.tunable("ALLOW_SECURE_FIELD_INPUT") == "1"
+}
+
+/// Refuse to type when the element that has keyboard focus in `pid` is a
+/// password field (or cannot be confirmed not to be one), whatever element_id
+/// named: keys land where focus is.
+func refuseFocusedSecureFieldInput(pid: pid_t) -> String? {
+    let focused = axElement(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as String)
+    let facts = focused.map {
+        (role: axString($0, kAXRoleAttribute as String), subrole: axString($0, kAXSubroleAttribute as String))
+    }
+    guard let focused, focusedFieldDecision(focused: facts, allowed: secureFieldInputAllowed()) != .allow
+    else { return nil }
+    return refuseSecureFieldInput(focused, "the field that has focus")
 }
 
 func toolSetValue(_ args: [String: Any]) -> String {

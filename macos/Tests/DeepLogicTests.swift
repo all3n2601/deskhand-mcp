@@ -606,12 +606,43 @@ private func facts(_ role: String, subrole: String? = nil, description: String? 
 @Test func refusesInputIntoBothKindsOfPasswordField() {
     // NSSecureTextField reports AXTextField with the subrole AXSecureTextField
     // (checked live against an AppKit window); only the role was checked before.
-    #expect(refusesSecureInput(role: "AXTextField", subrole: "AXSecureTextField", allowed: false))
-    #expect(refusesSecureInput(role: "AXSecureTextField", subrole: nil, allowed: false))
-    #expect(!refusesSecureInput(role: "AXTextField", subrole: nil, allowed: false))
-    #expect(!refusesSecureInput(role: "AXTextArea", subrole: nil, allowed: false))
+    #expect(secureInputDecision(role: "AXTextField", subrole: "AXSecureTextField", listedSecure: false, allowed: false) == .handBack)
+    #expect(secureInputDecision(role: "AXSecureTextField", subrole: nil, listedSecure: false, allowed: false) == .handBack)
+    #expect(secureInputDecision(role: "AXTextField", subrole: nil, listedSecure: false, allowed: false) == .allow)
+    #expect(secureInputDecision(role: "AXTextArea", subrole: nil, listedSecure: false, allowed: false) == .allow)
     // COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1 lets the agent type throwaway credentials.
-    #expect(!refusesSecureInput(role: "AXTextField", subrole: "AXSecureTextField", allowed: true))
+    #expect(secureInputDecision(role: "AXTextField", subrole: "AXSecureTextField", listedSecure: false, allowed: true) == .allow)
+}
+
+@Test func refusesInputWhenTheRoleCannotBeRead() {
+    // A role that could not be read says nothing about a password field: fail closed.
+    for role in [nil, "", "AXUnknown"] as [String?] {
+        #expect(secureInputDecision(role: role, subrole: nil, listedSecure: false, allowed: false) == .refuseUnconfirmed)
+        // The opt-in covers password fields, so it covers not knowing too.
+        #expect(secureInputDecision(role: role, subrole: nil, listedSecure: false, allowed: true) == .allow)
+    }
+    // A readable subrole that says password is still a password field.
+    #expect(secureInputDecision(role: nil, subrole: "AXSecureTextField", listedSecure: false, allowed: false) == .handBack)
+    let message = unconfirmedSecureFieldRefusal("e7")
+    #expect(message.hasPrefix("error: "))
+    #expect(message.contains("could not confirm that e7 is not a password field"))
+    #expect(message.contains("try again"))
+}
+
+@Test func refusesInputIntoAFieldTheSnapshotListedAsAPassword() {
+    // The last get_app_state saw a password field; now it reads as plain text.
+    #expect(secureInputDecision(role: "AXTextField", subrole: nil, listedSecure: true, allowed: false) == .handBack)
+    #expect(secureInputDecision(role: "AXTextField", subrole: nil, listedSecure: true, allowed: true) == .allow)
+}
+
+@Test func typingChecksTheFieldThatActuallyHasFocus() {
+    // No focused element reported: nothing to judge, the keys go to the app.
+    #expect(focusedFieldDecision(focused: nil, allowed: false) == .allow)
+    #expect(focusedFieldDecision(focused: (role: "AXTextArea", subrole: nil), allowed: false) == .allow)
+    #expect(focusedFieldDecision(focused: (role: "AXTextField", subrole: "AXSecureTextField"), allowed: false) == .handBack)
+    #expect(focusedFieldDecision(focused: (role: "AXSecureTextField", subrole: nil), allowed: true) == .allow)
+    // A focused element whose role cannot be read is not assumed safe.
+    #expect(focusedFieldDecision(focused: (role: nil, subrole: nil), allowed: false) == .refuseUnconfirmed)
 }
 
 // MARK: - read_text
@@ -658,9 +689,19 @@ func readTextRefusesBadArguments(args: [String: Any], message: String) {
 
 @Test func readTextRefusesPasswordFields() {
     for (role, subrole) in [("AXSecureTextField", nil), ("AXTextField", "AXSecureTextField")] as [(String, String?)] {
-        let refusal = readTextRefusal(id: "e4", role: role, subrole: subrole)
+        let refusal = readTextRefusal(id: "e4", role: role, subrole: subrole, listedSecure: false)
         #expect(refusal?.contains("e4 is a password field") == true, "\(refusal ?? "nil")")
         #expect(refusal.map(errorCode) == "unsupported")
     }
-    #expect(readTextRefusal(id: "e4", role: "AXTextArea", subrole: nil) == nil)
+    #expect(readTextRefusal(id: "e4", role: "AXTextArea", subrole: nil, listedSecure: false) == nil)
+    // Listed as a password field by the last snapshot: refused even if it now reads otherwise.
+    #expect(readTextRefusal(id: "e4", role: "AXTextField", subrole: nil, listedSecure: true)?
+        .contains("e4 is a password field") == true)
+}
+
+@Test func readTextRefusesWhenTheRoleCannotBeRead() {
+    for role in [nil, "", "AXUnknown"] as [String?] {
+        let refusal = readTextRefusal(id: "e4", role: role, subrole: nil, listedSecure: false)
+        #expect(refusal?.contains("could not confirm that e4 is not a password field") == true, "\(refusal ?? "nil")")
+    }
 }

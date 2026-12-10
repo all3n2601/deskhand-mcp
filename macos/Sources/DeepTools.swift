@@ -97,10 +97,14 @@ func toolReadText(_ args: [String: Any]) -> String {
     case .failure(let message): return message
     case .success(let fresh): el = fresh
     }
-    let role = axString(el, kAXRoleAttribute as String) ?? "AXUnknown"
-    if let refusal = readTextRefusal(id: id, role: role, subrole: axString(el, kAXSubroleAttribute as String)) {
+    let readRole = axString(el, kAXRoleAttribute as String)
+    if let refusal = readTextRefusal(
+        id: id, role: readRole, subrole: axString(el, kAXSubroleAttribute as String),
+        listedSecure: Registry.listedSecure(id))
+    {
         return refusal
     }
+    let role = readRole ?? "AXUnknown"
 
     // A page through AXStringForRange, so a long document is not copied whole.
     if let total = axCopy(el, kAXNumberOfCharactersAttribute as String) as? Int, total >= 0 {

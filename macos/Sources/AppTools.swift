@@ -561,6 +561,9 @@ func toolTypeText(_ args: [String: Any]) -> String {
     {
         return "error: cannot type: \(refusal)"
     }
+    // Keys land wherever focus is, which may not be the field element_id
+    // named (or, without one, may be a password field).
+    if let refusal = refuseFocusedSecureFieldInput(pid: pid) { return refusal }
     // A field that exposes its value (and is not a password field) can be
     // read back cheaply; a mismatch is reported, not failed, since autocorrect
     // and formatters legitimately change what arrives.

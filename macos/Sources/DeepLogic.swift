@@ -599,10 +599,47 @@ func isSecureField(role: String, subrole: String?) -> Bool {
     role == "AXSecureTextField" || subrole == "AXSecureTextField"
 }
 
-/// Whether type_text, set_value and edit_text must hand a field to the user
-/// instead of writing into it. `allowed` is COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1.
-func refusesSecureInput(role: String, subrole: String?, allowed: Bool) -> Bool {
-    !allowed && isSecureField(role: role, subrole: subrole)
+/// Whether an element's role could not be read: nil, empty, or the
+/// placeholder the tools use for a role an app did not answer with.
+func isUnreadableRole(_ role: String?) -> Bool {
+    guard let role else { return true }
+    return role.isEmpty || role == "AXUnknown"
+}
+
+/// What type_text, set_value and edit_text do with a field before writing.
+enum SecureInputDecision: Equatable {
+    /// Not a password field (or the user opted in): write.
+    case allow
+    /// A password field: give it to the user to type into.
+    case handBack
+    /// Its role could not be read, so it may be a password field: refuse.
+    case refuseUnconfirmed
+}
+
+/// Whether a field may be written into. A password field is handed to the
+/// user; so is one the last snapshot listed as a password field
+/// (`listedSecure`), whatever it reads as now. A field whose role cannot be
+/// read is refused rather than assumed safe. `allowed` is
+/// COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1, which lets all of these through.
+func secureInputDecision(role: String?, subrole: String?, listedSecure: Bool, allowed: Bool) -> SecureInputDecision {
+    if allowed { return .allow }
+    if listedSecure || isSecureField(role: role ?? "", subrole: subrole) { return .handBack }
+    return isUnreadableRole(role) ? .refuseUnconfirmed : .allow
+}
+
+/// The same decision for the element that actually has keyboard focus in the
+/// target app when type_text sends its keys: the element named by
+/// element_id may not be where the keys land. An app that reports no focused
+/// element leaves nothing to judge.
+func focusedFieldDecision(focused: (role: String?, subrole: String?)?, allowed: Bool) -> SecureInputDecision {
+    guard let focused else { return .allow }
+    return secureInputDecision(role: focused.role, subrole: focused.subrole, listedSecure: false, allowed: allowed)
+}
+
+/// The refusal for a field whose role could not be read.
+func unconfirmedSecureFieldRefusal(_ what: String) -> String {
+    "error: could not confirm that \(what) is not a password field (its accessibility role could not be read), "
+        + "so nothing was written; try again"
 }
 
 // MARK: - read_text
@@ -674,8 +711,14 @@ func readTextFromValue(id: String, role: String, value: String, _ plan: ReadText
 }
 
 /// read_text never reads a password field, whatever
-/// COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says: that flag is about typing.
-func readTextRefusal(id: String, role: String, subrole: String?) -> String? {
-    guard isSecureField(role: role, subrole: subrole) else { return nil }
-    return "error: unsupported: \(id) is a password field, and read_text never reads one"
+/// COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says: that flag is about typing. A
+/// field the last snapshot listed as one counts, and so does a field whose
+/// role cannot be read.
+func readTextRefusal(id: String, role: String?, subrole: String?, listedSecure: Bool) -> String? {
+    if listedSecure || isSecureField(role: role ?? "", subrole: subrole) {
+        return "error: unsupported: \(id) is a password field, and read_text never reads one"
+    }
+    guard isUnreadableRole(role) else { return nil }
+    return "error: could not confirm that \(id) is not a password field (its accessibility role could not be read), "
+        + "so it was not read; try again"
 }
