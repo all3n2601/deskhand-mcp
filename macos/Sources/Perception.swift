@@ -20,8 +20,12 @@ struct AXFacts {
     var frame: CGRect?
     var children: [AXUIElement]
 
-    /// The text a person would call this element by.
-    var label: String? { title ?? description ?? value }
+    /// A password field: its value is never printed, matched or excerpted.
+    var isSecure: Bool { isSecureField(role: role, subrole: subrole) }
+
+    /// The text a person would call this element by. A password field's
+    /// value never stands in for a missing title.
+    var label: String? { title ?? description ?? (isSecure ? nil : value) }
 }
 
 let factAttributes: [String] = [
@@ -192,6 +196,25 @@ let windowControlSubroles: Set<String> = [
     "AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton",
 ]
 
+/// What an element's outline line says after its id: role, label, value and
+/// whether it is disabled. `query` is get_app_state's filter.
+func outlineBody(_ facts: AXFacts, query: String?) -> String {
+    let label = facts.label
+    var body = facts.role.replacingOccurrences(of: "AX", with: "")
+    // With a query, long text is shown around its match (see `excerpt`), so
+    // the printed line contains what the filter looks for.
+    if let l = label { body += " \"\(excerpt(l, around: query, limit: 120))\"" }
+    // Show the current contents whenever they are not already the label.
+    // Fields commonly label themselves with AXDescription ("Address and
+    // search bar") and keep the typed text in AXValue, so gating this on
+    // AXTitle hid what the field actually contains. Never a password's.
+    if !facts.isSecure, let v = facts.value, v != label {
+        body += " value=\"\(excerpt(v, around: query, limit: 80))\""
+    }
+    if facts.enabled == false { body += " (disabled)" }
+    return body
+}
+
 /// One read of a window into outline lines. Every interactive element is
 /// registered while walking; what gets printed is decided afterwards (a dialog
 /// narrows it), so ids stay stable either way.
@@ -220,10 +243,14 @@ final class OutlineWalk {
     /// Web areas, whose pages post their notifications there and not on the app.
     var webAreas: [AXUIElement] = []
 
-    init(maxDepth: Int, budget: Int, offscreen: Bool) {
+    /// get_app_state's `query`: long text is shown around its match.
+    let query: String?
+
+    init(maxDepth: Int, budget: Int, offscreen: Bool, query: String? = nil) {
         self.maxDepth = maxDepth
         self.budget = budget
         self.offscreen = offscreen
+        self.query = query
     }
 
     func walk(_ el: AXUIElement, depth: Int, clip: CGRect?) {
@@ -260,23 +287,15 @@ final class OutlineWalk {
             let id = isInteractive ? Registry.add(el, facts) : nil
             var parts = ["\(String(repeating: "  ", count: depth))"]
             parts.append(id.map { "[\($0)] " } ?? "     ")
-            let shortRole = role.replacingOccurrences(of: "AX", with: "")
-            var body = shortRole
-            if let l = label { body += " \"\(truncate(l, 120))\"" }
-            // Show the current contents whenever they are not already the label.
-            // Fields commonly label themselves with AXDescription ("Address and
-            // search bar") and keep the typed text in AXValue, so gating this on
-            // AXTitle hid what the field actually contains.
-            if let v = facts.value, v != label {
-                body += " value=\"\(truncate(v, 80))\""
-            }
-            if facts.enabled == false { body += " (disabled)" }
+            let body = outlineBody(facts, query: query)
             parts.append(body)
             if facts.focused == true { parts.append(" (focused)") }
             lines.append(parts.joined())
             budget -= 1
             if let frame = facts.frame {
-                for text in [label, facts.value].compactMap({ $0 }) { labelled.append((frame, text)) }
+                for text in [label, facts.isSecure ? nil : facts.value].compactMap({ $0 }) {
+                    labelled.append((frame, text))
+                }
             }
             if !rowFolds.isEmpty {
                 let line = lines.count - 1
@@ -284,7 +303,7 @@ final class OutlineWalk {
                     rowFolds[rowFolds.count - 1].foldable = false
                 } else if id == nil, role == "AXStaticText", let l = label, facts.value == nil || facts.value == l {
                     // Plain text reads as itself.
-                    rowFolds[rowFolds.count - 1].segments[line] = "\"\(truncate(l, 120))\""
+                    rowFolds[rowFolds.count - 1].segments[line] = "\"\(excerpt(l, around: query, limit: 120))\""
                 } else if !(role == "AXCell" && label == nil && facts.value == nil) {
                     // An empty cell is only a box around the rest; the row is what to click.
                     // `(focused)` is left out: Finder marks every cell of a focused list focused.

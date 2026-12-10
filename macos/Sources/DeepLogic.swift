@@ -548,3 +548,51 @@ func editTarget(_ mode: EditMode, current: String, text: String) -> String {
     case .clear: return ""
     }
 }
+
+// MARK: - outline text matching and excerpts
+
+/// Line breaks as spaces, one scalar for one, so a query can span a break and
+/// what is printed reads as one line.
+func flattenLines(_ text: String) -> String {
+    String(String.UnicodeScalarView(text.unicodeScalars.map { $0 == "\n" || $0 == "\r" ? " " : $0 }))
+}
+
+/// Where `query` first occurs in `text` (already flattened), ignoring case.
+/// The range is taken in `text` itself, so it stays valid when case folding
+/// changes a string's length ("İ", "ß"). get_app_state's filter and the
+/// excerpt around a match both use this one rule.
+func matchRange(_ text: String, _ query: String) -> Range<String.Index>? {
+    let needle = flattenLines(query)
+    guard !needle.isEmpty else { return nil }
+    return text.range(of: needle, options: .caseInsensitive)
+}
+
+/// Whether `query` occurs in `text`, by the rule get_app_state's `query` uses.
+func textMatches(_ text: String, _ query: String) -> Bool {
+    matchRange(flattenLines(text), query) != nil
+}
+
+/// `text` shortened to about `limit` characters for an outline line. With a
+/// query that matches past the first `limit` characters, the part shown is
+/// centred on the match, with "…" on each cut end, so a long document's line
+/// still contains what was searched for. Otherwise it is `truncate`.
+func excerpt(_ text: String, around query: String?, limit: Int) -> String {
+    let flat = flattenLines(text)
+    guard let query, flat.count > limit, let match = matchRange(flat, query) else { return truncate(text, limit) }
+    let start = flat.distance(from: flat.startIndex, to: match.lowerBound)
+    let length = flat.distance(from: match.lowerBound, to: match.upperBound)
+    guard start + length > limit else { return truncate(text, limit) }
+    let total = flat.count
+    let width = max(limit, length)
+    let from = max(0, min(start + length / 2 - width / 2, total - width))
+    let lower = flat.index(flat.startIndex, offsetBy: from)
+    let upper = flat.index(lower, offsetBy: width)
+    return (from > 0 ? "…" : "") + String(flat[lower..<upper]) + (from + width < total ? "…" : "")
+}
+
+/// Whether an element is a password field. AppKit gives an NSSecureTextField
+/// the role AXSecureTextField, but other toolkits (and web password inputs)
+/// report AXTextField with the subrole AXSecureTextField, so both are checked.
+func isSecureField(role: String, subrole: String?) -> Bool {
+    role == "AXSecureTextField" || subrole == "AXSecureTextField"
+}

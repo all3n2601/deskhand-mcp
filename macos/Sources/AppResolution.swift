@@ -117,6 +117,6 @@ let interactiveRoles: Set<String> = [
 ]
 
 func truncate(_ s: String, _ n: Int) -> String {
-    let flat = s.replacingOccurrences(of: "\n", with: " ")
+    let flat = flattenLines(s)
     return flat.count <= n ? flat : String(flat.prefix(n)) + "…"
 }

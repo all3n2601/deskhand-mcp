@@ -233,7 +233,8 @@ func toolGetAppState(_ args: [String: Any]) -> String {
         let target = Registry.targetPid
         Registry.reset()
         Registry.targetPid = target
-        let walk = OutlineWalk(maxDepth: maxDepth, budget: walkBudget, offscreen: (args["offscreen"] as? Bool) ?? false)
+        let walk = OutlineWalk(maxDepth: maxDepth, budget: walkBudget, offscreen: (args["offscreen"] as? Bool) ?? false,
+                               query: filterQuery.isEmpty ? nil : filterQuery)
         var narrowed = false
         for (i, w) in windows {
             let title = axString(w, kAXTitleAttribute as String) ?? "<untitled>"
@@ -322,7 +323,6 @@ let queryWalkElements = 5000
 /// `filter_app_state`. A walk that ran out of budget is reported as an
 /// incomplete search, never as a definitive empty result.
 func filterAppState(_ lines: [String], query: String, limit: Int, incomplete: Bool, skippedOffscreen: Bool) -> String {
-    let needle = query.lowercased()
     let budgetMarker = { (line: String) in line.hasPrefix("… element budget reached") }
     let context = { (line: String) in line.hasPrefix("── ") || (line.hasPrefix("… ") && !budgetMarker(line)) }
     var count = 0
@@ -330,7 +330,7 @@ func filterAppState(_ lines: [String], query: String, limit: Int, incomplete: Bo
     for line in lines {
         if context(line) {
             shown.append(line)
-        } else if !budgetMarker(line), line.lowercased().contains(needle) {
+        } else if !budgetMarker(line), textMatches(line, query) {
             count += 1
             if count <= limit { shown.append(line) }
         }
