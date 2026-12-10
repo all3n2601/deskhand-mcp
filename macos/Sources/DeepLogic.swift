@@ -577,8 +577,10 @@ func textMatches(_ text: String, _ query: String) -> Bool {
 /// centred on the match, with "…" on each cut end, so a long document's line
 /// still contains what was searched for. Otherwise it is `truncate`.
 func excerpt(_ text: String, around query: String?, limit: Int) -> String {
+    // Most reads have no query: skip straight to the plain cut.
+    guard let query, !query.isEmpty else { return truncate(text, limit) }
     let flat = flattenLines(text)
-    guard let query, flat.count > limit, let match = matchRange(flat, query) else { return truncate(text, limit) }
+    guard flat.count > limit, let match = matchRange(flat, query) else { return truncate(text, limit) }
     let start = flat.distance(from: flat.startIndex, to: match.lowerBound)
     let length = flat.distance(from: match.lowerBound, to: match.upperBound)
     guard start + length > limit else { return truncate(text, limit) }

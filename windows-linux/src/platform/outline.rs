@@ -457,11 +457,13 @@ pub fn text_matches(text: &str, query: &str) -> bool {
 /// centred on the match, with "…" on each cut end, so a long document's row
 /// still contains what was searched for. Otherwise it is `truncate`.
 pub fn excerpt(text: &str, query: Option<&str>, limit: usize) -> String {
+    // Most reads have no query: skip straight to the plain cut.
+    let Some(query) = query.filter(|query| !query.is_empty()) else {
+        return truncate(text, limit);
+    };
     let flat = flatten(text);
     let total = flat.len();
-    let found = query
-        .filter(|_| total > limit)
-        .and_then(|query| find_match(text, query));
+    let found = (total > limit).then(|| find_match(text, query)).flatten();
     let Some((start, end)) = found.filter(|(_, end)| *end > limit) else {
         return truncate(text, limit);
     };
