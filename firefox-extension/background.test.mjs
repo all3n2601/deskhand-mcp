@@ -304,7 +304,17 @@ assert.deepEqual(reply.result, {
   matches: 1,
 });
 
-const expectedCaller = (await import("node:crypto")).createHash("sha256").update(JSON.stringify(["c1", "s1"])).digest("hex").slice(0, 16);
+const expectedCaller = await (async () => {
+  // callerKey keeps a random per-install secret in storage.session and HMACs the id with it.
+  const probe = await vm.runInContext(`callerKey(${JSON.stringify(JSON.stringify(["c1", "s1"]))})`, extensionContext);
+  const secret = sessionStorage.callerSecret;
+  assert.match(secret, /^[0-9a-f]{64}$/, "the secret is a random 32-byte hex string");
+  const { createHmac, createHash } = await import("node:crypto");
+  const key = createHmac("sha256", Buffer.from(secret, "hex")).update(JSON.stringify(["c1", "s1"])).digest("hex").slice(0, 16);
+  assert.equal(probe, key);
+  assert.notEqual(key, createHash("sha256").update(JSON.stringify(["c1", "s1"])).digest("hex").slice(0, 16), "not a bare hash");
+  return key;
+})();
 pageAnswer = (code) => {
   assert.ok(code.startsWith(vm.runInContext("SNAPSHOT_JS.slice(0, -2)", extensionContext)), "snapshot runs the shared expression");
   assert.ok(code.endsWith(`({"offset":0,"limit":5,"changesOnly":false,"caller":"${expectedCaller}"})`), `snapshot sends the hashed session caller: ${code.slice(-90)}`);
@@ -318,6 +328,9 @@ assert.deepEqual(sessionStorage["uploadSnapshot:9"], { key: "u1" });
 
 reply = await command(220, "snapshot", { tabId: 9, changesOnly: true, limit: 5 });
 assert.match(reply.error, /changes_only cannot be combined with offset or limit/);
+pageAnswer = () => ({ title: "Example", url: "https://example.test/", elements: [], scope: "page", total: 0, offset: 0, limit: 250, frames: 0, truncated: false, nextOffset: null });
+reply = await command(222, "snapshot", { tabId: 9, changesOnly: true, offset: null, limit: null });
+assert.equal(reply.error, undefined, "null offset and limit mean absent, as in Chrome");
 reply = await command(221, "click", { tabId: 9, index: 3, changesOnly: true });
 assert.match(reply.error, /changes_only requires return_state=true on actions/);
 
@@ -492,6 +505,8 @@ pageAnswer = (code) => {
   if (code.includes("__cuClickProbe")) return {};
   throw new Error(`unexpected click script ${code.slice(0, 60)}`);
 };
+reply = await command(60, "click", { tabId: 9, x: 10, y: 20, expectLabel: "Apply" });
+assert.equal(reply.error, "expect_label needs an index from browser_snapshot");
 reply = await command(61, "click", { tabId: 9, x: 10, y: 20 });
 assert.match(reply.error, /index from browser_snapshot/, "coordinates need real input, which Zen cannot send");
 

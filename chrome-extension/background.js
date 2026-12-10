@@ -1123,20 +1123,23 @@ function snapshotLabelInPage(el, dom, visible) {
   };
   return (el.getAttribute('aria-label') || (fileInput ? Array.from(el.labels || [], l => l.innerText).join(' ') : '') || (secret ? '' : el.innerText) || (secret || fileInput ? '' : el.value) ||
           el.getAttribute('title') || el.getAttribute('placeholder') || pictureName() || '')
-    .replace(/\s+/g, ' ').trim().slice(0, 90);
+    .replace(/\s+/g, ' ').trim().slice(0, 90).trim();
 }
 
 /// Whether an element still reads what the caller last saw. Returns null when
 /// it does (or no label was expected), else the refusal. Case and spacing are
-/// ignored and a prefix matches, since a snapshot label is cut at 90 characters.
-/// An empty label matches only an empty expectation.
+/// ignored and the label must equal the expectation: a lengthened label
+/// ("Delete" now "Delete account") is a different control. Only an expectation
+/// of 90 or more characters is compared by prefix, since a snapshot label is
+/// cut at 90. An empty label matches only an empty expectation.
 function labelRefusalInPage(index, current, expected) {
   if (typeof expected !== 'string') return null;
   const norm = (text) => text.replace(/\s+/g, ' ').trim();
-  const want = norm(expected).slice(0, 90);
+  const full = norm(expected);
+  const want = full.slice(0, 90);
   const now = current.toLowerCase();
-  const wanted = want.toLowerCase();
-  const matches = now === '' || wanted === '' ? now === wanted : now === wanted || now.startsWith(wanted);
+  const wanted = full.toLowerCase();
+  const matches = now === '' || wanted === '' ? now === wanted : now === wanted || (wanted.length >= 90 && now === wanted.slice(0, 90).trim());
   return matches ? null : 'element [' + index + '] now reads "' + current + '", not "' + want + '" — read the change list or snapshot again';
 }
 
@@ -1154,12 +1157,23 @@ const SNAPSHOT_JS = `((options = {}) => {
   const sel = 'a,button,input,textarea,select,cfc-select,mat-option,[role=button],[role=link],[role=textbox],[role=combobox],[role=listbox],[role=option],[role=menu],[role=menuitem],[aria-haspopup],[contenteditable=true],summary';
   // Numbers belong to the element for the life of this document: a WeakMap
   // remembers each node's number, and numbers are never reused.
+  const dom = (${pageDomInPage.toString()})();
+  // The record can be lost inside a live document (the Zen add-on reloading, or
+  // a page replacing the expando). A high-water mark in the DOM, which both
+  // browser worlds share, keeps the numbering from restarting at 0: a lost record
+  // retires every old number, so none lands on a different element.
+  const root = document.documentElement;
+  const storedNext = () => { const n = Number(root && root.getAttribute('data-cu-next')); return Number.isInteger(n) && n > 0 ? n : 0; };
   let state = document.__deskhandSnapshot;
   if (!state || typeof state !== 'object' || !(state.ids instanceof WeakMap) || !Number.isInteger(state.next) || !(state.baselines instanceof Map)) {
-    state = document.__deskhandSnapshot = { ids: new WeakMap(), next: 0, baselines: new Map() };
-  }
+    let seed = storedNext();
+    for (const old of dom.queryAll(document, '[data-cu-idx]')) {
+      const n = Number(old.getAttribute('data-cu-idx'));
+      if (Number.isInteger(n) && n + 1 > seed) seed = n + 1;
+    }
+    state = document.__deskhandSnapshot = { ids: new WeakMap(), next: seed, baselines: new Map() };
+  } else if (storedNext() > state.next) state.next = storedNext();
   let position = 0;
-  const dom = (${pageDomInPage.toString()})();
   // Clear the previous snapshot's indices first. An element hidden since then
   // would otherwise keep its old number, and querySelector, which returns the
   // first match, could send a click or a credential fill to it instead.
@@ -1302,6 +1316,7 @@ const SNAPSHOT_JS = `((options = {}) => {
     }
     built.push(row);
   }
+  if (root) root.setAttribute('data-cu-next', String(state.next));
   // What the agent is shown for a row, minus coordinates and inView, so
   // scrolling never reports every element as changed.
   const fingerprint = (row) => JSON.stringify([row.tag, row.label, row.fileInput, row.multiple, row.accept, row.selectedCount]);
@@ -1312,6 +1327,9 @@ const SNAPSHOT_JS = `((options = {}) => {
     if (!base) { base = { rows: new Map(), seen: new Set(), nextAt: 0 }; state.baselines.set(caller, base); }
     for (const row of rows) { base.rows.set(row.i, fingerprint(row)); base.seen.add(row.i); }
     base.nextAt = state.next;
+    // Bounded memory: a baseline that grows past the cap is dropped, and the
+    // next change list for this caller falls back to a full snapshot.
+    if (base.rows.size > 5000) state.baselines.delete(caller);
   };
   const full = (fullReason) => {
     const rows = changesOnly ? built.slice(0, 250) : built;
@@ -1347,14 +1365,27 @@ const SNAPSHOT_JS = `((options = {}) => {
   for (const i of removed) base.rows.delete(i);
   record(added.concat(changed));
   return { title: document.title, url: location.href, scope: modal ? 'modal' : 'page', mode: 'changes',
-    added, changed, removed, unchanged: position - added.length - changed.length - unlisted, unlisted, total: position, frames };
+    added, changed, removed, unchanged: position - added.length - changed.length - unlisted, unlisted, total: position, frames, uploadIdentity };
 })()`;
 
-/** A page-safe stand-in for a client id: the first 16 hex characters of its SHA-256. */
+/**
+ * A page-safe stand-in for a client id: the first 16 hex characters of an
+ * HMAC-SHA-256 of it, keyed by a random per-install secret kept in
+ * storage.session. Unlike a bare hash it is not the same on every site and a
+ * page cannot compute it. A lost secret only changes the key, which makes the
+ * next change list a full snapshot.
+ */
 async function callerKey(id) {
-  const bytes = new TextEncoder().encode(String(id));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest).slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+  const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  let secret = (await chrome.storage.session.get("callerSecret"))?.callerSecret;
+  if (typeof secret !== "string" || !/^[0-9a-f]{64}$/.test(secret)) {
+    secret = hex(crypto.getRandomValues(new Uint8Array(32)));
+    await chrome.storage.session.set({ callerSecret: secret });
+  }
+  const bytes = Uint8Array.from(secret.match(/../g), (pair) => parseInt(pair, 16));
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(String(id)));
+  return hex(new Uint8Array(mac).slice(0, 8));
 }
 
 async function snapshot(tabId, { offset = 0, limit = 250, changesOnly = false, caller = null } = {}) {
@@ -4164,6 +4195,7 @@ const handlers = {
     const clientId = requireClientId(p);
     assertOwned(clientId, p.tabId);
     requireNoDialog(p.tabId);
+    if (p.index === undefined && p.expectLabel !== undefined) throw new Error("expect_label needs an index from browser_snapshot");
     await checkTab(clientId, p.tabId, p.sites, "click in", p.backgroundOnly === true);
     noteAgentInput(clientId, p.tabId);
     const result = p.index !== undefined ? await clickElement(p.tabId, p.index, p.expectLabel) : await clickAt(p.tabId, p.x, p.y);

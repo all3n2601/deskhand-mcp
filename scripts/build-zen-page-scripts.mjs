@@ -23,13 +23,13 @@ export const ZEN_PAGE_SCRIPTS_PATH = path.resolve(here, "../firefox-extension/pa
 const FUNCTIONS = [
   "siteRule", "focusText", "readPage", "snapshot", "formSnapshot",
   "fillValueAllowed", "matchingOptions", "trustedClick", "pressEscape", "dismissCombobox", "applyCombobox", "fillFormFields", "evaluateValue", "describeTarget",
-  "validateReadiness", "testsValueAttribute", "selectOption", "callerKey",
+  "validateReadiness", "testsValueAttribute", "selectOption",
 ];
 /**
  * The credential prompt, copied with chrome.* rewritten to browser.*: in a
  * Firefox background script chrome.* takes callbacks and returns no promise.
  */
-const BROWSER_FUNCTIONS = ["originOf", "finishPrompt", "askUser", "requestCredentials"];
+const BROWSER_FUNCTIONS = ["callerKey", "originOf", "finishPrompt", "askUser", "requestCredentials"];
 /** Values copied as literals: in-page expressions, limits and prompt settings. */
 const VALUES = [
   "SNAPSHOT_JS", "READ_DEFAULT_CHARS", "READ_MAX_CHARS", "SELECT_MAX_VALUES",

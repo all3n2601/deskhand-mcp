@@ -800,8 +800,10 @@ test("snapshots carry a hashed caller key, never the raw client id", async () =>
   };
   await callAndWait("snapshot", { tabId: pageTab, changesOnly: true });
   await callAndWait("click", { tabId: pageTab, index: 3, returnState: true, changesOnly: true });
-  const { createHash } = await import("node:crypto");
-  const key = createHash("sha256").update("agentA").digest("hex").slice(0, 16);
+  const { createHmac } = await import("node:crypto");
+  assert.match(storage.callerSecret, /^[0-9a-f]{64}$/, "a random per-install secret is kept in storage.session");
+  const key = createHmac("sha256", Buffer.from(storage.callerSecret, "hex")).update("agentA").digest("hex").slice(0, 16);
+  assert.notEqual(key, (await import("node:crypto")).createHash("sha256").update("agentA").digest("hex").slice(0, 16), "not a bare hash");
   const snaps = evaluated.filter((e) => e.includes("changesOnly"));
   assert.ok(snaps.length >= 2);
   for (const e of snaps) {
@@ -823,6 +825,17 @@ test("expect_label reaches the click, hover and select lookups", async () => {
     await call(command, { tabId: pageTab, index: 2, values: ["a"], expectLabel: "Pay now" }).catch(() => {});
     assert.ok(evaluated.some((e) => e.includes('"Pay now"')), `${command} passes expectLabel`);
   }
+  pageEval = () => ({ result: { value: {} } });
+});
+
+test("a coordinate click with expect_label is refused before anything is sent", async () => {
+  const evaluated = [];
+  pageEval = (method, params) => {
+    evaluated.push(method);
+    return { result: { value: {} } };
+  };
+  assert.match(await refuses("click", { tabId: pageTab, x: 5, y: 6, expectLabel: "Pay" }), /^expect_label needs an index from browser_snapshot$/);
+  assert.equal(evaluated.length, 0, "no debugger command (page script or input) was sent");
   pageEval = () => ({ result: { value: {} } });
 });
 
@@ -1034,8 +1047,9 @@ test("a snapshot clears indices an earlier snapshot left on now-hidden elements"
   });
   const result = vm.runInContext(vm.runInContext("SNAPSHOT_JS", extensionContext), page);
   assert.equal(result.elements.length, 1);
-  assert.equal(next.getAttribute("data-cu-idx"), "0");
-  assert.equal(stale.getAttribute("data-cu-idx"), null, "the hidden element still answers to index 0");
+  // With no page record, the old number 0 is retired: the visible button gets a fresh one.
+  assert.equal(next.getAttribute("data-cu-idx"), "1");
+  assert.equal(stale.getAttribute("data-cu-idx"), null, "the hidden element no longer answers to its old index");
 });
 
 test("a blocked site is refused before the tab is opened", async () => {

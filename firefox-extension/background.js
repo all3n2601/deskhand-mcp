@@ -504,6 +504,7 @@ const OPENED_LINK_TAB_WAIT_MS = 1_500;
  * view does not jump to it.
  */
 async function clickZenElement(params) {
+  if (params.index === undefined && params.expectLabel !== undefined) throw new Error("expect_label needs an index from browser_snapshot");
   if (params.index === undefined && (params.x !== undefined || params.y !== undefined)) {
     throw new Error("Zen clicks need an index from browser_snapshot: a click at coordinates needs real mouse input, which Zen extensions cannot send");
   }
@@ -1047,7 +1048,8 @@ const ACTIONS = new Set(["open_tab", "navigate", "click", "press", "type", "fill
 
 async function handle(message, replyPort) {
   const id = message && message.id;
-  const params = (message && message.params) || {};
+  // As in Chrome, a null argument means absent.
+  const params = Object.fromEntries(Object.entries((message && message.params) || {}).filter(([, value]) => value !== null));
   const command = message && message.command;
   try {
     // Refuse a malformed wait before an action has side effects.

@@ -120,7 +120,7 @@ try {
   const snapshot = (options = {}) => evaluate(expression.slice(0, -2) + `(${JSON.stringify(options)})`);
   // A fresh page: element numbers restart, as after a navigation. Use keep() to
   // swap the body inside the same document and keep the numbering state.
-  const set = (html) => evaluate(`delete document.__deskhandSnapshot; document.body.innerHTML = ${JSON.stringify(html)}; true`);
+  const set = (html) => evaluate(`delete document.__deskhandSnapshot; document.documentElement.removeAttribute('data-cu-next'); document.body.innerHTML = ${JSON.stringify(html)}; true`);
   const keep = (html) => evaluate(`document.body.innerHTML = ${JSON.stringify(html)}; true`);
   const buttons = (count, prefix = "Background") => Array.from({ length: count }, (_, i) => `<button>${prefix} ${i}</button>`).join("");
   if (suite === "upload") {
@@ -227,7 +227,8 @@ try {
     assert.ok(numberOf(view, "A") > used, "replaced body gets new numbers");
     console.log("PASS body replaced");
 
-    await evaluate("delete document.__deskhandSnapshot; true");
+    // A new document has neither the page record nor the DOM high-water mark.
+    await evaluate("delete document.__deskhandSnapshot; document.documentElement.removeAttribute('data-cu-next'); document.querySelectorAll('[data-cu-idx]').forEach((el) => el.removeAttribute('data-cu-idx')); true");
     view = await snapshot();
     assert.equal(numberOf(view, "A"), 0);
     console.log("PASS new document restarts");
@@ -382,6 +383,42 @@ try {
     assert.equal(view.fullReason, FIRST);
     console.log("PASS reload falls back");
 
+    // A lost page record inside a live document must not restart numbering.
+    await set(buttons(4, "R"));
+    view = await snapshot();
+    const oldMax = Math.max(...nums(view.elements));
+    const oldFirst = view.elements[0].i;
+    await evaluate("delete document.__deskhandSnapshot; true");
+    view = await snapshot();
+    assert.ok(Math.min(...nums(view.elements)) > oldMax, "every number after a loss is above the old maximum");
+    assert.equal(await evaluate(`document.querySelectorAll('[data-cu-idx="${oldFirst}"]').length`), 0, "the retired number resolves to nothing");
+    await evaluate("delete document.__deskhandSnapshot; document.documentElement.removeAttribute('data-cu-next'); true");
+    view = await snapshot();
+    assert.ok(Math.min(...nums(view.elements)) > oldMax + 4 - 1, "with the high-water mark gone, existing indexes still seed the counter");
+    console.log("PASS lost record keeps numbers retired");
+
+    // A change-only snapshot still refreshes the upload identity.
+    await set('<button>Go</button><input type="file" aria-label="Resume">');
+    view = await chg();
+    const stored = view.uploadIdentity;
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.ok(view.uploadIdentity && view.uploadIdentity.nonce !== stored.nonce);
+    assert.equal(await evaluate("document.__deskhandUploadSnapshot.nonce"), view.uploadIdentity.nonce, "stored identity matches the page's current nonce");
+    assert.equal(await evaluate("document.__deskhandUploadSnapshot.nodes.size"), 1);
+    console.log("PASS change-only snapshot carries the upload identity");
+
+    // A baseline past 5,000 rows is dropped.
+    await set(buttons(5001, "Z"));
+    for (let from = 0; from < 5001; from += 250) await snapshot({ caller: "big", offset: from, limit: 250 });
+    assert.equal(await evaluate("document.__deskhandSnapshot.baselines.has('big')"), false, "baseline over the cap is dropped");
+    view = await snapshot({ changesOnly: true, caller: "big" });
+    assert.equal(view.fullReason, FIRST);
+    await set(buttons(300, "Y"));
+    await snapshot({ caller: "small", offset: 0, limit: 250 });
+    assert.equal(await evaluate("document.__deskhandSnapshot.baselines.has('small')"), true);
+    console.log("PASS baseline cap");
+
     // expect_label: the lookups refuse, with nothing dispatched, when a number now names another control.
     const lookups = vm.runInNewContext(
       source.slice(source.indexOf("function isElementVisibleInPage("), source.indexOf("\n/// A compact outline")) + "\n" +
@@ -392,16 +429,18 @@ try {
     await evaluate("window.clicks = 0; document.getElementById('b').addEventListener('click', () => window.clicks++); window.moves = 0; addEventListener('mousemove', () => window.moves++, true); true");
     view = await snapshot();
     const bIndex = numberOf(view, "Save draft");
-    for (const expected of ["Save draft", "save   DRAFT", "Save"]) {
+    for (const expected of ["Save draft", "save   DRAFT"]) {
       const found = await evaluate(lookups.CLICK_TARGET_JS(bIndex, expected));
       assert.equal(found.ok, true, `${expected}: ${JSON.stringify(found)}`);
     }
     assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex))).ok, true, "no expectation, no check");
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex, "Save"))).ok, false, "a shortened expectation is a different label");
     const refused = await evaluate(lookups.CLICK_TARGET_JS(bIndex, "Delete"));
     assert.deepEqual(refused, { ok: false, reason: `element [${bIndex}] now reads "Save draft", not "Delete" \u2014 read the change list or snapshot again` });
     assert.deepEqual(await evaluate("[window.clicks, window.moves]"), [0, 0], "nothing dispatched");
     assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex, 'x"</script>`${1}\\'))).ok, false, "odd text is escaped, not run");
     console.log("PASS click lookup honours expect_label");
+
 
     const pwIndex = (await snapshot()).elements.find((el) => el.tag === "input[password]").i;
     assert.equal((await evaluate(lookups.CLICK_TARGET_JS(pwIndex, ""))).ok, true);
@@ -420,6 +459,24 @@ try {
     assert.match(selectRefused.reason, /^element \[\d+\] now reads "One", not "Country"/);
     assert.equal((await evaluate(lookups.SELECT_OPTION_JS(sIndex, ["One"], "One"))).ok, true);
     console.log("PASS select lookup honours expect_label");
+
+    // A lengthened label is a different control; only a 90+ character expectation is a prefix.
+    await set('<button>Delete account</button>');
+    const delIndex = numberOf(await snapshot(), "Delete account");
+    const lengthened = await evaluate(lookups.CLICK_TARGET_JS(delIndex, "Delete"));
+    assert.equal(lengthened.ok, false);
+    assert.match(lengthened.reason, /now reads "Delete account", not "Delete"/);
+    const longLabel = "Please confirm that you have read the terms and conditions in full before you continue ok";
+    const longText = longLabel + " and more words that the snapshot cuts off";
+    assert.ok(longLabel.length >= 90 - 5 && longText.length > 90);
+    await set(`<button>${longText}</button>`);
+    const longIndex = (await snapshot()).elements[0].i;
+    const cut = (await snapshot()).elements[0].label;
+    assert.ok(cut.length >= 88 && cut.length <= 90, cut);
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(longIndex, cut))).ok, true, "the exact snapshot label matches");
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(longIndex, longText))).ok, true, "an untruncated copy of a cut label matches by prefix");
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(longIndex, cut.slice(0, 60)))).ok, false, "a short prefix does not");
+    console.log("PASS expect_label is equality, with prefix only at 90 characters");
   }
   if (suite === "all" || suite === "snapshot") {
     await set(`<main aria-hidden="true">${buttons(260)}</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><input aria-label="Domain"><button>Next</button><button>Verify</button></div>`);
@@ -732,7 +789,7 @@ try {
     const tab = { status: "complete" };
     const context = vm.createContext({
       setTimeout, Date, TextEncoder, crypto,
-      chrome: { tabs: { get: async () => tab }, storage: {session: {set: async () => {}}} },
+      chrome: { tabs: { get: async () => tab }, storage: {session: (() => { const kept = {}; return {set: async (items) => Object.assign(kept, items), get: async (key) => (key in kept ? {[key]: kept[key]} : {})}; })()} },
       requireClientId: () => "test",
       checkTab: async () => {},
       send: async (_tabId, _method, params) => {
