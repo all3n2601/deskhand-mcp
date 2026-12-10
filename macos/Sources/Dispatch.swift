@@ -75,6 +75,7 @@ func dispatchTool(_ name: String, _ args: [String: Any]) -> String {
     case "drag": return toolDrag(args)
     case "set_value": return toolSetValue(args)
     case "select_text": return toolSelectText(args)
+    case "read_text": return toolReadText(args)
     case "hover": return toolHover(args)
     case "wait": return toolWait(args)
     case "clipboard_read": return toolClipboardRead(args)

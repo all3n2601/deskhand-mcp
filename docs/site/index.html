@@ -642,8 +642,8 @@ agent-3: deskhand-mcp</div></div>
     <!-- Tools -->
     <section id="tools" class="section reveal" aria-labelledby="tools-title">
       <div class="section-head">
-        <h2 id="tools-title">Tools (55)</h2>
-        <p class="sub">Read from <code>tools/list</code> of the built binaries; Rust lists 51.</p>
+        <h2 id="tools-title">Tools (56)</h2>
+        <p class="sub">Read from <code>tools/list</code> of the built binaries; Rust lists 52.</p>
       </div>
 
       <div id="palette" class="palette">
@@ -651,22 +651,22 @@ agent-3: deskhand-mcp</div></div>
 
         <div class="pal-js pal-search">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-          <label class="sr-only" for="tool-search">Search the 55 tools</label>
-          <input id="tool-search" type="search" placeholder="Search 55 tools…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="pal-results" aria-autocomplete="list">
-          <span id="pal-count" class="pal-count" role="status">6 of 55</span>
+          <label class="sr-only" for="tool-search">Search the 56 tools</label>
+          <input id="tool-search" type="search" placeholder="Search 56 tools…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="pal-results" aria-autocomplete="list">
+          <span id="pal-count" class="pal-count" role="status">6 of 56</span>
         </div>
 
         <div id="tool-filter" class="pal-js pal-cats" role="group" aria-label="Filter tools by area">
           <div class="cat" data-area="All">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
             <button type="button" data-area="All" aria-pressed="true">All</button>
-            <b class="cat-n" aria-hidden="true">55</b>
-            <span class="cat-eg" aria-hidden="true">macOS 55, Rust 51</span>
+            <b class="cat-n" aria-hidden="true">56</b>
+            <span class="cat-eg" aria-hidden="true">macOS 56, Rust 52</span>
           </div>
           <div class="cat" data-area="See">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
             <button type="button" data-area="See" aria-pressed="false">See</button>
-            <b class="cat-n" aria-hidden="true">9</b>
+            <b class="cat-n" aria-hidden="true">10</b>
             <span class="cat-eg" aria-hidden="true">get_app_state, screenshot</span>
           </div>
           <div class="cat" data-area="Act">
@@ -710,6 +710,7 @@ agent-3: deskhand-mcp</div></div>
           <ul id="tool-grid" class="tool-grid">
             <li class="chip" data-area="See" data-desc="List running apps, their windows, and which is frontmost." data-eg="{}">list_apps</li>
             <li class="chip" data-area="See" data-pick data-desc="Read an app's accessibility tree; controls get ids like e12." data-eg='{ "app": "Calculator" }' data-note="Ids are per snapshot.">get_app_state</li>
+            <li class="chip" data-area="See" data-desc="Read a field's or document's full text, a page at a time." data-eg='{ "element_id": "e3" }' data-note="e3 is an id from a get_app_state snapshot. Password fields are refused.">read_text</li>
             <li class="chip" data-area="See" data-desc="Accessibility outline plus a window capture, in one call." data-eg='{ "app": "TextEdit" }'>observe_app</li>
             <li class="chip" data-area="See" data-desc="List an app's windows with title, position and size.">list_windows</li>
             <li class="chip" data-area="See" data-desc="Report a player's state: playing, muted, time, volume.">get_media_state</li>
@@ -771,9 +772,9 @@ agent-3: deskhand-mcp</div></div>
           <p class="pal-legend"><span class="mac-key" aria-hidden="true">mac</span> macOS only. Every result carries <code>structuredContent</code>.</p>
           <details class="evidence pal-ev">
             <summary>Parity</summary>
-            <p>macOS only: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code>, <code>file_picker_choose</code>. <code>scripts/check-tool-parity.mjs</code> passes: 55 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
+            <p>macOS only: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code>, <code>file_picker_choose</code>. <code>scripts/check-tool-parity.mjs</code> passes: 56 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
           </details>
-          <button type="button" class="pal-js pal-more" aria-expanded="false" aria-controls="tool-grid">Show all 55</button>
+          <button type="button" class="pal-js pal-more" aria-expanded="false" aria-controls="tool-grid">Show all 56</button>
         </div>
       </div>
     </section>
@@ -985,7 +986,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
         </details>
         <details class="qa">
           <summary><h3>Does it work on Windows and Linux?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
-          <p>The Rust server builds and its 212 unit tests pass on a Mac. Real desktops: unverified. It lists 51 tools.</p>
+          <p>The Rust server builds and its 222 unit tests pass on a Mac. Real desktops: unverified. It lists 52 tools.</p>
         </details>
         <details class="qa">
           <summary><h3>Can I keep it away from some apps?</h3><span class="qa-icon" aria-hidden="true"></span></summary>

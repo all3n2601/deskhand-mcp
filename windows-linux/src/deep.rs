@@ -923,6 +923,74 @@ pub struct EditPlan {
     pub verify: bool,
 }
 
+/// read_text's arguments.
+#[derive(Debug, PartialEq)]
+pub struct ReadTextPlan {
+    pub id: String,
+    pub offset: usize,
+    pub max_chars: usize,
+}
+
+pub const READ_TEXT_DEFAULT_CHARS: usize = 20_000;
+pub const READ_TEXT_MAX_CHARS: usize = 200_000;
+
+pub fn plan_read_text(args: &Value) -> Result<ReadTextPlan, String> {
+    let id = args
+        .get("element_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if id.is_empty() {
+        return Err("missing required argument 'element_id'".to_string());
+    }
+    let offset = match args.get("offset") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value
+            .as_u64()
+            .and_then(|offset| usize::try_from(offset).ok())
+            .ok_or("invalid_arguments: offset must be an integer of 0 or more")?,
+    };
+    let max_chars = match args.get("max_chars") {
+        None | Some(Value::Null) => READ_TEXT_DEFAULT_CHARS,
+        Some(value) => value
+            .as_u64()
+            .and_then(|max| usize::try_from(max).ok())
+            .filter(|max| (1..=READ_TEXT_MAX_CHARS).contains(max))
+            .ok_or_else(|| {
+                format!("invalid_arguments: max_chars must be an integer from 1 to {READ_TEXT_MAX_CHARS}")
+            })?,
+    };
+    Ok(ReadTextPlan {
+        id: id.to_string(),
+        offset,
+        max_chars,
+    })
+}
+
+/// read_text's answer: a header naming the element and its length, the
+/// page, and how to read on when the page stops before the end. Worded as
+/// the macOS server words it.
+pub fn read_text_report(id: &str, role: &str, total: usize, offset: usize, page: &str) -> String {
+    let mut out = format!("{id} {role}: {total} characters");
+    if total == 0 {
+        return out;
+    }
+    if offset >= total {
+        out.push_str(&format!(
+            "\n\n(offset {offset} is past the end of the text)"
+        ));
+        return out;
+    }
+    out.push_str("\n\n");
+    out.push_str(page);
+    let end = offset + page.chars().count();
+    if end < total {
+        out.push_str(&format!(
+            "\n\n… truncated: showing characters {offset}–{end} of {total}; continue with offset={end}"
+        ));
+    }
+    out
+}
+
 pub fn plan_edit(args: &Value) -> Result<EditPlan, String> {
     let id = args
         .get("element_id")

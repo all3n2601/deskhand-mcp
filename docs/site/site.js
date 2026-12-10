@@ -155,10 +155,10 @@ function initFeatureTabs(root) {
 }
 
 // ---- tools palette ----
-// The static HTML lists all 55 tools in #tool-grid, grouped by area, with each
+// The static HTML lists all 56 tools in #tool-grid, grouped by area, with each
 // tool's one-line description and example call in data attributes. This turns the
 // panel into a command palette: a search box (combobox) over a results listbox,
-// area tiles (#tool-filter), a detail pane, and "Show all 55" for the full list.
+// area tiles (#tool-filter), a detail pane, and "Show all 56" for the full list.
 // Until it has finished, the palette keeps its no-script look (CSS keys the
 // search UI on .is-enhanced, added last).
 
@@ -372,7 +372,7 @@ function initPalette(root) {
     });
   }
 
-  // "Show all 55": the full list, names only; a name picks that tool above.
+  // "Show all 56": the full list, names only; a name picks that tool above.
   if (all && more) {
     more.addEventListener('click', () => {
       const open = all.hidden;

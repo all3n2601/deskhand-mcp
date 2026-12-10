@@ -68,6 +68,69 @@ func toolWaitForState(_ args: [String: Any]) -> String {
         + "\(plan.timeoutMs) ms (\(reads) read\(reads == 1 ? "" : "s")); last read:\n" + last
 }
 
+// MARK: - read_text
+
+/// One range of an element's text, by AXStringForRange.
+private func axStringForRange(_ el: AXUIElement, location: Int, length: Int) -> String? {
+    var range = CFRange(location: location, length: length)
+    guard let axRange = AXValueCreate(.cfRange, &range) else { return nil }
+    var value: AnyObject?
+    let err = AXUIElementCopyParameterizedAttributeValue(
+        el, kAXStringForRangeParameterizedAttribute as CFString, axRange, &value)
+    return err == .success ? value as? String : nil
+}
+
+/// The full text of a field, text area or document, a page at a time. It
+/// reads only: the element registry (and so every id) is left as it was.
+func toolReadText(_ args: [String: Any]) -> String {
+    let plan: ReadTextPlan
+    switch planReadText(args) {
+    case .failure(let message): return message
+    case .success(let p): plan = p
+    }
+    let id = plan.id
+    if Registry.text(id) != nil {
+        return "error: unsupported: \(id) is text read by OCR, not an accessibility element; zoom into its area to read it"
+    }
+    let el: AXUIElement
+    switch Registry.fresh(id) {
+    case .failure(let message): return message
+    case .success(let fresh): el = fresh
+    }
+    let role = axString(el, kAXRoleAttribute as String) ?? "AXUnknown"
+    if let refusal = readTextRefusal(id: id, role: role, subrole: axString(el, kAXSubroleAttribute as String)) {
+        return refusal
+    }
+
+    // A page through AXStringForRange, so a long document is not copied whole.
+    if let total = axCopy(el, kAXNumberOfCharactersAttribute as String) as? Int, total >= 0 {
+        let start = min(plan.offset, total)
+        var end = min(total, start + plan.maxChars)
+        if start == end {
+            return readTextReport(id: id, role: role, total: total, offset: plan.offset, page: "", end: end)
+        }
+        if let first = axStringForRange(el, location: start, length: end - start) {
+            let units = Array(first.utf16)
+            end = readTextPageEnd(offset: start, maxChars: plan.maxChars, total: total) { index in
+                index - start < units.count && UTF16.isLeadSurrogate(units[index - start])
+            }
+            let page: String? = end - start == units.count ? first
+                : end - start < units.count ? String(decoding: units[..<(end - start)], as: UTF16.self)
+                : axStringForRange(el, location: start, length: end - start)
+            if let page {
+                return readTextReport(id: id, role: role, total: total, offset: plan.offset, page: page, end: end)
+            }
+        }
+    }
+    if let value = fieldText(el) {
+        return readTextFromValue(id: id, role: role, value: value, plan)
+    }
+    if role == "AXWebArea" || isInWebContent(el) {
+        return "error: unsupported: \(id) is web content that exposes no text value; read the page with browser_read"
+    }
+    return "error: unsupported: \(id) (\(role.replacingOccurrences(of: "AX", with: ""))) exposes no text to read"
+}
+
 // MARK: - edit_text
 
 /// A field's text, keeping an empty value apart from one the field does not expose.

@@ -50,7 +50,7 @@ Deskhand MCP (Deskhand for short; the repository and package name are `deskhand-
 - [Benchmarks](#benchmarks)
 - [Working alongside you](#working-alongside-you)
 - [Apps and sites the agent may use](#apps-and-sites-the-agent-may-use)
-- [Tools](#tools-55)
+- [Tools](#tools-56)
 - [Known problems](#known-problems)
 - [Environment flags](#environment-flags)
 - [Build, test and repository layout](#build-test-and-repository-layout)
@@ -70,7 +70,7 @@ Ask your agent in plain language:
 
 > Close every tab you opened and leave mine alone.
 
-Behind those prompts the agent uses the tools in [Tools](#tools-55): `get_app_state` to read an app, element ids to act on it, `edit_text` to enter text and check it landed, `browser_read` and `browser_form_snapshot` with `browser_fill` for pages and forms, and `browser_request_credentials` so a password never passes through the conversation.
+Behind those prompts the agent uses the tools in [Tools](#tools-56): `get_app_state` to read an app, element ids to act on it, `edit_text` to enter text and check it landed, `browser_read` and `browser_form_snapshot` with `browser_fill` for pages and forms, and `browser_request_credentials` so a password never passes through the conversation.
 
 ## How Deskhand is different
 
@@ -86,7 +86,7 @@ These are properties of Deskhand that were checked in this repository and on a M
 | **Verified edits** | `edit_text` reads the value back, so the agent knows the text landed. | `appended to e3 via accessibility; verified: value is now "hello  world"`. |
 | **Machine-readable errors** | Every result carries `structuredContent` with an `error_code`, so an agent branches on a code instead of parsing prose. | `policy_blocked`, `foreground_required`, `not_found`. |
 | **One shared runtime for many sessions** | A per-user broker serves every agent session from one worker and one browser bridge, and stays up between sessions. Agent tabs stay until the session lease ends (15 minutes by default, `COMPUTER_USE_SESSION_LEASE_SECS`; `0` exits after a few seconds). | The broker suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation, idle shutdown, and the lease. |
-| **The same tools on every platform** | Switch machines without relearning the tool list. | `scripts/check-tool-parity.mjs` passes: 55 tools, identical in order, text and schema, with 4 macOS-only tools left out of the Windows and Linux list. |
+| **The same tools on every platform** | Switch machines without relearning the tool list. | `scripts/check-tool-parity.mjs` passes: 56 tools, identical in order, text and schema, with 4 macOS-only tools left out of the Windows and Linux list. |
 | **A health check that names the fault** | When something is wrong, `deskhand doctor` says what, instead of leaving you to guess. | It prints permissions, bridge state, extension capabilities and versions, and native hosts as JSON. |
 
 ### Compare it yourself
@@ -217,7 +217,7 @@ These are loopback, local-page numbers: they show what Deskhand itself adds, not
 
 ### What it costs to have it loaded
 
-`tools/list` returns 55 tools, about 21K tokens of schema. Set `COMPUTER_USE_BROWSER=0` to hide the `browser_*` tools if you only need desktop apps.
+`tools/list` returns 56 tools, about 22K tokens of schema. Set `COMPUTER_USE_BROWSER=0` to hide the `browser_*` tools if you only need desktop apps.
 
 ### Real browser, real page (Zen)
 
@@ -241,7 +241,7 @@ What passed in tests, and what did not run, is in [docs/verification.md](docs/ve
 
 Coordinate actions given without an `app` are delivered to the window under that point. Observed live: `click` at (400, 400) with no `app` returned `clicked at (400, 400) in background`, so aim coordinates carefully, or pass `app`. A drag that leaves its source window is refused, with an error telling the caller what to pass (`PointerTools.swift:236`).
 
-**Windows and Linux.** The Rust server builds and its 212 unit tests pass on this Mac, but it was not run against a Windows or Linux desktop, so how well it works alongside you there is unverified here. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer; see [docs/reliability.md](docs/reliability.md) and [docs/deep-tools.md](docs/deep-tools.md).
+**Windows and Linux.** The Rust server builds and its 222 unit tests pass on this Mac, but it was not run against a Windows or Linux desktop, so how well it works alongside you there is unverified here. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer; see [docs/reliability.md](docs/reliability.md) and [docs/deep-tools.md](docs/deep-tools.md).
 
 ### Strict background-only mode
 
@@ -263,13 +263,13 @@ Put a `policy.json` in the support directory, or point `COMPUTER_USE_POLICY` at 
 - `ask` and the site rules exist in the source (`Policy.swift`) and are documented in the policy header; they were not exercised in this verification run.
 - This is a guard rail for an agent that follows its instructions, not a sandbox: a coordinate click lands wherever it points, and a whole-display screenshot shows every window.
 
-## Tools (55)
+## Tools (56)
 
-macOS lists 55 tools. The Rust server lists 51: `manage_window`, `menu_action`, `file_picker_state` and `file_picker_choose` are macOS only. Both lists were read from `tools/list` of the built binaries.
+macOS lists 56 tools. The Rust server lists 52: `manage_window`, `menu_action`, `file_picker_state` and `file_picker_choose` are macOS only. Both lists were read from `tools/list` of the built binaries.
 
 | Area | Tools |
 | ---- | ----- |
-| See | `list_apps`, `get_app_state`, `observe_app`, `list_windows`, `get_media_state`, `screenshot`, `zoom`, `list_displays`, `wait_for_state` |
+| See | `list_apps`, `get_app_state`, `read_text`, `observe_app`, `list_windows`, `get_media_state`, `screenshot`, `zoom`, `list_displays`, `wait_for_state` |
 | Act | `open_app`, `open_resource`, `click`, `right_click`, `hover`, `drag`, `scroll`, `type_text`, `set_value`, `edit_text`, `select_text`, `press_key`, `manage_window`, `media_control`, `menu_action`, `activate_app`, `wait`, `run_steps` |
 | Clipboard | `clipboard_read`, `clipboard_write` |
 | Browser | `browser_open_tab`, `browser_list_tabs`, `browser_use_tab`, `browser_release_tab`, `browser_select_tab`, `browser_close_tab`, `browser_close_all_tabs`, `browser_preserve_tab`, `browser_navigate`, `browser_snapshot`, `browser_form_snapshot`, `browser_read`, `browser_screenshot`, `browser_click`, `browser_select_option`, `browser_hover`, `browser_handle_dialog`, `browser_page_errors`, `browser_type`, `browser_fill`, `browser_upload_file`, `browser_press_key`, `browser_frames`, `browser_request_credentials` |

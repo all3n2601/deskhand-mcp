@@ -548,3 +548,134 @@ func editTarget(_ mode: EditMode, current: String, text: String) -> String {
     case .clear: return ""
     }
 }
+
+// MARK: - outline text matching and excerpts
+
+/// Line breaks as spaces, one scalar for one, so a query can span a break and
+/// what is printed reads as one line.
+func flattenLines(_ text: String) -> String {
+    String(String.UnicodeScalarView(text.unicodeScalars.map { $0 == "\n" || $0 == "\r" ? " " : $0 }))
+}
+
+/// Where `query` first occurs in `text` (already flattened), ignoring case.
+/// The range is taken in `text` itself, so it stays valid when case folding
+/// changes a string's length ("İ", "ß"). get_app_state's filter and the
+/// excerpt around a match both use this one rule.
+func matchRange(_ text: String, _ query: String) -> Range<String.Index>? {
+    let needle = flattenLines(query)
+    guard !needle.isEmpty else { return nil }
+    return text.range(of: needle, options: .caseInsensitive)
+}
+
+/// Whether `query` occurs in `text`, by the rule get_app_state's `query` uses.
+func textMatches(_ text: String, _ query: String) -> Bool {
+    matchRange(flattenLines(text), query) != nil
+}
+
+/// `text` shortened to about `limit` characters for an outline line. With a
+/// query that matches past the first `limit` characters, the part shown is
+/// centred on the match, with "…" on each cut end, so a long document's line
+/// still contains what was searched for. Otherwise it is `truncate`.
+func excerpt(_ text: String, around query: String?, limit: Int) -> String {
+    // Most reads have no query: skip straight to the plain cut.
+    guard let query, !query.isEmpty else { return truncate(text, limit) }
+    let flat = flattenLines(text)
+    guard flat.count > limit, let match = matchRange(flat, query) else { return truncate(text, limit) }
+    let start = flat.distance(from: flat.startIndex, to: match.lowerBound)
+    let length = flat.distance(from: match.lowerBound, to: match.upperBound)
+    guard start + length > limit else { return truncate(text, limit) }
+    let total = flat.count
+    let width = max(limit, length)
+    let from = max(0, min(start + length / 2 - width / 2, total - width))
+    let lower = flat.index(flat.startIndex, offsetBy: from)
+    let upper = flat.index(lower, offsetBy: width)
+    return (from > 0 ? "…" : "") + String(flat[lower..<upper]) + (from + width < total ? "…" : "")
+}
+
+/// Whether an element is a password field. AppKit gives an NSSecureTextField
+/// the role AXSecureTextField, but other toolkits (and web password inputs)
+/// report AXTextField with the subrole AXSecureTextField, so both are checked.
+func isSecureField(role: String, subrole: String?) -> Bool {
+    role == "AXSecureTextField" || subrole == "AXSecureTextField"
+}
+
+/// Whether type_text, set_value and edit_text must hand a field to the user
+/// instead of writing into it. `allowed` is COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1.
+func refusesSecureInput(role: String, subrole: String?, allowed: Bool) -> Bool {
+    !allowed && isSecureField(role: role, subrole: subrole)
+}
+
+// MARK: - read_text
+
+/// read_text's arguments. Offsets and lengths count UTF-16 code units, the
+/// unit of accessibility text ranges, which select_text's start and length
+/// use too.
+struct ReadTextPlan: Equatable {
+    let id: String
+    let offset: Int
+    let maxChars: Int
+}
+
+let readTextDefaultChars = 20_000
+let readTextMaxChars = 200_000
+
+func planReadText(_ args: [String: Any]) -> Result<ReadTextPlan, String> {
+    guard let id = args["element_id"] as? String, !id.isEmpty else {
+        return .failure("error: missing required argument 'element_id'")
+    }
+    let offset: Int
+    switch args["offset"] {
+    case nil: offset = 0
+    case let given as Int where given >= 0: offset = given
+    default: return .failure("error: invalid_arguments: offset must be an integer of 0 or more")
+    }
+    let maxChars: Int
+    switch args["max_chars"] {
+    case nil: maxChars = readTextDefaultChars
+    case let given as Int where (1...readTextMaxChars).contains(given): maxChars = given
+    default: return .failure("error: invalid_arguments: max_chars must be an integer from 1 to \(readTextMaxChars)")
+    }
+    return .success(ReadTextPlan(id: id, offset: offset, maxChars: maxChars))
+}
+
+/// Where a page that starts at `offset` and may hold `maxChars` units ends,
+/// in text of `total` units. It never ends between the two halves of a
+/// surrogate pair: it stops before the pair, or takes the whole pair when the
+/// page would otherwise be empty. `isLead` says whether a unit starts a pair.
+func readTextPageEnd(offset: Int, maxChars: Int, total: Int, isLead: (Int) -> Bool) -> Int {
+    let end = min(total, offset + maxChars)
+    guard end < total, end > offset, isLead(end - 1) else { return end }
+    return end - 1 > offset ? end - 1 : end + 1
+}
+
+/// read_text's answer: a header naming the element and its length, the
+/// page, and how to read on when the page stops before the end.
+func readTextReport(id: String, role: String, total: Int, offset: Int, page: String, end: Int) -> String {
+    var out = "\(id) \(role.replacingOccurrences(of: "AX", with: "")): \(total) characters"
+    if total == 0 { return out }
+    if offset >= total { return out + "\n\n(offset \(offset) is past the end of the text)" }
+    out += "\n\n" + page
+    if end < total {
+        out += "\n\n… truncated: showing characters \(offset)–\(end) of \(total); continue with offset=\(end)"
+    }
+    return out
+}
+
+/// read_text over a value already in hand (an element's AXValue).
+func readTextFromValue(id: String, role: String, value: String, _ plan: ReadTextPlan) -> String {
+    let units = Array(value.utf16)
+    let total = units.count
+    let start = min(plan.offset, total)
+    let end = readTextPageEnd(offset: start, maxChars: plan.maxChars, total: total) {
+        UTF16.isLeadSurrogate(units[$0])
+    }
+    let page = String(decoding: units[start..<end], as: UTF16.self)
+    return readTextReport(id: id, role: role, total: total, offset: plan.offset, page: page, end: end)
+}
+
+/// read_text never reads a password field, whatever
+/// COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says: that flag is about typing.
+func readTextRefusal(id: String, role: String, subrole: String?) -> String? {
+    guard isSecureField(role: role, subrole: subrole) else { return nil }
+    return "error: unsupported: \(id) is a password field, and read_text never reads one"
+}

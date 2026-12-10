@@ -81,7 +81,7 @@ let toolDefs: [[String: Any]] = [
                 ],
                 "query": [
                     "type": "string",
-                    "description": "Only list elements whose role, label or value contains this text (case-insensitive). Ids stay valid. It searches the whole outline, not just the first max_elements elements, and says when the read stopped early. Use it instead of raising max_elements when you know what you are looking for.",
+                    "description": "Only list elements whose role, label or value contains this text (case-insensitive; a line break in the text matches a space). Ids stay valid. It searches each element's full text, not just what the outline prints, and the whole outline, not just the first max_elements elements, and says when the read stopped early. Long text is shown as an excerpt around the match; read_text reads all of it. Use it instead of raising max_elements when you know what you are looking for.",
                 ],
                 "offscreen": [
                     "type": "boolean",
@@ -623,6 +623,35 @@ let toolDefs: [[String: Any]] = [
         ],
     ],
     [
+        "name": "read_text",
+        "description": "Read the full text of a text field, text area or document by element_id from the latest get_app_state, a page at a time. Use it to verify what you typed or to read text the outline shows only an excerpt of. Password fields are refused. Read-only.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "element_id": [
+                    "type": "string",
+                    "description": "Text field, text area or document from the most recent get_app_state snapshot. Reading it does not change any id.",
+                ],
+                "offset": [
+                    "type": "integer",
+                    "description": "Characters to skip before the page starts (default 0), counted the way select_text counts them. A cut-off result names the offset to continue from.",
+                ],
+                "max_chars": [
+                    "type": "integer",
+                    "description": "Maximum characters to return (default 20000, 1 to 200000)",
+                ],
+            ],
+            "required": ["element_id"],
+        ],
+        "annotations": [
+            "title": "Read text",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
         "name": "clipboard_read",
         "description": "Read the plain text on the system clipboard, for example after press_key cmd+c (ctrl+c off macOS) copied a selection, or when the user says they copied something for you. Prefer get_app_state, browser_snapshot or screenshot to read what is on screen; use this for text that was deliberately copied. Images and files on the clipboard are reported as no text. Read-only, but the clipboard can hold private data the user copied, such as passwords, so do not repeat it beyond what the task needs.",
         "inputSchema": [
@@ -713,7 +742,7 @@ let toolDefs: [[String: Any]] = [
                 ],
                 "query": [
                     "type": "string",
-                    "description": "Text to look for in element roles, labels and values (case-insensitive)",
+                    "description": "Text to look for in element roles, labels and values (case-insensitive), searched in full like get_app_state's query",
                 ],
                 "condition": [
                     "type": "string",

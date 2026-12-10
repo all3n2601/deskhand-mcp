@@ -25,7 +25,9 @@ use xcap::Window;
 
 use super::agent_cursor::AgentCursor;
 use super::outline::{self, Bounds, Fingerprint, OcrMode, truncate};
-use super::{Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, format_app_list};
+use super::{
+    Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, TextPage, format_app_list,
+};
 use crate::apps;
 use crate::keys::{Key, Named};
 
@@ -65,9 +67,17 @@ enum Visit {
     Nothing,
 }
 
+/// The most characters of one element's text a `get_app_state` with a
+/// `query` reads while walking: enough for any field, bounded for a huge
+/// document. read_text reads past it.
+const WALK_TEXT_LIMIT: i32 = 200_000;
+
 /// Running totals of one `get_app_state` walk.
 struct Walk {
     options: StateOptions,
+    /// get_app_state's `query`: the text of entries and text views is read
+    /// too, and long text is printed around its match.
+    query: Option<String>,
     next_id: u32,
     /// Nodes inspected, which is what `max_elements` caps: every one costs
     /// D-Bus round trips whether or not it prints.
@@ -86,9 +96,10 @@ struct Walk {
 }
 
 impl Walk {
-    fn new(options: StateOptions, find_dialogs: bool) -> Self {
+    fn new(options: StateOptions, query: Option<&str>, find_dialogs: bool) -> Self {
         Self {
             options,
+            query: query.map(str::to_string),
             next_id: 0,
             visited: 0,
             rows: Vec::new(),
@@ -296,6 +307,16 @@ impl LinuxDesktop {
         let text = self.text_proxy(element)?;
         block_on(text.character_count())
             .map_err(|error| DesktopError::new(format!("could not read character count: {error}")))
+    }
+
+    /// An element's text through AT-SPI Text, at most `limit` characters.
+    /// `None` when it exposes none.
+    fn text_of(&self, element: &ElementRef, limit: i32) -> Option<String> {
+        let text = self.text_proxy(element).ok()?;
+        let count = block_on(text.character_count()).ok()?.clamp(0, limit);
+        block_on(text.get_text(0, count))
+            .ok()
+            .filter(|text| !text.is_empty())
     }
 
     /// A password field the agent must not write into (AT-SPI role
@@ -842,7 +863,20 @@ impl LinuxDesktop {
         // table cells with no row object, so a named cell is how a model
         // picks a row; see `click`, which selects it rather than activating.
 
-        if !name.is_empty() || interactive {
+        // The outline prints names only. With a query, an entry's or text
+        // view's own text is read too, so the filter can find what was typed
+        // there; never a password field's.
+        let value = if walk.query.is_some()
+            && matches!(
+                role,
+                Role::Entry | Role::Text | Role::Paragraph | Role::DocumentText
+            ) {
+            self.text_of(element, WALK_TEXT_LIMIT)
+        } else {
+            None
+        };
+
+        if !name.is_empty() || interactive || value.is_some() {
             let mut row = "  ".repeat(depth);
             if interactive {
                 walk.next_id += 1;
@@ -855,9 +889,12 @@ impl LinuxDesktop {
                     .insert(walk.next_id, (element.clone(), fingerprint));
             }
             row.push_str(&format!("{role:?}"));
-            if !name.is_empty() {
-                row.push_str(&format!(" \"{}\"", truncate(&name, 120)));
-            }
+            row.push_str(&outline::name_and_value(
+                &name,
+                value.as_deref(),
+                role == Role::PasswordText,
+                walk.query.as_deref(),
+            ));
             // Screen bounds let a model fall back to coordinates when an element
             // has no usable action, and make a wrong-looking click diagnosable.
             if interactive
@@ -891,7 +928,10 @@ impl LinuxDesktop {
                         walk.rows[*line] = row;
                     }
                 } else {
-                    walk.rows[*line].push_str(&format!(", \"{}\"", truncate(&name, 120)));
+                    walk.rows[*line].push_str(&format!(
+                        ", \"{}\"",
+                        outline::excerpt(&name, walk.query.as_deref(), 120)
+                    ));
                     names.push(name.clone());
                 }
             } else {
@@ -1326,13 +1366,18 @@ impl Desktop for LinuxDesktop {
         }
     }
 
-    fn get_app_state(&mut self, app: &str, options: &StateOptions) -> Result<String> {
+    fn get_app_state(
+        &mut self,
+        app: &str,
+        options: &StateOptions,
+        query: Option<&str>,
+    ) -> Result<String> {
         // Invalidate prior snapshot IDs even if this refresh fails to find `app`.
         self.registry.clear();
         let applications = self.applications()?;
         let (reference, name, _) = match_application(&applications, app)?;
 
-        let mut walk = Walk::new(*options, true);
+        let mut walk = Walk::new(*options, query, true);
         self.walk(&mut walk, &reference, 0, None, false);
         // A modal dialog blocks the window behind it: list only the dialog,
         // since nothing else takes input until it is dismissed.
@@ -1342,7 +1387,7 @@ impl Desktop for LinuxDesktop {
         let mut blockers = Vec::new();
         if scoped {
             self.registry.clear();
-            walk = Walk::new(*options, false);
+            walk = Walk::new(*options, query, false);
             for dialog in dialogs {
                 if let Ok(proxy) = self.proxy(&dialog) {
                     let title = block_on(proxy.name()).unwrap_or_default();
@@ -1808,6 +1853,47 @@ impl Desktop for LinuxDesktop {
             Ok(value) => Ok(Some(value)),
             Err(_) => Ok(None),
         }
+    }
+
+    fn read_text(&mut self, element: u32, offset: usize, max: usize) -> Result<TextPage> {
+        self.ensure_accessibility();
+        let reference = self.element(element)?;
+        let role = self
+            .proxy(&reference)
+            .ok()
+            .and_then(|proxy| block_on(proxy.get_role()).ok())
+            .unwrap_or(Role::Invalid);
+        // Refused always, whatever COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says:
+        // that flag is about typing.
+        if role == Role::PasswordText {
+            return Err(outline::password_read_refusal(element));
+        }
+        let text = self.text_proxy(&reference).map_err(|_| {
+            DesktopError::new(format!(
+                "unsupported: e{element} ({role:?}) exposes no text to read"
+            ))
+        })?;
+        let total = block_on(text.character_count())
+            .map_err(|error| {
+                DesktopError::new(format!(
+                    "could not read character count for e{element}: {error}"
+                ))
+            })?
+            .max(0);
+        // AT-SPI offsets count characters, as select_text's do.
+        let start = i32::try_from(offset).unwrap_or(i32::MAX).min(total);
+        let end = i32::try_from(max).map_or(total, |max| start.saturating_add(max).min(total));
+        let page = if start < end {
+            block_on(text.get_text(start, end))
+                .map_err(|error| DesktopError::new(format!("could not read e{element}: {error}")))?
+        } else {
+            String::new()
+        };
+        Ok(TextPage {
+            role: format!("{role:?}"),
+            total: total as usize,
+            text: page,
+        })
     }
 
     fn select_text(&mut self, element: u32, start: usize, length: Option<usize>) -> Result<String> {
