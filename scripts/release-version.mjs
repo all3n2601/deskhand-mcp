@@ -38,6 +38,7 @@ const cmp = (a, b) => {
 const pkgVersion = (name) => new RegExp(String.raw`(name = "${name}"\nversion = ")(${V})(")`);
 const jsonVersions = (text, v) => text.replace(new RegExp(String.raw`("version": ")${V}(")`, "g"), `$1${v}$2`);
 const pill = new RegExp(String.raw`v(${V})( is on npm)`, "g");
+const meta = new RegExp(String.raw`(Version )(${V})( is on npm)`, "g");
 const tag = new RegExp(String.raw`(<span class="tag">)v(${V})(</span>)`, "g");
 const xpi = new RegExp(String.raw`\[deskhand-zen-(${V})\.xpi\]\(firefox-extension/signed/deskhand-zen-(${V})\.xpi\)`, "g");
 const swift = new RegExp(String.raw`(let serverVersion = ")(${V})(")`);
@@ -61,7 +62,7 @@ export function bump(root, version) {
     [SERVER]: (t) => jsonVersions(t, version),
     [CHROME]: (t) => jsonVersions(t, version),
     [FIREFOX]: (t) => setUpdateUrl(jsonVersions(t, version)),
-    [SITE]: (t) => t.replace(pill, `v${version}$2`).replace(tag, `$1v${version}$3`),
+    [SITE]: (t) => t.replace(pill, `v${version}$2`).replace(meta, `$1${version}$3`).replace(tag, `$1v${version}$3`),
     [README]: (t) => t.replace(xpi, `[deskhand-zen-${version}.xpi](firefox-extension/signed/deskhand-zen-${version}.xpi)`),
   };
   const changed = [];
@@ -86,14 +87,30 @@ export function moveChangelog(root, version, date) {
   if (!m[1].trim()) throw new Error("CHANGELOG has nothing under [Unreleased]");
   const body = m[1].replace(/^\n+/, "").replace(/\s+$/, "");
   const replaced = `## [Unreleased]\n\n## [${version}] - ${date}\n\n${body}\n\n`;
-  write(root, CHANGELOG, text.slice(0, m.index) + replaced + text.slice(m.index + m[0].length));
+  const moved = text.slice(0, m.index) + replaced + text.slice(m.index + m[0].length);
+  write(root, CHANGELOG, addLinkReferences(moved, version));
+}
+
+// Newest first, like the existing block: [Unreleased] compares against the new tag.
+const REPO_URL = "https://github.com/all3n2601/deskhand-mcp";
+const LINK_REF = /^\[[^\]]+\]: \S+[ \t]*$/;
+function addLinkReferences(text, version) {
+  const lines = text.replace(/^\[Unreleased\]: .*\n/m, "").split("\n");
+  const fresh = [`[Unreleased]: ${REPO_URL}/compare/v${version}...HEAD`, `[${version}]: ${REPO_URL}/releases/tag/v${version}`];
+  const first = lines.findIndex((l) => LINK_REF.test(l));
+  if (first >= 0) lines.splice(first, 0, ...fresh);
+  else {
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    lines.push("", ...fresh, "");
+  }
+  return lines.join("\n");
 }
 
 export function notes(root, version) {
   const esc = version.replace(/\./g, "\\.");
   const m = read(root, CHANGELOG).match(new RegExp(String.raw`^## \[${esc}\][^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))`, "m"));
   if (!m) throw new Error(`no CHANGELOG section for ${version}`);
-  return m[1].trim();
+  return m[1].split("\n").filter((l) => !LINK_REF.test(l)).join("\n").trim();
 }
 
 export function check(root, version) {
@@ -121,6 +138,7 @@ export function check(root, version) {
   attempt(SITE, () => {
     const html = read(root, SITE);
     expect(SITE, "status pill version", all(new RegExp(pill), html));
+    expect(SITE, "meta description version", all(new RegExp(meta), html, 2));
     expect(SITE, "availability tag version", all(new RegExp(tag), html, 2));
   });
   attempt(README, () => expect(README, ".xpi link version", [...read(root, README).matchAll(xpi)].flatMap((m) => [m[1], m[2]])));

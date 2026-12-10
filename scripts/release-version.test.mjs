@@ -36,6 +36,7 @@ const read = (root, f) => readFileSync(join(root, f), "utf8");
   const html = read(tmp, "docs/site/index.html");
   assert.match(html, /v0\.12\.0 is on npm/);
   assert.equal((html.match(/<span class="tag">v0\.12\.0<\/span>/g) || []).length, 3);
+  assert.match(html, /Version 0\.12\.0 is on npm/, "meta description");
   assert.doesNotMatch(html, /<span class="tag">v0\.11\.0<\/span>/);
   assert.match(html, /version 0\.11\.0/, "the doctor sentence is a dated observation");
   assert.match(read(tmp, "README.md"), /\[deskhand-zen-0\.12\.0\.xpi\]\(firefox-extension\/signed\/deskhand-zen-0\.12\.0\.xpi\)/);
@@ -79,8 +80,18 @@ const read = (root, f) => readFileSync(join(root, f), "utf8");
   moveChangelog(tmp, "0.12.0", "2026-12-11");
   assert.ok(read(tmp, "CHANGELOG.md").includes("## [Unreleased]\n\n## [0.12.0] - 2026-12-11"));
   assert.ok(notes(tmp, "0.12.0").includes("read_text"));
-  assert.doesNotMatch(notes(tmp, "0.12.0"), /^## /m);
-  assert.throws(() => moveChangelog(tmp, "0.12.1", "2026-12-12"), /nothing under \[Unreleased\]/);
+  assert.doesNotMatch(notes(tmp, "0.12.0"), /^## |^\[.*\]: /m);
+  const log = read(tmp, "CHANGELOG.md");
+  assert.ok(log.includes("[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.12.0...HEAD\n[0.12.0]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.0\n[0.11.0]: "));
+  assert.equal(log.split("[Unreleased]: ").length - 1, 1);
+  // a second release updates [Unreleased] rather than duplicating it
+  writeFileSync(join(tmp, "CHANGELOG.md"), read(tmp, "CHANGELOG.md").replace("## [Unreleased]\n", "## [Unreleased]\n\n### Fixed\n\n- x\n"));
+  moveChangelog(tmp, "0.12.1", "2026-12-12");
+  const log2 = read(tmp, "CHANGELOG.md");
+  assert.equal(log2.split("[Unreleased]: ").length - 1, 1);
+  assert.ok(log2.includes("compare/v0.12.1...HEAD\n[0.12.1]: "));
+  assert.equal(notes(tmp, "0.12.1"), "### Fixed\n\n- x");
+  assert.throws(() => moveChangelog(tmp, "0.12.2", "2026-12-12"), /nothing under \[Unreleased\]/);
   assert.throws(() => notes(tmp, "9.9.9"), /no CHANGELOG section/);
 }
 
