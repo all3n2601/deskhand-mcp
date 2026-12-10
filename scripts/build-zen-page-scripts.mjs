@@ -23,7 +23,7 @@ export const ZEN_PAGE_SCRIPTS_PATH = path.resolve(here, "../firefox-extension/pa
 const FUNCTIONS = [
   "siteRule", "focusText", "readPage", "snapshot", "formSnapshot",
   "fillValueAllowed", "matchingOptions", "trustedClick", "pressEscape", "dismissCombobox", "applyCombobox", "fillFormFields", "evaluateValue", "describeTarget",
-  "validateReadiness", "testsValueAttribute", "selectOption",
+  "validateReadiness", "testsValueAttribute", "selectOption", "callerKey",
 ];
 /**
  * The credential prompt, copied with chrome.* rewritten to browser.*: in a

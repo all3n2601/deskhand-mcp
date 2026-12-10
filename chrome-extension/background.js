@@ -1350,14 +1350,21 @@ const SNAPSHOT_JS = `((options = {}) => {
     added, changed, removed, unchanged: position - added.length - changed.length - unlisted, unlisted, total: position, frames };
 })()`;
 
-async function snapshot(tabId, { offset = 0, limit = 250 } = {}) {
+/** A page-safe stand-in for a client id: the first 16 hex characters of its SHA-256. */
+async function callerKey(id) {
+  const bytes = new TextEncoder().encode(String(id));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest).slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function snapshot(tabId, { offset = 0, limit = 250, changesOnly = false, caller = null } = {}) {
   // Zen loads this function without the Chrome dialog map.
   const dialog = typeof dialogs !== "undefined" ? dialogs.get(tabId) : undefined;
   if (dialog) return { jsDialog: publicDialog(dialog), title: "", url: "", elements: [] };
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 2147483647) throw new Error("offset must be an integer from 0 to 2147483647");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 250) throw new Error("limit must be an integer from 1 to 250");
   const res = await send(tabId, "Runtime.evaluate", {
-    expression: SNAPSHOT_JS.slice(0, -2) + `(${JSON.stringify({ offset, limit })})`,
+    expression: SNAPSHOT_JS.slice(0, -2) + `(${JSON.stringify({ offset, limit, changesOnly: changesOnly === true, caller: caller || "" })})`,
     returnByValue: true,
   });
   if (res?.exceptionDetails) throw new Error(res.exceptionDetails.text || "evaluate failed");
@@ -2445,6 +2452,10 @@ const sleep = (ms) => new Promise((resume) => setTimeout(resume, ms));
 
 /** Validate the wait contract before an action can have side effects. */
 function validateReadiness(p, action = false) {
+  if (p.changesOnly === true) {
+    if (p.offset !== undefined || p.limit !== undefined) throw new Error("changes_only cannot be combined with offset or limit");
+    if (action && p.returnState !== true) throw new Error("changes_only requires return_state=true on actions");
+  }
   if (p.waitForSelector === undefined && p.waitTimeoutMs === undefined) return;
   if (typeof p.waitForSelector !== "string" || !p.waitForSelector.trim() || p.waitForSelector.length > 2000) {
     throw new Error("wait_for_selector must be a nonempty CSS selector (at most 2000 characters)");
@@ -2553,7 +2564,7 @@ async function withState(p, result) {
   if (p.returnState !== true) return result;
   const readiness = p.waitForSelector !== undefined ? await waitForReadiness(p) : await settle(p.tabId);
   await checkTab(requireClientId(p), p.tabId, p.sites, "read");
-  return { ...result, readiness, snapshot: await snapshot(p.tabId) };
+  return { ...result, readiness, snapshot: await snapshot(p.tabId, { changesOnly: p.changesOnly === true, caller: await callerKey(requireClientId(p)) }) };
 }
 
 /**
@@ -4112,7 +4123,7 @@ const handlers = {
     await checkTab(clientId, p.tabId, p.sites, "read", p.backgroundOnly === true);
     const readiness = p.waitForSelector !== undefined ? await waitForReadiness(p) : undefined;
     await checkTab(clientId, p.tabId, p.sites, "read", p.backgroundOnly === true);
-    const state = await snapshot(p.tabId, { offset: p.offset, limit: p.limit });
+    const state = await snapshot(p.tabId, { offset: p.offset, limit: p.limit, changesOnly: p.changesOnly === true, caller: await callerKey(clientId) });
     return readiness ? { ...state, readiness } : state;
   },
   read: async (p) => {
@@ -4140,13 +4151,13 @@ const handlers = {
     if (!Number.isInteger(p.index) || p.index < 0) {
       throw new Error("index must be an element index from browser_snapshot");
     }
-    return hoverElement(p.tabId, p.index);
+    return hoverElement(p.tabId, p.index, p.expectLabel);
   },
   select_option: async (p) => {
     const clientId = requireClientId(p);
     assertOwned(clientId, p.tabId);
     await checkTab(clientId, p.tabId, p.sites, "choose in", p.backgroundOnly === true);
-    return selectOption(p.tabId, p.index, p.values);
+    return selectOption(p.tabId, p.index, p.values, p.expectLabel);
   },
   click: async (p) => {
     validateReadiness(p, true);
@@ -4155,7 +4166,7 @@ const handlers = {
     requireNoDialog(p.tabId);
     await checkTab(clientId, p.tabId, p.sites, "click in", p.backgroundOnly === true);
     noteAgentInput(clientId, p.tabId);
-    const result = p.index !== undefined ? await clickElement(p.tabId, p.index) : await clickAt(p.tabId, p.x, p.y);
+    const result = p.index !== undefined ? await clickElement(p.tabId, p.index, p.expectLabel) : await clickAt(p.tabId, p.x, p.y);
     return withState(p, result);
   },
   type: async (p) => {

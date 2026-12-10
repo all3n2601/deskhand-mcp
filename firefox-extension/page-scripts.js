@@ -921,14 +921,14 @@ async function readPage(tabId, { query, maxChars, offset, includeLinks } = {}) {
   };
 }
 
-async function snapshot(tabId, { offset = 0, limit = 250 } = {}) {
+async function snapshot(tabId, { offset = 0, limit = 250, changesOnly = false, caller = null } = {}) {
   // Zen loads this function without the Chrome dialog map.
   const dialog = typeof dialogs !== "undefined" ? dialogs.get(tabId) : undefined;
   if (dialog) return { jsDialog: publicDialog(dialog), title: "", url: "", elements: [] };
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 2147483647) throw new Error("offset must be an integer from 0 to 2147483647");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 250) throw new Error("limit must be an integer from 1 to 250");
   const res = await send(tabId, "Runtime.evaluate", {
-    expression: SNAPSHOT_JS.slice(0, -2) + `(${JSON.stringify({ offset, limit })})`,
+    expression: SNAPSHOT_JS.slice(0, -2) + `(${JSON.stringify({ offset, limit, changesOnly: changesOnly === true, caller: caller || "" })})`,
     returnByValue: true,
   });
   if (res?.exceptionDetails) throw new Error(res.exceptionDetails.text || "evaluate failed");
@@ -1123,6 +1123,10 @@ function describeTarget(index, { tag, label }) {
 }
 
 function validateReadiness(p, action = false) {
+  if (p.changesOnly === true) {
+    if (p.offset !== undefined || p.limit !== undefined) throw new Error("changes_only cannot be combined with offset or limit");
+    if (action && p.returnState !== true) throw new Error("changes_only requires return_state=true on actions");
+  }
   if (p.waitForSelector === undefined && p.waitTimeoutMs === undefined) return;
   if (typeof p.waitForSelector !== "string" || !p.waitForSelector.trim() || p.waitForSelector.length > 2000) {
     throw new Error("wait_for_selector must be a nonempty CSS selector (at most 2000 characters)");
@@ -1169,6 +1173,12 @@ async function selectOption(tabId, index, values, expectLabel) {
   if (!result.ok) throw new Error(result.reason || "select failed");
   await markTab(tabId);
   return { selected: result.selected, changed: result.changed, target: describeTarget(index, result) };
+}
+
+async function callerKey(id) {
+  const bytes = new TextEncoder().encode(String(id));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest).slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function originOf(url) {

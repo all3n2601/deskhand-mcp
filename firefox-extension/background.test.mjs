@@ -154,7 +154,7 @@ browser.storage = { session: {
 
 // Short timers (reconnects) run at once; long ones (a prompt's minutes-long timeout) never fire here.
 const immediateTimeout = (fn, ms = 0) => { if (ms >= 10_000) return 0; fn(); return 1; };
-const extensionContext = vm.createContext({ browser, chrome, setTimeout: immediateTimeout, clearTimeout, console, URL });
+const extensionContext = vm.createContext({ browser, chrome, setTimeout: immediateTimeout, clearTimeout, console, URL, TextEncoder, crypto: globalThis.crypto });
 vm.runInContext(pageScripts, extensionContext, { filename: "page-scripts.js" });
 vm.runInContext(source, extensionContext, { filename: "background.js" });
 assert.equal(connectedHost, "dev.deskhand.zen");
@@ -306,7 +306,7 @@ assert.deepEqual(reply.result, {
 
 pageAnswer = (code) => {
   assert.ok(code.startsWith(vm.runInContext("SNAPSHOT_JS.slice(0, -2)", extensionContext)), "snapshot runs the shared expression");
-  assert.ok(code.endsWith(`(${JSON.stringify({ offset: 0, limit: 5 })})`));
+  assert.match(code, /\(\{"offset":0,"limit":5,"changesOnly":false,"caller":""\}\)$/);
   return { title: "Example", url: "https://example.test/", elements: [{ index: 0, tag: "a" }], scope: "page", total: 1,
     offset: 0, limit: 5, frames: [], uploadIdentity: { key: "u1" }, truncated: false, nextOffset: null };
 };
