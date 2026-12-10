@@ -6,11 +6,16 @@
 //   node scripts/record-hero-replay.mjs macos/.build/release/deskhand [zen binary]
 //
 // The user's own windows stay clean: the browser is a headless Zen with a
-// throwaway profile, desktop calls run background-only, TextEdit is quit if it
-// was not running before, and nothing is screen-captured. list_apps and
-// whole-browser tab lists are never recorded.
+// throwaway profile on a free local port, desktop calls run background-only, and
+// nothing is screen-captured. list_apps and whole-browser tab lists are never
+// recorded. TextEdit must not be running at the start; if it restores any window
+// on launch (an unsaved draft, say) the recorder stops and touches nothing in it.
+// Otherwise it closes only the document it made, by name, without saving, and
+// quits TextEdit only when no document is left. Ctrl-C, SIGTERM and a browser
+// that fails to start run the same cleanup.
 import { spawn, execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,10 +24,11 @@ import { McpServer } from "./mcp-client.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_OUTPUT = 400;
-// Only used when this script launched TextEdit: discard its documents, then quit.
-const TEXTEDIT_QUIT = 'tell application "TextEdit"\nrepeat while (count documents) > 0\nclose document 1 saving no\nend repeat\nquit saving no\nend tell';
 
-export const PROMPT = "Read three pages in parallel, one agent each, then write down what each one found in TextEdit.";
+// Stored as replay.json's "prompt" (the key is kept for compatibility). It
+// describes what this script does; no language model is involved.
+export const TASK = "Three Deskhand clients each open one page in a background tab, read it and follow a link, in parallel; then one client writes a line per page into a new TextEdit document and closes it without saving.";
+export const CLIENT = "scripts/record-hero-replay.mjs";
 export const AGENTS = [
   { id: "agent-1", page: "https://github.com/all3n2601/deskhand-mcp" },
   { id: "agent-2", page: "https://modelcontextprotocol.io/introduction" },
@@ -31,11 +37,26 @@ export const AGENTS = [
 
 const scrub = (text) => text.replace(/\/Users\/[^/\s"']+/g, "~");
 
-/** Trim the output to 400 characters and hide the local home directory. */
+/**
+ * Trim the output to 400 characters and hide the local home directory. A step
+ * may carry `focus`, text its output must keep (the id a later call acts on):
+ * when that text falls past the cut, the output keeps its head, then "…", then
+ * the line holding it. `focus` itself is not kept.
+ */
 export function sanitise(step) {
-  let output = scrub(String(step.output ?? ""));
-  if (output.length > MAX_OUTPUT) output = `${output.slice(0, MAX_OUTPUT - 1)}…`;
-  return { ...step, args: JSON.parse(scrub(JSON.stringify(step.args ?? {}))), output };
+  const { focus, ...rest } = step;
+  let output = scrub(String(rest.output ?? ""));
+  if (output.length > MAX_OUTPUT) {
+    const line = focus ? output.split("\n").find((l) => l.includes(focus)) : undefined;
+    const head = output.slice(0, MAX_OUTPUT - 1);
+    if (line && !head.includes(focus)) {
+      const tail = `\n…\n${line.trim()}`.slice(0, MAX_OUTPUT - 1);
+      output = `${output.slice(0, MAX_OUTPUT - 1 - tail.length)}${tail}…`;
+    } else {
+      output = `${head}…`;
+    }
+  }
+  return { ...rest, args: JSON.parse(scrub(JSON.stringify(rest.args ?? {}))), output };
 }
 
 /** Hide the public repo slug (URL or breadcrumb) so only a real leak of the login is left to find. */
@@ -49,17 +70,142 @@ export function assertNoUserName(jsonText, login) {
   }
 }
 
-/** A short name for a browser_read result: its page title, else its first heading. */
+// Page-title segments that only name the site, never the page.
+const SITE_BRANDS = /^(github|npm|npmjs(\.com)?)$/i;
+
+/** Cut text to about `max` characters at a word boundary, marking the cut with "…". */
+export function clipWords(text, max = 80) {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.–-]+$/, "")}…`;
+}
+
+/** A short line naming what a browser_read result is about: from its page title, else its first heading. */
 export function firstHeading(text) {
-  // browser_read opens with "<page title>  [url]": the title's first segment names the page.
+  // browser_read opens with "<page title>  [url]". Drop the segments that only
+  // name the site (GitHub, npm); on GitHub, "owner/repo: description" keeps the description.
   const title = /^(.+?)\s+\[https?:\/\/[^\]]*\]/.exec(text.split("\n")[0] ?? "")?.[1];
-  const named = title?.split(/\s[-–|·]\s|:\s/)[0].trim();
-  if (named) return named.slice(0, 80);
+  const segments = (title ?? "").split(/\s+[-–|·]\s+/).map((part) => part.trim()).filter((part) => part && !SITE_BRANDS.test(part));
+  const named = segments.map((part) => /^[\w.-]+\/[\w.-]+:\s+(.+)$/.exec(part)?.[1] ?? part)[0];
+  if (named) return clipWords(named);
   const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
   const generic = /navigation|menu|index|skip to|table of contents|resources|^search/i;
   const heading = lines.find((line) => (/^#{1,6}\s/.test(line) || /^(heading|h[1-6])\b/i.test(line)) && !generic.test(line));
   const picked = (heading ?? lines.find((line) => !/^(title|url|tab_id)\b/i.test(line)) ?? "").replace(/^#{1,6}\s*/, "");
-  return picked.replace(/^(heading|h[1-6])\b[^"\w]*/i, "").replace(/^["'\s]+|["'\s]+$/g, "").slice(0, 80);
+  return clipWords(picked.replace(/^(heading|h[1-6])\b[^"\w]*/i, "").replace(/^["'\s]+|["'\s]+$/g, ""));
+}
+
+// What each agent clicks after its snapshot: the first link whose label matches
+// one of its intents, tried in order, so the click shows the page's own content
+// rather than whatever link comes first (a site banner, a chat invite).
+export const LINK_INTENTS = {
+  "agent-1": [/^readme(\.md)?$/i, /^[\w.-]+\.(md|json|mjs|js|ts|swift|rs|toml|yml)$/i, /^code$/i],
+  "agent-2": [/^architecture( overview)?$/i, /^quickstart$/i, /^build an mcp server$/i, /^(get|getting) started$/i],
+  "agent-3": [/^readme$/i, /^repository$/i, /github\.com\/[\w.-]+\/deskhand/i],
+};
+// Links never worth following when no intent matches.
+const CHROME_LINK = /skip to|sign (in|up)|log ?in|discord|homepage|learn how|2fa|cookie|privacy|terms|^$/i;
+
+/** The snapshot index of the link to click: the first link matching an intent, else the first ordinary link. */
+export function chooseLink(snapshotText, intents = []) {
+  const links = [...snapshotText.matchAll(/\[(\d+)\] a "([^"]*)"/g)].map((m) => ({ index: Number(m[1]), label: m[2].trim() }));
+  for (const intent of intents) {
+    const hit = links.find((link) => intent.test(link.label));
+    if (hit) return hit.index;
+  }
+  return (links.find((link) => !CHROME_LINK.test(link.label)) ?? links[0])?.index;
+}
+
+// ---- TextEdit: read its state, close only the recorder's document ----
+
+/** The windows a get_app_state result lists: its header's count and each window's title. */
+export function appWindows(stateText) {
+  const count = Number(/\bwindows=(\d+)/.exec(stateText)?.[1] ?? NaN);
+  const titles = [...stateText.matchAll(/^── window \d+: "(.*)"/gm)].map((m) => m[1]);
+  return { count, titles };
+}
+
+export const RESTORED_MESSAGE = "TextEdit restored windows on launch; close or save them, quit TextEdit, then re-run";
+
+/** Throws unless TextEdit, just launched by the recorder, shows no window at all. */
+export function assertNoLaunchWindows(stateText) {
+  const { count, titles } = appWindows(stateText);
+  if (!Number.isFinite(count)) throw new Error(`could not read TextEdit's window count: ${stateText.slice(0, 120)}`);
+  if (count > 0) throw new Error(`${RESTORED_MESSAGE} (found ${count}: ${titles.map((t) => JSON.stringify(t)).join(", ") || "untitled"})`);
+}
+
+/** The title of the one window TextEdit shows after the recorder's File > New. */
+export function createdDocumentName(stateText) {
+  const { count, titles } = appWindows(stateText);
+  if (count !== 1 || titles.length !== 1 || !titles[0]) {
+    throw new Error(`expected exactly the one TextEdit window this script made: ${stateText.slice(0, 160)}`);
+  }
+  return titles[0];
+}
+
+/** An AppleScript string literal. */
+export function appleScriptString(text) {
+  return `"${String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t")}"`;
+}
+
+/** Closes, without saving, only the documents named `name`; does nothing if TextEdit is not running. */
+export function closeDocumentScript(name) {
+  return [
+    'if application "TextEdit" is running then',
+    'tell application "TextEdit"',
+    `close (every document whose name is ${appleScriptString(name)}) saving no`,
+    "end tell",
+    "end if",
+  ].join("\n");
+}
+
+/** Quits TextEdit only when it has no document open; prints "quit", "left running" or "not running". */
+export function quitIfNoDocumentsScript() {
+  return [
+    'if application "TextEdit" is running then',
+    'tell application "TextEdit"',
+    "if (count documents) is 0 then",
+    "quit",
+    'return "quit"',
+    "end if",
+    "end tell",
+    'return "left running"',
+    "end if",
+    'return "not running"',
+  ].join("\n");
+}
+
+/**
+ * What cleanup does to TextEdit, from what the recorder did to it: nothing if it
+ * didn't launch it; only a warning if TextEdit shows windows the recorder didn't
+ * make; else close the recorder's own document by name (if still open) and quit
+ * only when no document is left.
+ */
+export function textEditCleanupPlan({ launched, leaveAlone, docName, docOpen }) {
+  if (!launched) return [];
+  if (leaveAlone) return [{ warn: `${leaveAlone}: the recorder closed nothing and left TextEdit running.` }];
+  const plan = [];
+  if (docOpen) {
+    plan.push(docName
+      ? { script: closeDocumentScript(docName) }
+      : { warn: "warning: the recorder's TextEdit document has no known name; close it by hand (Don't Save)" });
+  }
+  plan.push({ script: quitIfNoDocumentsScript(), ifLeftRunning: "warning: TextEdit still has a document open, so it was left running" });
+  return plan;
+}
+
+/** A free TCP port on 127.0.0.1, so the browser's BiDi endpoint can't collide with another browser's. */
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.on("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
 }
 
 async function main() {
@@ -86,12 +232,38 @@ async function main() {
   };
   const servers = [];
   let browser;
+  let browserError = null;
   let socket;
-  let createdDocument = false;
-  let launchedTextEdit = false;
+  // What the recorder did to TextEdit, so cleanup undoes exactly that and no more.
+  // leaveAlone: a reason to touch nothing in TextEdit (it shows windows the recorder didn't make).
+  const textEdit = { launched: false, leaveAlone: null, docName: null, docOpen: false };
   const steps = [];
   let origin = null;
 
+  const osascript = (script) => execFileSync("osascript", ["-e", script], { encoding: "utf8" }).trim();
+  const cleanTextEdit = () => {
+    for (const action of textEditCleanupPlan(textEdit)) {
+      if (action.warn) console.error(action.warn);
+      if (action.script && osascript(action.script) === "left running" && action.ifLeftRunning) console.error(action.ifLeftRunning);
+    }
+  };
+  let cleaning = null;
+  const cleanup = () => (cleaning ??= (async () => {
+    try { cleanTextEdit(); } catch (error) { console.error(`warning: TextEdit cleanup failed: ${error.message}`); }
+    try { socket?.close(); } catch {}
+    try { if (browser?.pid) process.kill(-browser.pid, "SIGKILL"); } catch {}
+    for (const server of servers) try { server.close(); } catch {}
+    await delay(300);
+    await rm(support, { recursive: true, force: true }).catch(() => {});
+  })());
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => {
+      console.error(`\n${signal}: cleaning up`);
+      cleanup().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
+    });
+  }
+
+  // Returns the reply; a kept step is also at reply.step (to set its `focus`, see sanitise).
   const record = async (agent, server, tool, args, { sessionId = agent, keep = true } = {}) => {
     const startedAt = performance.now();
     if (origin === null) origin = startedAt;
@@ -99,10 +271,11 @@ async function main() {
     const endedAt = performance.now();
     if (reply.isError || /^error/i.test(reply.text.trim())) throw new Error(`${agent} ${tool} failed: ${reply.text.slice(0, 300)}`);
     if (keep) {
-      steps.push({
+      reply.step = {
         agent, tool, args,
         startMs: Math.round(startedAt - origin), endMs: Math.round(endedAt - origin), output: reply.text,
-      });
+      };
+      steps.push(reply.step);
     }
     return reply;
   };
@@ -115,11 +288,14 @@ async function main() {
     servers.push(await McpServer.start(binary, baseEnv));
     servers.push(await McpServer.start(binary, baseEnv));
 
-    const port = 9400 + Math.floor(Math.random() * 500);
+    const port = await freePort();
     browser = spawn(browserPath, ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", String(port)],
       { env: { ...process.env, ...baseEnv, MOZ_HEADLESS: "1" }, stdio: "ignore", detached: true });
+    // A wrong browser path fails here, not as an uncaught 'error' that would skip cleanup.
+    browser.on("error", (error) => { browserError = error; });
     for (let attempt = 0; attempt < 100 && !socket; attempt++) {
       await delay(200);
+      if (browserError) throw new Error(`the browser did not start (${browserPath}): ${browserError.message}`);
       socket = await new Promise((resolve) => {
         const candidate = new WebSocket(`ws://127.0.0.1:${port}/session`);
         candidate.onopen = () => resolve(candidate);
@@ -147,7 +323,7 @@ async function main() {
     }
     if (!linked) throw new Error("the add-on did not connect to the server");
 
-    // Three agents, in parallel.
+    // Three clients, in parallel.
     const reads = await Promise.all(AGENTS.map(async ({ id, page }, index) => {
       const server = servers[index];
       const open = await record(id, server, "browser_open_tab", { browser: "zen", url: page });
@@ -155,9 +331,10 @@ async function main() {
       if (!tabId) throw new Error(`${id}: no tab id in ${open.text.slice(0, 200)}`);
       const read = await record(id, server, "browser_read", { browser: "zen", tab_id: tabId, max_chars: 1500 });
       const snap = await record(id, server, "browser_snapshot", { browser: "zen", tab_id: tabId });
-      const link = /\[(\d+)\] a "/.exec(snap.text)?.[1];
-      if (!link) throw new Error(`${id}: no link in the snapshot`);
-      await record(id, server, "browser_click", { browser: "zen", tab_id: tabId, index: Number(link), return_state: true });
+      const link = chooseLink(snap.text, LINK_INTENTS[id]);
+      if (link === undefined) throw new Error(`${id}: no link in the snapshot`);
+      snap.step.focus = `[${link}] a "`;
+      await record(id, server, "browser_click", { browser: "zen", tab_id: tabId, index: link, return_state: true });
       await record(id, server, "browser_close_all_tabs", { browser: "zen" });
       return firstHeading(read.text);
     }));
@@ -165,28 +342,38 @@ async function main() {
     // The writer: agent-1's server, background-only.
     const writer = servers[0];
     const note = AGENTS.map(({ id }, index) => `${id}: ${reads[index] || "(no heading)"}`).join("\n");
-    launchedTextEdit = !textEditWasRunning; // set first: a launch that throws is still quit in cleanup
+    textEdit.launched = true; // set first: a launch that throws is still cleaned up
     await record("writer", writer, "open_app", { app: "TextEdit", wait_for_window_ms: 5000 }, { sessionId: null });
-    createdDocument = true;
-    // TextEdit opens on a file chooser; File > New gives it a blank document.
+    // Before making anything, check TextEdit came up empty: a window now is a
+    // restored draft (or something else of the user's), so stop and touch nothing.
+    const launched = await record("writer", writer, "get_app_state", { app: "TextEdit", max_depth: 1 }, { sessionId: null });
+    try { assertNoLaunchWindows(launched.text); } catch (error) { textEdit.leaveAlone = "TextEdit restored windows on launch"; throw error; }
+    // File > New gives TextEdit a blank document: the only one the recorder may close.
+    textEdit.docOpen = true;
     await record("writer", writer, "menu_action", { app: "TextEdit", path: "File > New" }, { sessionId: null });
     const area = await record("writer", writer, "get_app_state", { app: "TextEdit", query: "TextArea" }, { sessionId: null });
-    if (!/windows=1\b/.test(area.text)) throw new Error(`expected exactly the one TextEdit window this script made: ${area.text.slice(0, 120)}`);
+    try { textEdit.docName = createdDocumentName(area.text); } catch (error) {
+      textEdit.leaveAlone = "TextEdit shows a window the recorder didn't make (close the recorder's new Untitled document by hand, Don't Save)";
+      throw error;
+    }
     const areaId = /\[(e\d+)\][^\n]*TextArea/i.exec(area.text)?.[1];
     if (!areaId) throw new Error(`no text area in TextEdit: ${area.text.slice(0, 300)}`);
     await record("writer", writer, "set_value", { element_id: areaId, value: note }, { sessionId: null });
     const back = await record("writer", writer, "get_app_state", { app: "TextEdit", query: "TextArea" }, { sessionId: null });
-    if (!back.text.includes(reads[0] || "agent-1")) throw new Error(`the note did not land: ${back.text.slice(0, 300)}`);
+    if (!back.text.includes((reads[0] || "agent-1").slice(0, 40))) throw new Error(`the note did not land: ${back.text.slice(0, 300)}`);
     // File > Close is disabled for a background app, so press the window's
     // close button (the first unlabelled button, the leftmost traffic light).
-    const chrome = await quiet(writer, "get_app_state", { app: "TextEdit", max_depth: 4 });
+    // This read is recorded so the click's element id is explained.
+    const chrome = await record("writer", writer, "get_app_state", { app: "TextEdit", query: "Button", max_depth: 4 }, { sessionId: null });
     const closeButton = /\[(e\d+)\] Button[ \t]*$/m.exec(chrome.text)?.[1];
     if (!closeButton) throw new Error(`no close button: ${chrome.text.slice(0, 300)}`);
+    chrome.step.focus = `[${closeButton}] Button`;
     await record("writer", writer, "click", { app: "TextEdit", element_id: closeButton }, { sessionId: null });
-    createdDocument = false;
-    await record("writer", writer, "get_app_state", { app: "TextEdit" }, { sessionId: null });
+    const after = await record("writer", writer, "get_app_state", { app: "TextEdit" }, { sessionId: null });
+    textEdit.docOpen = appWindows(after.text).titles.includes(textEdit.docName);
+    if (textEdit.docOpen) throw new Error(`the close button left "${textEdit.docName}" open`);
 
-    const doc = { recorded: "2026-12-10", client: "T3 Code", prompt: PROMPT, agents: AGENTS, steps: [...steps].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs).map(sanitise) };
+    const doc = { recorded: "2026-12-10", client: CLIENT, prompt: TASK, agents: AGENTS, steps: [...steps].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs).map(sanitise) };
     const json = `${JSON.stringify(doc, null, 2)}\n`;
     // The public owner/repo slug on a page we read (URL or breadcrumb) is not the local user leaking.
     const leaks = withoutPublicSlug(json);
@@ -203,20 +390,7 @@ async function main() {
     });
     console.log(`wrote docs/site/replay.json with ${steps.length} steps\n${overlap.join("\n")}\n${note}`);
   } finally {
-    try {
-      if (createdDocument && servers[0]) {
-        // The close button did not run (a step threw first): if this script launched TextEdit, discard its documents and quit; otherwise leave it and warn.
-        if (launchedTextEdit) execFileSync("osascript", ["-e", TEXTEDIT_QUIT]);
-        else console.error("warning: could not close the recorder's TextEdit document; close it by hand");
-      } else if (launchedTextEdit) {
-        execFileSync("osascript", ["-e", TEXTEDIT_QUIT]);
-      }
-    } catch {}
-    try { socket?.close(); } catch {}
-    try { if (browser) process.kill(-browser.pid, "SIGKILL"); } catch {}
-    for (const server of servers) try { server.close(); } catch {}
-    await delay(300);
-    await rm(support, { recursive: true, force: true }).catch(() => {});
+    await cleanup();
   }
 }
 
