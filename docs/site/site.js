@@ -682,19 +682,22 @@ function initDepth(root) {
   queue();
 }
 
-// ---- recordings: started by script, never with reduced motion, always pausable ----
+// ---- recordings and the hero film: started by script, never with reduced motion, always pausable ----
 // The <video> elements carry no autoplay and keep their native controls, so with
 // script off nothing moves unless the visitor presses play. Here, when reduced
 // motion is off, the controls give way to one Pause / Play button per figure
 // (.vid-toggle), and each video plays while it is on screen. A visitor's pause
 // sticks: scrolling back does not restart it. With reduced motion nothing plays
-// on its own, the native controls stay and the button is hidden.
+// on its own, the native controls stay and the button is hidden. The button's
+// data-name ("the film") names what it controls in its aria-label. The hero film
+// has preload="none": its files load only when it first plays.
 
 function initVideos(root) {
   const toggles = Array.from(root.querySelectorAll('.vid-toggle'));
   const groups = toggles.map((button) => {
     const figure = button.closest('figure');
-    return { button, bar: button.parentElement, videos: figure ? Array.from(figure.querySelectorAll('video')) : [], paused: false };
+    const name = button.getAttribute('data-name') || 'the recordings';
+    return { button, name, bar: button.parentElement, videos: figure ? Array.from(figure.querySelectorAll('video')) : [], paused: false };
   }).filter((g) => g.videos.length);
   if (!groups.length) return;
   const query = motionQuery();
@@ -716,7 +719,7 @@ function initVideos(root) {
     });
     g.button.setAttribute('data-paused', g.paused ? 'true' : 'false');
     g.button.textContent = g.paused ? 'Play' : 'Pause';
-    g.button.setAttribute('aria-label', g.paused ? 'Play the recordings' : 'Pause the recordings');
+    g.button.setAttribute('aria-label', (g.paused ? 'Play ' : 'Pause ') + g.name);
   }
 
   groups.forEach((g) => {
@@ -742,222 +745,6 @@ function initVideos(root) {
   groups.forEach(sync);
 }
 
-// ---- hero replay ----
-// A recorded three-client session replayed over the pre-rendered hero. All of the
-// text is in the markup already; playback only toggles classes and types into
-// the note, so with script off, or reduced motion, the finished state is shown.
-//
-// MARKUP CONTRACT (Task 3 builds to this):
-//   <script type="application/json" id="replay-data"> = { steps: [{ agent, tool,
-//   startMs, endMs }] }, those fields of docs/site/replay.json's steps (nothing
-//   else is read), loaded after <script src="replay-timing.js">
-//   (defines window.DeskhandReplay).
-//   #hero-shots                  container; the cursor is positioned inside it
-//                                (it should be position: relative).
-//   [data-step="<i>"]            one element per replay.json step, i = index in
-//                                steps; pre-rendered and visible when static.
-//                                Optional data-step-target="<name>" names the
-//                                [data-target] the cursor moves to on reveal.
-//   [data-chip="agent-1|2|3"]    tab chip per agent: gets .is-active while the
-//                                agent works and .is-done after its last step.
-//   [data-note]                  the TextEdit text holding the final note text;
-//                                the player types it in, then restores it.
-//   [data-cursor]                absolutely positioned; moved with a transform.
-//   [data-target="<name>"]       things the cursor can point at.
-//   [data-replay-toggle]         Pause / Play button; label and aria-label are set.
-// Hidden-until-revealed steps get .is-pending (removed on reveal); the playing
-// container gets .is-replaying. Nothing is ever removed from the DOM; the note's
-// original markup is saved and restored, and is aria-hidden only while partly typed.
-// A visitor's Pause freezes the current frame; leaving the viewport pauses and
-// returning resumes where it stopped. The loop does not restart while a step's
-// <details> is open. Any error ends playback in the finished state for good.
-
-function initReplay(root) {
-  const shots = root.querySelector('#hero-shots');
-  const dataEl = root.querySelector('#replay-data');
-  const timing = window.DeskhandReplay;
-  if (!shots || !dataEl || !timing) return;
-  let data;
-  try { data = JSON.parse(dataEl.textContent); } catch (e) { return; }
-  const steps = data.steps || [];
-  const rows = steps.map((_, i) => shots.querySelector('[data-step="' + i + '"]'));
-  const chips = {};
-  shots.querySelectorAll('[data-chip]').forEach((c) => { chips[c.getAttribute('data-chip')] = c; });
-  const note = shots.querySelector('[data-note]');
-  const cursor = shots.querySelector('[data-cursor]');
-  const button = root.querySelector('[data-replay-toggle]');
-  const noteHTML = note ? note.innerHTML : '';
-  const fullNote = note ? note.textContent : '';
-  const lastOf = {};
-  steps.forEach((s, i) => { lastOf[s.agent] = i; });
-  const typeAt = steps.findIndex((s) => s.tool === 'set_value');
-  const timeline = timing.schedule(steps);
-
-  const query = motionQuery();
-  const reduce = () => !!(query && query.matches);
-  let paused = false;
-  let inView = false;
-  let timer = 0;
-  let queue = [];
-  let pos = 0;
-  let elapsed = 0;
-  let restart = false;
-  let failed = false; // a tick threw: stay in the finished state from now on
-  let t0 = 0;
-  const CHAR_MS = 35; // typing speed for the note
-  const AFTER_TYPING_MS = 450; // pause between the last character and the next step
-  const HOLD_MS = 3000; // the finished frame stays this long before the loop restarts
-  const OPEN_RECHECK_MS = 1000; // while a step is expanded, look again this often before restarting
-
-  function finished() {
-    rows.forEach((r) => r && r.classList.remove('is-pending'));
-    Object.keys(chips).forEach((k) => { chips[k].classList.remove('is-active'); chips[k].classList.add('is-done'); });
-    if (note) {
-      note.innerHTML = noteHTML;
-      note.removeAttribute('aria-hidden');
-    }
-    if (cursor) { cursor.style.opacity = ''; cursor.style.transform = ''; }
-    shots.classList.remove('is-replaying');
-  }
-
-  function reset() {
-    shots.classList.add('is-replaying');
-    rows.forEach((r) => r && r.classList.add('is-pending'));
-    Object.keys(chips).forEach((k) => chips[k].classList.remove('is-active', 'is-done'));
-    if (note && typeAt >= 0) { note.textContent = ''; note.setAttribute('aria-hidden', 'true'); }
-    if (cursor) cursor.style.opacity = '0';
-  }
-
-  function pointAt(name) {
-    const target = name && shots.querySelector('[data-target="' + name + '"]');
-    if (!cursor || !target) return;
-    const a = shots.getBoundingClientRect();
-    const b = target.getBoundingClientRect();
-    cursor.style.opacity = '1';
-    cursor.style.transform = 'translate(' + Math.round(b.left - a.left + b.width / 2) + 'px,' + Math.round(b.top - a.top + b.height / 2) + 'px)';
-  }
-
-  function reveal(i) {
-    const row = rows[i];
-    const step = steps[i];
-    if (row) {
-      row.classList.remove('is-pending');
-      pointAt(row.getAttribute('data-step-target'));
-    }
-    const chip = chips[step.agent];
-    if (chip) {
-      chip.classList.add('is-active');
-      if (lastOf[step.agent] === i) { chip.classList.remove('is-active'); chip.classList.add('is-done'); }
-    }
-  }
-
-  function build() {
-    queue = [];
-    const times = timeline.map((t) => ({ index: t.index, at: t.atMs }));
-    if (note && typeAt >= 0) {
-      const k = times.findIndex((t) => t.index === typeAt);
-      const start = times[k].at;
-      for (let n = 1; n <= fullNote.length; n++) {
-        queue.push({
-          at: start + n * CHAR_MS,
-          run: () => {
-            note.textContent = fullNote.slice(0, n);
-            // the whole note is there: screen readers may read it again
-            if (n === fullNote.length) note.removeAttribute('aria-hidden');
-          },
-        });
-      }
-      // The steps after set_value (the writer's read-back, the close click and its
-      // final check, and so the cursor's move to the close button) wait until the
-      // note is typed; they shift together and keep their order and spacing.
-      const later = times.slice(k + 1);
-      if (later.length) {
-        const shift = Math.max(0, start + fullNote.length * CHAR_MS + AFTER_TYPING_MS - later[0].at);
-        later.forEach((t) => { t.at += shift; });
-      }
-    }
-    times.forEach((t) => queue.push({ at: t.at, run: () => reveal(t.index) }));
-    queue.sort((a, b) => a.at - b.at);
-    const end = queue.length ? queue[queue.length - 1].at : 0;
-    queue.push({ at: end + HOLD_MS, run: () => { restart = true; } });
-  }
-
-  function tick() {
-    timer = 0;
-    try {
-      const now = performance.now() - t0;
-      while (pos < queue.length && queue[pos].at <= now) queue[pos++].run();
-      if (restart) {
-        // a visitor reading an expanded step keeps it: restart once they close it
-        if (shots.querySelector('.rp-step details[open]')) { timer = setTimeout(tick, OPEN_RECHECK_MS); return; }
-        restart = false;
-        begin();
-        return;
-      }
-      if (pos < queue.length) timer = setTimeout(tick, Math.max(0, queue[pos].at - now));
-    } catch (e) {
-      if (timer) clearTimeout(timer);
-      timer = 0;
-      queue = [];
-      failed = true;
-      finished();
-    }
-  }
-
-  function begin() {
-    reset();
-    build();
-    pos = 0;
-    elapsed = 0;
-    t0 = performance.now();
-    tick();
-  }
-
-  function stop() {
-    if (timer) { clearTimeout(timer); timer = 0; elapsed = performance.now() - t0; }
-  }
-
-  function resume() {
-    if (timer) return;
-    if (failed) { finished(); return; }
-    if (!queue.length) { begin(); return; }
-    // at the end of a loop, tick restarts it (unless a step is open)
-    if (pos >= queue.length) restart = true;
-    t0 = performance.now() - elapsed;
-    tick();
-  }
-
-  function sync() {
-    if (reduce()) {
-      stop();
-      queue = [];
-      finished();
-    } else if (paused || !inView) {
-      stop();
-    } else {
-      resume();
-    }
-    if (button) {
-      button.hidden = reduce();
-      button.setAttribute('data-paused', paused ? 'true' : 'false');
-      button.textContent = paused ? 'Play' : 'Pause';
-      button.setAttribute('aria-label', paused ? 'Play the replay' : 'Pause the replay');
-    }
-  }
-
-  if (button) button.addEventListener('click', () => { paused = !paused; sync(); });
-  if ('IntersectionObserver' in window) {
-    new IntersectionObserver((entries) => {
-      entries.forEach((e) => { inView = e.isIntersecting; });
-      sync();
-    }, { threshold: 0.25 }).observe(shots);
-  } else {
-    inView = true;
-  }
-  onQueryChange(query, sync);
-  sync();
-}
-
 // ---- print ----
 // Closed <details> do not print their content in every browser, so open them all
 // for printing and put them back afterwards.
@@ -979,7 +766,7 @@ function initPrint(root) {
 
 function init() {
   const root = document.documentElement;
-  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initPalette, initReveals, initCounters, initTerminal, initDepth, initVideos, initReplay, initPrint];
+  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initPalette, initReveals, initCounters, initTerminal, initDepth, initVideos, initPrint];
   steps.forEach((step) => {
     try { step(step === initTheme ? root : document); } catch (e) { /* one feature failing must not stop the rest */ }
   });

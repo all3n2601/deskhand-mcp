@@ -28,7 +28,8 @@
 // (+faststart, yuv420p) with a target bitrate derived from the budget, retried up to 3
 // times at lower bitrates; (5) the poster is the last composed frame, cwebp'd within budget.
 // Requires macOS (swift, CoreText), ffmpeg (libvpx-vp9, libx264) and cwebp.
-// Prints { durationMs, speed, bytes: { webm, mp4, webp } }.
+// Writes <out-dir>/hero-take.json = { durationMs, speed } (read by build-hero-replay.mjs
+// for the caption's speed bracket, and by site-check). Prints { durationMs, speed, bytes: { webm, mp4, webp } }.
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -300,6 +301,7 @@ export async function compose(opts) {
     bytes.webm = await encode("vp9", master, path.join(opts.outDir, "hero-take.webm"), durationS, opts.maxBytes, work);
     bytes.mp4 = await encode("h264", master, path.join(opts.outDir, "hero-take.mp4"), durationS, opts.maxBytes, work);
     bytes.webp = await poster(master, path.join(opts.outDir, "hero-take.webp"), work);
+    await writeFile(path.join(opts.outDir, "hero-take.json"), `${JSON.stringify({ durationMs: realMs, speed })}\n`);
     return { durationMs: realMs, speed, bytes };
   } finally {
     await rm(work, { recursive: true, force: true });

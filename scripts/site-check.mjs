@@ -3,14 +3,20 @@
 // honest content (README wording, the published state of the npm package, registry entry and release), no external
 // requests, the hooks the CSS and JS rely on, and a small total size.
 // Node built-ins only. Exits 0 when everything passes, 1 with one line per failure.
+//
+//   node scripts/site-check.mjs [--site-dir <dir>]
+//
+// --site-dir (or SITE_DIR) checks another copy of docs/site, for example one with
+// test media; the README, npm/package.json and the generator still come from this repo.
 
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const siteDir = join(root, 'docs', 'site');
+const siteArg = process.argv.indexOf('--site-dir');
+const siteDir = resolve(siteArg > 0 && process.argv[siteArg + 1] ? process.argv[siteArg + 1] : process.env.SITE_DIR || join(root, 'docs', 'site'));
 const indexPath = join(siteDir, 'index.html');
 const readmePath = join(root, 'README.md');
 
@@ -20,13 +26,22 @@ const BUILT_CMD = 'claude mcp add deskhand -- /path/to/deskhand';
 const NUMBERS = ['0.008', '0.041', '0.132'];
 const AREAS = ['See', 'Act', 'Clipboard', 'Browser', 'File picker'];
 const MAX_BYTES = 400_000;
-const SECTION_IDS = ['top', 'how', 'live', 'why', 'tools', 'measurements', 'install', 'faq', 'limits', 'try', 'credits'];
-const HOOK_IDS = ['hero-shots', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'feature-tabs', 'theme-toggle'];
-// The hero replay: its caption, word for word, and how a step's real duration is shown.
-const REPLAY_CAPTION = "Replay of a real session, 10 December 2026: three Deskhand clients driven by scripts/record-hero-replay.mjs, one browser, then TextEdit. The window frame is drawn by this page, and the cursor's path is illustrative. Replayed slower than real time so each step can be followed; each step shows its real duration.";
+const SECTION_IDS = ['top', 'steps', 'how', 'live', 'why', 'tools', 'measurements', 'install', 'faq', 'limits', 'try', 'credits'];
+const HOOK_IDS = ['hero-shots', 'transcript', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'feature-tabs', 'theme-toggle'];
+// The hero film: its caption, word for word. When the take was sped up, a bracket
+// " [N× speed.]" follows, N from img/hero-take.json (written by compose-hero.mjs).
+const FILM_CAPTION = 'A real Claude session in T3 Code driving Deskhand, filmed window by window on 10 December 2026. The browser is a throwaway profile; nothing on screen was staged.';
+const FILM_BRACKET = / \[\d+(\.\d)?× speed\.\]$/;
+// The page's total (docs/site without these two files), each video file, and the poster.
+const FILM_VIDEOS = ['img/hero-take.webm', 'img/hero-take.mp4'];
+const FILM_POSTER = 'img/hero-take.webp';
+const FILM_JSON = 'img/hero-take.json';
+const FILM_VIDEO_MAX = 1_500_000;
+const FILM_POSTER_MAX = 40_000;
+const FILM_MISSING = 'hero-take.* missing: film the take (Task 5)';
+// The step-by-step transcript: its caption, word for word, and how a step's real duration is shown.
+const REPLAY_CAPTION = 'A separate recorded run, 10 December 2026: three Deskhand clients driven by scripts/record-hero-replay.mjs, one browser, then TextEdit. The window frame is drawn by this page; each step shows its real duration.';
 const REPLAY_LINK = 'Transcript (JSON, outputs trimmed)';
-// The only step fields inlined in #replay-data (what the player reads); the rest stays in replay.json.
-const REPLAY_PLAYER_FIELDS = ['agent', 'tool', 'startMs', 'endMs'];
 const replayDuration = (s) => `${((s.endMs - s.startMs) / 1000).toFixed(3)} s`;
 const TERMINAL_LINES = [
   'get_app_state',
@@ -62,9 +77,7 @@ const OPTIONAL_FILES = [
       ['the "html.reveal-ready .reveal.is-visible" rule that shows a revealed block (opacity: 1)', /html\.reveal-ready\s+\.reveal\.is-visible\s*\{[^}]*\bopacity:\s*1\s*[;}]/],
       ['a @media print block that shows every .reveal', /@media\s+print\b[^]*?\.reveal\s*\{[^}]*opacity:\s*1/],
       ['an overflow scroll cue (background-attachment local, via "local" in a background layer)', /no-repeat\s+local\b/],
-      ['a .is-pending rule for the hero replay', /\.is-replaying\s[^{]*\.is-pending\b/],
-      ['.is-active and .is-done rules for the tab chips', /\[data-chip\]\.is-active[\s\S]*\[data-chip\]\.is-done|\[data-chip\]\.is-done[\s\S]*\[data-chip\]\.is-active/],
-      ['a transition on the replay cursor', /\[data-cursor\]\s*\{[^}]*\btransition:/],
+      ['the hero film frame (.film-frame)', /\.film-frame\s*\{/],
     ],
     forbid: [
       ...NO_EXTERNAL,
@@ -80,16 +93,6 @@ const OPTIONAL_FILES = [
     ],
   },
   {
-    file: 'replay-timing.js',
-    mustExist: true, // required since the hero replay
-    syntax: true,
-    forbid: [
-      ...NO_EXTERNAL,
-      ['a dynamic import()', /\bimport\s*\(/],
-    ],
-    contains: [['a schedule() function', /function\s+schedule\s*\(/]],
-  },
-  {
     file: 'site.js',
     mustExist: true, // required since Task 3
     syntax: true,
@@ -98,6 +101,8 @@ const OPTIONAL_FILES = [
       ['a dynamic import()', /\bimport\s*\(/],
       ['importScripts', /\bimportScripts\b/],
       ['aria-busy (no live region to pair it with)', /aria-busy/],
+      ['the removed replay player (initReplay)', /\binitReplay\b/],
+      ['an autoplay attribute (playback starts only in view and without reduced motion)', /\.autoplay\s*=|setAttribute\('autoplay'/],
     ],
     contains: [
       ['the tab semantics added at init: role "tablist"', /setAttribute\('role',\s*'tablist'\)/],
@@ -372,11 +377,17 @@ const pageText = collapse(textOf(html));
     check((t.attrs.alt ?? '').trim().length >= 20, `<img src="${src}"> needs a descriptive alt`);
     check(/^\d+$/.test(t.attrs.width ?? '') && /^\d+$/.test(t.attrs.height ?? ''), `<img src="${src}"> needs width and height (no layout shift)`);
   }
+  // the hero film's files are checked (once, with their own message) in the hero block
+  const film = (p) => p === FILM_POSTER || FILM_VIDEOS.includes(p);
   for (const t of videos) {
-    const src = t.attrs.src ?? '';
+    const body = /^[\s\S]*?<\/video>/i.exec(html.slice(t.index))?.[0] ?? '';
+    const sources = t.attrs.src !== undefined ? [t.attrs.src] : openTags(body, 'source').map((s) => s.attrs.src ?? '');
+    const src = sources.join(', ');
     const poster = t.attrs.poster ?? '';
-    check(existsSync(join(siteDir, src)), `<video src="${src}"> must exist in docs/site`);
-    check(poster !== '' && existsSync(join(siteDir, poster)), `<video src="${src}"> needs a local poster`);
+    check(sources.length > 0 && sources.every((p) => p !== ''), `<video> needs a src or <source src> children`);
+    for (const p of sources) if (!film(p)) check(existsSync(join(siteDir, p)), `<video src="${p}"> must exist in docs/site`);
+    check(poster !== '' && (film(poster) || existsSync(join(siteDir, poster))), `<video src="${src}"> needs a local poster`);
+    check(!('autoplay' in t.attrs), `<video src="${src}"> must not autoplay (site.js starts playback in view, never with reduced motion)`);
     check('muted' in t.attrs && 'playsinline' in t.attrs, `<video src="${src}"> must be muted and playsinline`);
     check((t.attrs['aria-label'] ?? '').trim().length >= 20, `<video src="${src}"> needs a descriptive aria-label`);
     check(/^\d+$/.test(t.attrs.width ?? '') && /^\d+$/.test(t.attrs.height ?? ''), `<video src="${src}"> needs width and height (no layout shift)`);
@@ -385,9 +396,93 @@ const pageText = collapse(textOf(html));
   check(!/hero-scene|two cursors|Illustration:/i.test(raw), 'the old cursor illustration must stay removed');
 }
 
-// hero: a replay of a real recorded session. replay.json is the only source of
-// what the hero shows; the static markup is generated from it by
-// scripts/build-hero-replay.mjs and is the finished state (no script needed).
+const sameKeys = (o, keys) => !!o && typeof o === 'object' && !Array.isArray(o) && JSON.stringify(Object.keys(o).sort()) === JSON.stringify([...keys].sort());
+const gen = join(root, 'scripts', 'build-hero-replay.mjs');
+let generator = null;
+check(existsSync(gen), 'scripts/build-hero-replay.mjs is missing');
+if (existsSync(gen)) {
+  try { generator = await import(gen); } catch (e) { check(false, `scripts/build-hero-replay.mjs failed to load: ${e.message}`); }
+}
+const generated = (start, end) => raw.split(start)[1]?.split(end)[0];
+
+// hero: a film of a real Claude session. compose-hero.mjs writes the two video
+// files, the poster and img/hero-take.json ({ durationMs, speed }); the figure is
+// written from hero-take.json by scripts/build-hero-replay.mjs. The video is muted,
+// inline, not preloaded and has no autoplay attribute: site.js plays it while it is
+// in view, never with reduced motion; without script the native controls stay.
+{
+  const shots = elementById(html, 'hero-shots');
+  const shotsHtml = shots ? shots.inner : '';
+  const missing = [...FILM_VIDEOS, FILM_POSTER, FILM_JSON].filter((p) => !existsSync(join(siteDir, p)));
+  check(missing.length === 0, `${FILM_MISSING} (no ${missing.map((p) => `docs/site/${p}`).join(', ')})`);
+
+  let take = null;
+  if (existsSync(join(siteDir, FILM_JSON))) {
+    try { take = JSON.parse(readFileSync(join(siteDir, FILM_JSON), 'utf8')); } catch (e) { check(false, `${FILM_JSON} does not parse: ${e.message}`); }
+  }
+  if (take) {
+    check(sameKeys(take, ['durationMs', 'speed']), `${FILM_JSON} must be exactly { durationMs, speed }`);
+    check(Number.isFinite(take.durationMs) && take.durationMs > 0, `${FILM_JSON} durationMs must be a positive number of milliseconds`);
+    try {
+      const { computeSpeed } = await import(join(root, 'scripts', 'compose-hero.mjs'));
+      const want = Number.isFinite(take.durationMs) ? computeSpeed(take.durationMs).speed : NaN;
+      check(take.speed === want, `${FILM_JSON} speed must be ${want} for a ${take.durationMs} ms take (real time up to 45 s, else about 30 s)`);
+    } catch (e) {
+      check(false, `scripts/compose-hero.mjs failed to load: ${e.message}`);
+    }
+  }
+  for (const p of FILM_VIDEOS) {
+    if (existsSync(join(siteDir, p))) {
+      const size = statSync(join(siteDir, p)).size;
+      check(size <= FILM_VIDEO_MAX, `docs/site/${p} is ${size} bytes; must be at most ${FILM_VIDEO_MAX}`);
+    }
+  }
+  if (existsSync(join(siteDir, FILM_POSTER))) {
+    const size = statSync(join(siteDir, FILM_POSTER)).size;
+    check(size <= FILM_POSTER_MAX, `docs/site/${FILM_POSTER} is ${size} bytes; must be at most ${FILM_POSTER_MAX}`);
+  }
+
+  const videos = openTags(shotsHtml, 'video');
+  check(videos.length === 1, `#hero-shots must hold exactly one <video> (the film), found ${videos.length}`);
+  const v = videos[0];
+  if (v) {
+    const a = v.attrs;
+    check(a.preload === 'none', 'the hero <video> must have preload="none"');
+    check(!('autoplay' in a), 'the hero <video> must not have an autoplay attribute (site.js starts playback)');
+    check(a.poster === FILM_POSTER, `the hero <video> poster must be ${FILM_POSTER}`);
+    check('muted' in a && 'playsinline' in a, 'the hero <video> must be muted and playsinline');
+    check('controls' in a, 'the hero <video> must keep native controls in the HTML (site.js swaps them for the Pause button)');
+    check(a.width === '1600' && a.height === '900', 'the hero <video> must be width="1600" height="900"');
+    check(a.src === undefined, 'the hero <video> takes its files from <source> children, not src');
+    const body = /^[\s\S]*?<\/video>/i.exec(shotsHtml.slice(v.index))?.[0] ?? '';
+    const sources = openTags(body, 'source').map((t) => [t.attrs.src, t.attrs.type]);
+    const want = [['img/hero-take.webm', 'video/webm'], ['img/hero-take.mp4', 'video/mp4']];
+    check(JSON.stringify(sources) === JSON.stringify(want), 'the hero <video> needs <source src="img/hero-take.webm" type="video/webm"> then <source src="img/hero-take.mp4" type="video/mp4">');
+    check((a['aria-label'] ?? '').trim().length >= 20, 'the hero <video> needs a descriptive aria-label');
+  }
+
+  const cap = /<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/.exec(shotsHtml);
+  const text = cap ? collapse(textOf(cap[1])) : '';
+  const bracket = FILM_BRACKET.exec(text);
+  const exact = text === FILM_CAPTION || (!!bracket && text === FILM_CAPTION + bracket[0]);
+  check(exact, `the hero caption must read exactly: ${FILM_CAPTION} (followed by " [N× speed.]" only when the take was sped up)`);
+  if (take && Number.isFinite(take.speed)) {
+    const want = take.speed > 1 ? `${FILM_CAPTION} [${take.speed.toFixed(1)}× speed.]` : FILM_CAPTION;
+    check(text === want, `the hero caption must match ${FILM_JSON} (speed ${take.speed}): ${want}`);
+  }
+  check(/<button\b[^>]*\sclass="vid-toggle"[^>]*>\s*Pause\s*<\/button>/.test(shotsHtml), 'the hero needs a .vid-toggle Pause button');
+  check(!/\sdata-step=/.test(shotsHtml), 'the step-by-step transcript must not be inside the hero');
+
+  if (generator) {
+    const block = generated(generator.FILM_START, generator.FILM_END);
+    check(block !== undefined, `index.html needs the ${generator.FILM_START} ... ${generator.FILM_END} block`);
+    check(block !== undefined && block === generator.renderHeroFilm(take), 'the hero film markup is stale: run node scripts/build-hero-replay.mjs');
+  }
+}
+
+// step by step: a static transcript of a real recorded run, under the hero.
+// replay.json is the only source of what it shows; the markup is generated from it
+// by scripts/build-hero-replay.mjs. Nothing animates it: no player, no cursor.
 {
   const jsonPath = join(siteDir, 'replay.json');
   let data = null;
@@ -395,7 +490,6 @@ const pageText = collapse(textOf(html));
   if (existsSync(jsonPath)) {
     try { data = JSON.parse(readFileSync(jsonPath, 'utf8')); } catch (e) { check(false, `docs/site/replay.json does not parse: ${e.message}`); }
   }
-  const sameKeys = (o, keys) => !!o && typeof o === 'object' && !Array.isArray(o) && JSON.stringify(Object.keys(o).sort()) === JSON.stringify([...keys].sort());
   const AGENT_IDS = ['agent-1', 'agent-2', 'agent-3'];
   if (data) {
     check(sameKeys(data, ['recorded', 'client', 'prompt', 'agents', 'steps']), `replay.json must have exactly the keys recorded, client, prompt, agents, steps (found ${Object.keys(data).join(', ')})`);
@@ -418,69 +512,48 @@ const pageText = collapse(textOf(html));
     });
   }
 
-  // the inline copy the player reads: only the fields it uses, each equal to the file's
-  const inline = /<script\b[^>]*\sid="replay-data"[^>]*>([\s\S]*?)<\/script>/.exec(raw);
-  check(!!inline && /\stype="application\/json"/.test(inline[0]), 'the page must inline the replay as <script type="application/json" id="replay-data">');
-  if (inline && data && Array.isArray(data.steps)) {
-    let parsed = null;
-    try { parsed = JSON.parse(inline[1]); } catch (e) { check(false, `#replay-data does not parse: ${e.message}`); }
-    if (parsed) {
-      const fix = ' (run node scripts/build-hero-replay.mjs)';
-      check(sameKeys(parsed, ['steps']) && Array.isArray(parsed.steps), `#replay-data must be exactly { steps }${fix}`);
-      const own = Array.isArray(parsed.steps) ? parsed.steps : [];
-      check(own.length === data.steps.length, `#replay-data must hold ${data.steps.length} steps, found ${own.length}${fix}`);
-      own.forEach((s, i) => {
-        check(sameKeys(s, REPLAY_PLAYER_FIELDS), `#replay-data step ${i} must have exactly the keys ${REPLAY_PLAYER_FIELDS.join(', ')}${fix}`);
-        check(REPLAY_PLAYER_FIELDS.every((k) => s?.[k] === data.steps[i]?.[k]), `#replay-data step ${i} must match replay.json's ${REPLAY_PLAYER_FIELDS.join(', ')}${fix}`);
-      });
-    }
-  }
-  const scripts = openTags(html, 'script').map((t) => t.attrs.src).filter(Boolean);
-  check(scripts.includes('replay-timing.js') && scripts.indexOf('replay-timing.js') < scripts.indexOf('site.js'), 'index.html must load replay-timing.js before site.js');
+  // the player is gone: no inlined schedule data, no timing script
+  check(!/\sid="replay-data"/.test(raw), 'the page must not inline #replay-data (the transcript is static)');
+  check(!openTags(html, 'script').some((t) => t.attrs.src === 'replay-timing.js') && !existsSync(join(siteDir, 'replay-timing.js')), 'replay-timing.js must be gone (the transcript is static)');
 
-  const shots = elementById(html, 'hero-shots');
+  const section = elementById(html, 'steps');
+  const shots = elementById(html, 'transcript');
   const shotsHtml = shots ? shots.inner : '';
-  check(!/<video\b/i.test(shotsHtml), 'the hero (#hero-shots) must not hold a <video>');
+  check(!!section && /\sid="transcript"/.test(section.inner), 'the transcript (#transcript) must sit in the #steps section');
+  const h2 = section ? /<h2\b[^>]*>([\s\S]*?)<\/h2>/.exec(section.inner) : null;
+  check(!!h2 && collapse(textOf(h2[1])) === 'Step by step', 'the #steps heading must read "Step by step"');
+  check(!/<video\b/i.test(shotsHtml), 'the transcript (#transcript) must not hold a <video>');
   const cap = /<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/.exec(shotsHtml);
-  check(!!cap && collapse(textOf(cap[1])) === REPLAY_CAPTION, `the hero caption must read exactly: ${REPLAY_CAPTION}`);
+  check(!!cap && collapse(textOf(cap[1])) === REPLAY_CAPTION, `the transcript caption must read exactly: ${REPLAY_CAPTION}`);
   const link = /<a\b[^>]*href="replay\.json"[^>]*>([\s\S]*?)<\/a>/.exec(shotsHtml);
-  check(!!link && collapse(textOf(link[1])) === REPLAY_LINK, `the hero must link "${REPLAY_LINK}" to replay.json`);
-  // the calls were driven by a script, not typed by a model: the hero labels its first line "task", never "prompt"
-  check(/<span class="rp-label">task<\/span>/.test(shotsHtml), 'the hero must label its task line "task"');
-  check(!/>\s*prompt\s*</i.test(shotsHtml) && !/T3 Code/.test(textOf(shotsHtml)), 'the hero must not say "prompt" or "T3 Code" (the calls were driven by scripts/record-hero-replay.mjs)');
-  check(/<button\b[^>]*\sdata-replay-toggle\b[^>]*>\s*Pause\s*<\/button>/.test(shotsHtml), 'the hero needs a [data-replay-toggle] Pause button');
-  check(/\sdata-cursor\b/.test(shotsHtml), 'the hero needs the [data-cursor] element');
+  check(!!link && collapse(textOf(link[1])) === REPLAY_LINK, `the transcript must link "${REPLAY_LINK}" to replay.json`);
+  // the calls were driven by a script, not typed by a model: the first line is labelled "task", never "prompt"
+  check(/<span class="rp-label">task<\/span>/.test(shotsHtml), 'the transcript must label its task line "task"');
+  check(!/>\s*prompt\s*</i.test(shotsHtml) && !/T3 Code/.test(textOf(shotsHtml)), 'the transcript must not say "prompt" or "T3 Code" (its calls were driven by scripts/record-hero-replay.mjs)');
+  check(!/\sdata-(replay-toggle|cursor)\b|\sclass="[^"]*\bis-pending\b/.test(shotsHtml), 'the transcript must be static: no [data-replay-toggle], [data-cursor] or .is-pending');
 
   if (data && Array.isArray(data.steps)) {
-    // every step pre-rendered, in its own [data-step] element, with its tool name and real duration
+    // every step rendered, in its own [data-step] element, with its tool name and real duration
     const rows = elementsWithAttr(shotsHtml, 'data-step');
-    check(rows.length === data.steps.length, `#hero-shots needs one [data-step] per replay.json step (${data.steps.length}), found ${rows.length}`);
+    check(rows.length === data.steps.length, `#transcript needs one [data-step] per replay.json step (${data.steps.length}), found ${rows.length}`);
     data.steps.forEach((s, i) => {
       const row = rows.find((r) => r.attrs['data-step'] === String(i));
       const text = row ? collapse(textOf(row.inner)) : '';
       check(!!row && text.includes(s.tool), `[data-step="${i}"] must show the tool name ${s.tool}`);
       check(!!row && text.includes(replayDuration(s)), `[data-step="${i}"] must show its real duration ${replayDuration(s)}`);
     });
-    check(rows.every((r) => !/\bis-pending\b/.test(r.attrs.class ?? '')), 'no [data-step] may be .is-pending in the static HTML (the finished state shows every step)');
     const chips = elementsWithAttr(shotsHtml, 'data-chip').map((c) => c.attrs['data-chip']);
-    check(JSON.stringify(chips) === JSON.stringify(AGENT_IDS), `#hero-shots needs a [data-chip] per agent (${AGENT_IDS.join(', ')}), found ${chips.join(', ') || 'none'}`);
+    check(JSON.stringify(chips) === JSON.stringify(AGENT_IDS), `#transcript needs a [data-chip] per agent (${AGENT_IDS.join(', ')}), found ${chips.join(', ') || 'none'}`);
     const typed = data.steps.find((s) => s.tool === 'set_value');
     const note = elementsWithAttr(shotsHtml, 'data-note')[0];
     check(!!typed && !!note && decode(note.inner.replace(/<[^>]*>/g, '')) === typed.args.value, '[data-note] must hold the note text the writer set, as static content');
   }
 
   // the markup is exactly what the generator makes from replay.json
-  const gen = join(root, 'scripts', 'build-hero-replay.mjs');
-  check(existsSync(gen), 'scripts/build-hero-replay.mjs is missing');
-  if (existsSync(gen) && data) {
-    try {
-      const { renderHeroReplay, MARK_START, MARK_END } = await import(gen);
-      const block = raw.split(MARK_START)[1]?.split(MARK_END)[0];
-      check(block !== undefined, `index.html needs the ${MARK_START} ... ${MARK_END} block`);
-      check(block !== undefined && block === renderHeroReplay(data), 'the hero replay markup is stale: run node scripts/build-hero-replay.mjs');
-    } catch (e) {
-      check(false, `scripts/build-hero-replay.mjs failed: ${e.message}`);
-    }
+  if (generator && data) {
+    const block = generated(generator.MARK_START, generator.MARK_END);
+    check(block !== undefined, `index.html needs the ${generator.MARK_START} ... ${generator.MARK_END} block`);
+    check(block !== undefined && block === generator.renderHeroReplay(data), 'the step-by-step markup is stale: run node scripts/build-hero-replay.mjs');
   }
 }
 
@@ -488,7 +561,7 @@ const pageText = collapse(textOf(html));
 {
   const p = join(siteDir, 'site.js');
   const js = existsSync(p) ? readFileSync(p, 'utf8') : '';
-  for (const name of ['initTerminal']) {
+  for (const name of ['initTerminal', 'initVideos']) {
     check(new RegExp(`function\\s+${name}\\s*\\(`).test(js), `site.js must define function ${name}`);
     check(new RegExp(`steps\\s*=\\s*\\[[^\\]]*\\b${name}\\b`).test(js), `site.js bootstrap must call ${name}`);
   }
@@ -684,8 +757,10 @@ const pageText = collapse(textOf(html));
 
 // size, and the files later tasks add
 {
-  const size = dirSize(siteDir);
-  check(size < MAX_BYTES, `docs/site is ${size} bytes; must stay under ${MAX_BYTES}`);
+  // the page's own weight: everything except the two hero video files, which load only on play
+  const films = FILM_VIDEOS.map((p) => join(siteDir, p)).filter((p) => existsSync(p)).reduce((n, p) => n + statSync(p).size, 0);
+  const size = dirSize(siteDir) - films;
+  check(size <= MAX_BYTES, `docs/site without the hero video files is ${size} bytes; must be at most ${MAX_BYTES}`);
   for (const spec of OPTIONAL_FILES) {
     const p = join(siteDir, spec.file);
     if (!existsSync(p)) {

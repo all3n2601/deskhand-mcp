@@ -764,22 +764,51 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 }
 .mac-window video { width: 100%; border-radius: 0; background: #1e1e1e; }
 
-/* ---------- hero: a replay of a real recorded session ----------
-   The markup is generated from replay.json by scripts/build-hero-replay.mjs and
-   is the finished state. site.js (initReplay) hides the steps with .is-pending
-   and reveals them on the recorded schedule while #hero-shots is .is-replaying.
-   The frame is drawn here: no vendor chrome. */
+/* ---------- hero: a film of a real Claude session ----------
+   The figure is generated from img/hero-take.json by scripts/build-hero-replay.mjs.
+   The footage is the windows themselves (T3, the agent's tab, TextEdit), composed
+   side by side; this frame only rounds and lights it. site.js (initVideos) plays it
+   in view unless reduced motion is on, and swaps the native controls for the
+   .vid-toggle button. */
+
+.depth.depth-film { aspect-ratio: auto; perspective: none; }
+/* beside the headline (two columns), the film starts below its last line */
+@media (min-width: 1001px) { .depth.depth-film { padding-top: clamp(5rem, 8vw, 7.5rem); } }
+.depth-film .depth-lattice { inset: -12% -25% -12% -12%; }
+.depth-film .depth-lamp { left: 8%; top: -10%; width: 92%; height: 70%; }
+.film-frame {
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-lg);
+  background: #0b0d10;
+  box-shadow: var(--shadow-lg), 0 0 0 1px color-mix(in srgb, var(--lamp) 18%, transparent), 0 0 60px -20px var(--lamp-glow);
+}
+.film-frame video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #0b0d10; }
+.film-foot {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem 0.9rem;
+  margin-top: 0.9rem;
+}
+html.js .film-foot .vid-bar { margin-top: 0; }
+.film-length { color: var(--faint); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+
+/* ---------- step by step: a static transcript of a real recorded run ----------
+   The markup is generated from replay.json by scripts/build-hero-replay.mjs. It
+   does not animate. The frame is drawn here: no vendor chrome. */
+
+.replay { max-width: 62rem; }
 
 .rp-agent-1 { --agent: var(--area-see); }
 .rp-agent-2 { --agent: var(--area-browser); }
 .rp-agent-3 { --agent: var(--area-file); }
 .rp-writer { --agent: var(--lamp); }
-
-.depth.depth-replay { aspect-ratio: auto; perspective: none; }
-/* beside the headline (two columns), the window starts below its last line */
-@media (min-width: 1001px) { .depth.depth-replay { padding-top: clamp(5rem, 8vw, 7.5rem); } }
-.depth-replay .depth-lattice { inset: -12% -25% -12% -12%; }
-.depth-replay .depth-lamp { left: 8%; top: -10%; width: 92%; height: 70%; }
 
 .rp-window {
   position: relative;
@@ -943,22 +972,11 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
   background: var(--panel);
   color: var(--muted);
   font-size: 0.6875rem;
-  transition: opacity 300ms ease, border-color 300ms ease, box-shadow 300ms ease, color 300ms ease;
+  border-style: dashed;
 }
 .rp-chip-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--agent); }
 .rp-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rp-chip-state { flex: none; color: var(--faint); font-family: var(--font-mono); font-size: 0.6875rem; }
-.rp-when-open, .rp-when-done { display: none; }
-[data-chip].is-active .rp-when-open,
-[data-chip].is-done .rp-when-done { display: inline; }
-[data-chip].is-active {
-  border-color: var(--lamp);
-  color: var(--fg);
-  box-shadow: 0 0 18px -6px var(--lamp-glow);
-}
-[data-chip].is-active .rp-chip-state { color: var(--lamp-text); }
-[data-chip].is-done { border-style: dashed; }
-.is-replaying [data-chip]:not(.is-active, .is-done) { opacity: 0.35; }
 
 /* sized to its content (with a floor), not stretched to the pane's height */
 .rp-doc {
@@ -986,16 +1004,6 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 .rp-doc-title { flex: 1; margin-right: 38px; color: var(--faint); font-size: 0.6875rem; text-align: center; }
 .rp-doc-body { flex: 1; padding: 0.7rem 0.8rem; }
 .rp-note { min-height: 4.8em; color: var(--fg); font-size: 0.8125rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.is-replaying .rp-note::after {
-  content: "";
-  display: inline-block;
-  width: 1.5px;
-  height: 1.1em;
-  margin-left: 1px;
-  vertical-align: -0.2em;
-  background: var(--lamp);
-  animation: blink 1s steps(1) infinite;
-}
 
 .rp-foot {
   display: flex;
@@ -1009,42 +1017,6 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 }
 .rp-meta { color: var(--faint); font-variant-numeric: tabular-nums; }
 .rp-transcript { margin-left: auto; color: var(--link); font-weight: 500; }
-.replay-toggle { min-height: 30px; }
-/* without script the button would do nothing, so it is not shown */
-html:not(.js) .replay-toggle { display: none; }
-
-/* revealing: hidden steps keep their space, so nothing shifts as they appear */
-/* visibility: hidden keeps a pending step's <summary> out of the tab order */
-.rp-step { transition: opacity 260ms ease, translate 260ms var(--ease-out), visibility 260ms; }
-.is-replaying .rp-step.is-pending { opacity: 0; translate: 0 4px; visibility: hidden; }
-
-/* the agent's cursor: placed on the drawn element a step acted on (its path is
-   illustrative). site.js moves it with a transform from the top left of
-   #hero-shots; at rest it sits on the document's close button where supported. */
-[data-cursor] {
-  position: absolute;
-  left: 0;
-  top: 0;
-  z-index: 4;
-  width: 16px;
-  height: 22px;
-  opacity: 0;
-  pointer-events: none;
-  filter: drop-shadow(0 3px 4px rgb(0 0 0 / 0.35));
-  transition: transform 600ms var(--ease), opacity 250ms ease;
-}
-[data-cursor] svg { display: block; }
-[data-cursor] path { fill: var(--lamp); stroke: var(--lamp-ink); stroke-width: 1.2; stroke-linejoin: round; }
-@supports (anchor-name: --a) {
-  .replay [data-target="close"] { anchor-name: --rp-close; }
-  .replay:not(.is-replaying) [data-cursor] {
-    position-anchor: --rp-close;
-    left: anchor(center);
-    top: anchor(center);
-    opacity: 1;
-  }
-}
-
 @container rp (max-width: 540px) {
   .rp-panes { grid-template-columns: minmax(0, 1fr); }
   .rp-agents { border-right: 0; border-bottom: 1px solid var(--line); }
@@ -1066,8 +1038,7 @@ html:not(.js) .replay-toggle { display: none; }
 .vid-bar { display: none; }
 html.js .vid-bar { position: relative; z-index: 3; display: flex; justify-content: flex-end; margin-top: 0.9rem; }
 .ex-vis .vid-bar { justify-content: flex-start; margin-top: 0.75rem; }
-.vid-toggle,
-.replay-toggle {
+.vid-toggle {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
@@ -1080,24 +1051,21 @@ html.js .vid-bar { position: relative; z-index: 3; display: flex; justify-conten
   font-size: 0.8125rem;
   font-weight: 500;
 }
-.vid-toggle:hover,
-.replay-toggle:hover { color: var(--fg); border-color: var(--faint); }
-.vid-toggle::before,
-.replay-toggle::before {
+.vid-toggle:hover { color: var(--fg); border-color: var(--faint); }
+.vid-toggle::before {
   content: "";
   width: 8px;
   height: 10px;
   border-inline: 2.5px solid currentColor;
 }
-.vid-toggle[data-paused="true"]::before,
-.replay-toggle[data-paused="true"]::before {
+.vid-toggle[data-paused="true"]::before {
   width: 0;
   height: 0;
   border-inline: 0;
   border-block: 5px solid transparent;
   border-left: 8px solid currentColor;
 }
-@media (pointer: coarse) { .vid-toggle, .replay-toggle { min-height: 44px; } }
+@media (pointer: coarse) { .vid-toggle { min-height: 44px; } }
 .product .fig { position: relative; z-index: 3; margin-left: auto; margin-right: 3%; text-align: right; }
 .fig-n { margin-right: 0.45rem; color: var(--lamp-text); white-space: nowrap; }
 
@@ -1107,7 +1075,7 @@ html.js .vid-bar { position: relative; z-index: 3; display: flex; justify-conten
   .hero h1 .h1-line { animation: rise 1000ms var(--ease-out) both; }
   .hero h1 .h1-line + .h1-line { animation-delay: 110ms; }
   .hero-side { animation: fade 900ms 380ms var(--ease-out) both; }
-  .rp-window,
+  .film-frame,
   .depth-lamp { animation: fade 1800ms 100ms ease-out both; }
 }
 @keyframes rise { from { opacity: 0; transform: translate3d(0, 0.35em, 0); } }
@@ -2387,8 +2355,6 @@ html.reveal-ready .reveal.is-visible {
   .copy,
   .tab-list,
   .vid-bar,
-  .replay-toggle,
-  [data-cursor],
   .pal-js { display: none !important; }
   .pal-all[hidden] { display: block !important; }
   .reveal { opacity: 1 !important; transform: none !important; transition: none !important; }
