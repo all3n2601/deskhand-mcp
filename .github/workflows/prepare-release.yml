@@ -3,7 +3,8 @@ name: Prepare release
 # Step one of a release. Bumps every version file, moves the CHANGELOG, signs the
 # Zen add-on with Mozilla, pushes release/v<version> and opens (or updates) a PR.
 # Merge that PR, then run Release. Re-running is safe: a matching signed .xpi is
-# kept, and the branch and PR are updated rather than duplicated.
+# kept, and the branch and PR are updated rather than duplicated. Every run starts
+# from main and force-pushes the branch, so fixes belong on main, not the branch.
 on:
   workflow_dispatch:
     inputs:
@@ -20,6 +21,7 @@ jobs:
   prepare:
     name: Prepare ${{ inputs.version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: write
       pull-requests: write
@@ -46,16 +48,28 @@ jobs:
         run: node scripts/release-version.mjs bump "$VERSION"
       - name: Rebuild the Zen page scripts
         run: node scripts/build-zen-page-scripts.mjs
+      # Everything that does not need the signature runs before signing, so a mistake
+      # here does not spend the version number with Mozilla.
+      - name: Fast checks
+        run: |
+          node scripts/site-check.mjs
+          node scripts/release-version.mjs check "$VERSION"
+          node scripts/check-tool-parity.mjs
+          node scripts/tool-defs.mjs --check
       # Mozilla signs each version once, and every run starts from a fresh main, so a
       # signed file from an earlier run is looked for in two places before signing:
       # the release branch, then the zen-signed-<version> artifact of a previous run.
+      # Failing both, the amo-upload-uuid-<version> artifact of a failed signing run is
+      # restored, so web-ext reuses that upload instead of uploading again (best effort:
+      # see docs/releasing.md for the manual recovery).
       - name: Restore an earlier signature
         run: |
           xpi="firefox-extension/signed/deskhand-zen-$VERSION.xpi"
           git fetch origin "release/v$VERSION" 2>/dev/null \
             && git checkout "origin/release/v$VERSION" -- "$xpi" 2>/dev/null || true
+          runs=$(gh run list --workflow prepare-release.yml --limit 30 --json databaseId --jq '.[].databaseId' 2>/dev/null || true)
           if [ ! -f "$xpi" ]; then
-            for id in $(gh run list --workflow prepare-release.yml --limit 30 --json databaseId --jq '.[].databaseId' 2>/dev/null || true); do
+            for id in $runs; do
               rm -rf "$RUNNER_TEMP/prev"
               if gh run download "$id" -n "zen-signed-$VERSION" -D "$RUNNER_TEMP/prev" 2>/dev/null; then
                 mkdir -p firefox-extension/signed
@@ -63,7 +77,19 @@ jobs:
               fi
             done || true
           fi
-          if [ -f "$xpi" ]; then echo "Found an earlier signed $xpi."; fi
+          if [ -f "$xpi" ]; then
+            echo "Found an earlier signed $xpi."
+          else
+            for id in $runs; do
+              rm -rf "$RUNNER_TEMP/uuid"
+              if gh run download "$id" -n "amo-upload-uuid-$VERSION" -D "$RUNNER_TEMP/uuid" 2>/dev/null \
+                && [ -f "$RUNNER_TEMP/uuid/.amo-upload-uuid" ]; then
+                cp "$RUNNER_TEMP/uuid/.amo-upload-uuid" firefox-extension/.amo-upload-uuid
+                echo "Restored the AMO upload of run $id; web-ext resumes it if the source is unchanged."
+                break
+              fi
+            done || true
+          fi
       - name: Sign the Zen add-on
         id: sign
         env:
@@ -74,7 +100,7 @@ jobs:
           if [ -f "$xpi" ] && node scripts/zen-signed.test.mjs; then
             echo "$xpi is already signed and matches the source; skipping the signature."
           else
-            npx -y web-ext@8 sign --channel=unlisted --source-dir firefox-extension \
+            npx -y web-ext@8.10.0 sign --channel=unlisted --source-dir firefox-extension \
               --artifacts-dir "$RUNNER_TEMP/zen" \
               --ignore-files 'signed/**' '*.test.mjs' PRIVACY.md
             mkdir -p firefox-extension/signed
@@ -89,14 +115,20 @@ jobs:
           name: zen-signed-${{ inputs.version }}
           path: firefox-extension/signed/deskhand-zen-${{ inputs.version }}.xpi
           retention-days: 30
+      # If Mozilla accepted the upload but web-ext gave up waiting, the version number
+      # may already be spent. web-ext records the upload in firefox-extension/.amo-upload-uuid
+      # (gitignored); keep it so the next run can resume that upload.
+      - name: Keep the AMO upload id of a failed signature
+        if: failure() && steps.sign.outcome == 'failure'
+        uses: actions/upload-artifact@v5
+        with:
+          name: amo-upload-uuid-${{ inputs.version }}
+          path: firefox-extension/.amo-upload-uuid
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Check the signed add-on matches the source
         run: node scripts/zen-signed.test.mjs
-      - name: Fast checks
-        run: |
-          node scripts/site-check.mjs
-          node scripts/release-version.mjs check "$VERSION"
-          node scripts/check-tool-parity.mjs
-          node scripts/tool-defs.mjs --check
       - name: Commit and push release/v${{ inputs.version }}
         run: |
           git config user.name "github-actions[bot]"
@@ -118,7 +150,8 @@ jobs:
               "" \
               "Then merge, and run the **Release** workflow with version $VERSION."
           } > "$RUNNER_TEMP/pr-body.md"
-          if gh pr view "release/v$VERSION" >/dev/null 2>&1; then
+          open=$(gh pr list --head "release/v$VERSION" --state open --json number --jq 'length')
+          if [ "$open" != "0" ]; then
             gh pr edit "release/v$VERSION" --body-file "$RUNNER_TEMP/pr-body.md"
           else
             gh pr create --base main --head "release/v$VERSION" \
