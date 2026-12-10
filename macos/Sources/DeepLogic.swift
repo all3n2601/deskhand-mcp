@@ -642,6 +642,12 @@ func unconfirmedSecureFieldRefusal(_ what: String) -> String {
         + "so nothing was written; try again"
 }
 
+/// How edit_text shows a field's value in its result. A password field
+/// (written only with COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1) is never echoed.
+func editTextShownValue(_ value: String, secure: Bool) -> String {
+    secure ? "hidden (a password field)" : "\"\(truncate(value, 80))\""
+}
+
 // MARK: - read_text
 
 /// read_text's arguments. Offsets and lengths count UTF-16 code units, the

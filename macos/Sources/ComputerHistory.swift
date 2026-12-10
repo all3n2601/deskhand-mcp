@@ -532,7 +532,10 @@ private final class DaemonState {
     let role = focused.flatMap { chAxString($0, kAXRoleAttribute as String) }
     let desc = focused.flatMap { chAxString($0, kAXDescriptionAttribute as String) }
       ?? focused.flatMap { chAxString($0, kAXTitleAttribute as String) }
-    let value = focused.flatMap { chAxString($0, kAXValueAttribute as String) }
+    // Never a password field's value, nor one whose role could not be read.
+    let subrole = focused.flatMap { chAxString($0, kAXSubroleAttribute as String) }
+    let value = historyRecordsFieldValue(role: role, subrole: subrole)
+      ? focused.flatMap { chAxString($0, kAXValueAttribute as String) } : nil
     var windowTitle = pageContext.windowTitle
     if windowTitle == nil,
        let focusedWindow = chAxElement(axApp, kAXFocusedWindowAttribute as String)
@@ -563,6 +566,12 @@ private final class DaemonState {
     guard append(record) else { return }
     lastFocusKey = focusKey
   }
+}
+
+/// Whether history may record the focused field's value: never a password
+/// field's, and never when its role could not be read to tell.
+func historyRecordsFieldValue(role: String?, subrole: String?) -> Bool {
+  !isUnreadableRole(role) && !isSecureField(role: role ?? "", subrole: subrole)
 }
 
 // Prefixed helpers avoid colliding with main.swift's internal AX utilities.

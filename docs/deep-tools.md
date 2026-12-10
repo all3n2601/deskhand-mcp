@@ -111,6 +111,8 @@ not-found, and verification failures are not blindly retryable.
   (truncated to 80). If the field exposes no value: `…; not verified: the field does not expose its value`.
   With `verify: false`: `…; not verified (verify was false)`.
 - Mismatch: `error: verification_failed: {id} holds "{actual}" after writing via {route}, expected "{expected}"`.
+- macOS: a password field, written only with `COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1`, never has
+  its value echoed: each `"{value}"` above reads `hidden (a password field)`.
 - Windows / Linux: replace and clear use set_value, append uses type_text on
   the element, then the same read-back. Windows reads UI Automation's value;
   Linux reads the AT-SPI text. A control with no readable value ends

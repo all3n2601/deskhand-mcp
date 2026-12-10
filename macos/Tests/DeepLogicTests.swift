@@ -739,3 +739,21 @@ func readTextRefusesBadArguments(args: [String: Any], message: String) {
     #expect(whole?.page == "😀")
     #expect(whole?.end == 2)
 }
+
+// MARK: - password values stay out of results and history
+
+@Test func editTextNeverEchoesAPasswordFieldsValue() {
+    #expect(editTextShownValue("hello", secure: false) == "\"hello\"")
+    let hidden = editTextShownValue("hunter2", secure: true)
+    #expect(!hidden.contains("hunter2"))
+    #expect(hidden.contains("password field"))
+}
+
+@Test func historyRecordsNoValueOfAPasswordField() {
+    #expect(historyRecordsFieldValue(role: "AXTextArea", subrole: nil))
+    #expect(!historyRecordsFieldValue(role: "AXTextField", subrole: "AXSecureTextField"))
+    #expect(!historyRecordsFieldValue(role: "AXSecureTextField", subrole: nil))
+    // A role that could not be read is not assumed safe.
+    #expect(!historyRecordsFieldValue(role: nil, subrole: nil))
+    #expect(!historyRecordsFieldValue(role: "AXUnknown", subrole: nil))
+}

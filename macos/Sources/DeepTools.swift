@@ -156,6 +156,10 @@ func toolEditText(_ args: [String: Any]) -> String {
     }
     if let refusal = refuseSecureFieldInput(el, id) { return refusal }
     let role = axString(el, kAXRoleAttribute as String) ?? "AXUnknown"
+    // Only reachable with COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1; its value is still never echoed.
+    let secure = Registry.listedSecure(id)
+        || isSecureField(role: role, subrole: axString(el, kAXSubroleAttribute as String))
+    let shown = { (value: String) in editTextShownValue(value, secure: secure) }
     var settable: DarwinBoolean = false
     AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable)
     guard textRoles.contains(role) || settable.boolValue else {
@@ -164,7 +168,7 @@ func toolEditText(_ args: [String: Any]) -> String {
     let current = fieldText(el) ?? ""
     let expected = editTarget(plan.mode, current: current, text: plan.text)
     if plan.mode == .append, plan.text.isEmpty {
-        return "appended nothing to \(id): text was empty; value is \"\(truncate(current, 80))\""
+        return "appended nothing to \(id): text was empty; value is \(shown(current))"
     }
 
     func finish(_ route: String) -> String? {
@@ -178,7 +182,7 @@ func toolEditText(_ args: [String: Any]) -> String {
             if actual == expected { break }
         }
         guard let actual else { return head + "; not verified: the field does not expose its value" }
-        if actual == expected { return head + "; verified: value is now \"\(truncate(actual, 80))\"" }
+        if actual == expected { return head + "; verified: value is now \(shown(actual))" }
         return nil
     }
 
@@ -223,7 +227,7 @@ func toolEditText(_ args: [String: Any]) -> String {
     let actual = fieldText(el) ?? ""
     return fail(
         .verificationFailed,
-        "\(id) holds \"\(truncate(actual, 80))\" after writing via \(route), expected \"\(truncate(expected, 80))\"",
+        "\(id) holds \(shown(actual)) after writing via \(route), expected \(shown(expected))",
         target: id,
         route: route,
         recoveryHint: "Re-read the field before trying again.")
