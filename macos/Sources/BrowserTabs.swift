@@ -64,10 +64,10 @@ func zenBrowserTool(
         var stateful = withReturnState(params, args)
         // Zen keeps which session opened or took over each tab, so one task's
         // browser_close_all_tabs leaves another's tabs open.
-        if ["open_tab", "click", "use_tab", "close_all_tabs"].contains(command) {
-            if let session = args["session_id"] as? String { stateful["sessionId"] = session }
-            stateful["clientId"] = mcpBrowserClientId
-        }
+        // Every command carries the caller, so snapshots and actions can
+        // keep per-caller state (changes_only baselines) apart.
+        if let session = args["session_id"] as? String { stateful["sessionId"] = session }
+        stateful["clientId"] = mcpBrowserClientId
         let waits = stateful["returnState"] != nil || stateful["waitForSelector"] != nil
         // A Zen action can wait for a loading document (up to 5 s per page
         // script) or wake an unloaded tab (up to 10 s), so allow more than

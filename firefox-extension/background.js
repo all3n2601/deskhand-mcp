@@ -510,7 +510,7 @@ async function clickZenElement(params) {
   if (!Number.isInteger(params.index) || params.index < 0) throw new Error("index must be an element index from browser_snapshot");
   const tab = await readableTab(params);
   return withGlow(tab.id, async () => {
-    const found = await evaluateValue(tab.id, CLICK_TARGET_JS(params.index), "click failed");
+    const found = await evaluateValue(tab.id, CLICK_TARGET_JS(params.index, params.expectLabel), "click failed");
     // The lookup arms a real-input probe for Chrome; Zen never sends real input.
     await evaluateValue(tab.id, CLICK_PROBE_JS(true), "click failed").catch(() => {});
     if (!found.ok) throw new Error(found.reason || "click failed");
@@ -554,7 +554,7 @@ async function hoverZenElement(params) {
   if (!Number.isInteger(params.index) || params.index < 0) throw new Error("index must be an element index from browser_snapshot");
   const tab = await readableTab(params);
   return withGlow(tab.id, async () => {
-    const found = await evaluateValue(tab.id, CLICK_TARGET_JS(params.index), "hover failed");
+    const found = await evaluateValue(tab.id, CLICK_TARGET_JS(params.index, params.expectLabel), "hover failed");
     await evaluateValue(tab.id, CLICK_PROBE_JS(true), "hover failed").catch(() => {});
     if (!found.ok) throw new Error(found.reason || "hover failed");
     const fired = await evaluateValue(tab.id, HOVER_EVENTS_JS(params.index), "hover failed");
@@ -568,7 +568,7 @@ async function hoverZenElement(params) {
 
 async function selectZenOption(params) {
   const tab = await readableTab(params);
-  return withGlow(tab.id, () => selectOption(tab.id, params.index, params.values));
+  return withGlow(tab.id, () => selectOption(tab.id, params.index, params.values, params.expectLabel));
 }
 
 /** Any tab, background ones included: tabs.captureTab renders it on demand. */
@@ -727,7 +727,7 @@ async function withZenState(p, result) {
     ? await waitForZenReadiness({ ...p, tabId })
     : await settleZenTab(tabId);
   const tab = await readableTab({ ...p, tabId, wake: false });
-  return { ...result, readiness, snapshot: await snapshot(tab.id) };
+  return { ...result, readiness, snapshot: await snapshot(tab.id, { changesOnly: p.changesOnly === true, caller: await callerKey(sessionOf(p)) }) };
 }
 
 // Files arrive base64 in chunks, because native messaging caps each message
@@ -1083,7 +1083,10 @@ async function handle(message, replyPort) {
       case "snapshot": {
         const tab = await readableTab(params);
         const readiness = params.waitForSelector !== undefined ? await waitForZenReadiness({ ...params, tabId: tab.id }) : undefined;
-        result = await snapshot(tab.id, { offset: params.offset ?? 0, limit: params.limit ?? 250 });
+        result = await snapshot(tab.id, {
+          offset: params.offset ?? 0, limit: params.limit ?? 250,
+          changesOnly: params.changesOnly === true, caller: await callerKey(sessionOf(params)),
+        });
         if (readiness) result = { ...result, readiness };
         break;
       }
@@ -1093,7 +1096,7 @@ async function handle(message, replyPort) {
         const readiness = params.waitForSelector !== undefined ? await waitForZenReadiness(params) : undefined;
         result = await zenFormSnapshot(params);
         if (readiness) result = { ...result, readiness };
-        if (params.returnState === true) result = { ...result, snapshot: await snapshot((await readableTab({ ...params, wake: false })).id) };
+        if (params.returnState === true) result = { ...result, snapshot: await snapshot((await readableTab({ ...params, wake: false })).id, { caller: await callerKey(sessionOf(params)) }) };
         break;
       }
       case "open_tab":
