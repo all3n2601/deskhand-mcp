@@ -280,7 +280,16 @@ pub struct StateOptions {
 /// registry that later calls resolve ids against.
 pub trait Desktop {
     fn list_apps(&mut self) -> Result<String>;
-    fn get_app_state(&mut self, app: &str, options: &StateOptions) -> Result<String>;
+    /// `query` is get_app_state's filter, trimmed and non-empty. The filter
+    /// itself runs on the printed outline; with a query the backend prints
+    /// long text as an excerpt around the match (`outline::name_and_value`)
+    /// so that the line contains it.
+    fn get_app_state(
+        &mut self,
+        app: &str,
+        options: &StateOptions,
+        query: Option<&str>,
+    ) -> Result<String>;
     fn activate_app(&mut self, app: &str) -> Result<String>;
     /// Bring one specific window of `app` forward: `activate_app` with a
     /// `window_id` from get_app_state. Only Windows lists window ids.

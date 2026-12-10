@@ -131,7 +131,7 @@ fn all_tool_defs() -> Value {
                     },
                     "query": {
                         "type": "string",
-                        "description": "Only list elements whose role, label or value contains this text (case-insensitive). Ids stay valid. It searches the whole outline, not just the first max_elements elements, and says when the read stopped early. Use it instead of raising max_elements when you know what you are looking for."
+                        "description": "Only list elements whose role, label or value contains this text (case-insensitive; a line break in the text matches a space). Ids stay valid. It searches each element's full text, not just what the outline prints, and the whole outline, not just the first max_elements elements, and says when the read stopped early. Long text is shown as an excerpt around the match. Use it instead of raising max_elements when you know what you are looking for."
                     },
                     "offscreen": {
                         "type": "boolean",
@@ -767,7 +767,7 @@ fn all_tool_defs() -> Value {
                     },
                     "query": {
                         "type": "string",
-                        "description": "Text to look for in element roles, labels and values (case-insensitive)"
+                        "description": "Text to look for in element roles, labels and values (case-insensitive), searched in full like get_app_state's query"
                     },
                     "condition": {
                         "type": "string",

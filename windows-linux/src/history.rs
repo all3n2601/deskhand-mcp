@@ -277,7 +277,7 @@ fn sample_frontmost(desktop: &mut dyn Desktop) -> Result<Sample, DesktopError> {
         offscreen: false,
         ocr: crate::platform::outline::OcrMode::Never,
     };
-    let (outline, accessibility_granted) = match desktop.get_app_state(&app_name, &options) {
+    let (outline, accessibility_granted) = match desktop.get_app_state(&app_name, &options, None) {
         Ok(text) => (text, true),
         Err(_) => (String::new(), false),
     };

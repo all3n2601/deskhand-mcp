@@ -386,9 +386,184 @@ pub fn truncate(value: &str, limit: usize) -> String {
     cleaned.chars().take(limit).collect::<String>() + "…"
 }
 
+/// Line breaks as spaces, one character for one, so a query can span a break
+/// and character positions stay those of the original text.
+fn flatten(text: &str) -> Vec<char> {
+    text.chars()
+        .map(|character| match character {
+            '\n' | '\r' => ' ',
+            other => other,
+        })
+        .collect()
+}
+
+/// Where `query` first occurs in `text`, ignoring case, as a range of
+/// character positions in `text`. get_app_state's filter and the excerpt
+/// around a match both use this one rule. Each character is lowercased on its
+/// own and remembers where it came from, so case folding that changes length
+/// ("İ" lowercases to two characters) cannot shift the range.
+pub fn find_match(text: &str, query: &str) -> Option<(usize, usize)> {
+    let needle: Vec<char> = flatten(query)
+        .into_iter()
+        .flat_map(char::to_lowercase)
+        .collect();
+    if needle.is_empty() {
+        return None;
+    }
+    let mut folded = Vec::new();
+    let mut origin = Vec::new();
+    for (index, character) in flatten(text).into_iter().enumerate() {
+        for lower in character.to_lowercase() {
+            folded.push(lower);
+            origin.push(index);
+        }
+    }
+    let at = folded
+        .windows(needle.len())
+        .position(|window| window == needle.as_slice())?;
+    Some((origin[at], origin[at + needle.len() - 1] + 1))
+}
+
+/// Whether `query` occurs in `text`, by the rule get_app_state's `query` uses.
+pub fn text_matches(text: &str, query: &str) -> bool {
+    find_match(text, query).is_some()
+}
+
+/// `text` shortened to about `limit` characters for an outline row. With a
+/// query that matches past the first `limit` characters, the part shown is
+/// centred on the match, with "…" on each cut end, so a long document's row
+/// still contains what was searched for. Otherwise it is `truncate`.
+pub fn excerpt(text: &str, query: Option<&str>, limit: usize) -> String {
+    let flat = flatten(text);
+    let total = flat.len();
+    let found = query
+        .filter(|_| total > limit)
+        .and_then(|query| find_match(text, query));
+    let Some((start, end)) = found.filter(|(_, end)| *end > limit) else {
+        return truncate(text, limit);
+    };
+    let length = end - start;
+    let width = limit.max(length);
+    let from = (start + length / 2)
+        .saturating_sub(width / 2)
+        .min(total - width);
+    let to = from + width;
+    let mut shown = String::new();
+    if from > 0 {
+        shown.push('…');
+    }
+    shown.extend(&flat[from..to]);
+    if to < total {
+        shown.push('…');
+    }
+    shown
+}
+
+/// An element's name and value as an outline row prints them, after its
+/// role. With get_app_state's `query`, long text is shown around the match.
+/// A password field's value is never printed.
+pub fn name_and_value(
+    name: &str,
+    value: Option<&str>,
+    password: bool,
+    query: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    if !name.is_empty() {
+        out.push_str(&format!(" \"{}\"", excerpt(name, query, 120)));
+    }
+    if let Some(value) = value.filter(|_| !password) {
+        out.push_str(&format!(" = \"{}\"", excerpt(value, query, 120)));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 307 characters with "native Deskhand binary" starting at character 196.
+    fn long_document() -> String {
+        "Lorem ipsum dolor sit amet. ".repeat(7)
+            + "native Deskhand binary"
+            + &" filler".repeat(12)
+            + "tail."
+    }
+
+    #[test]
+    fn excerpt_centres_on_a_match_past_the_limit() {
+        let text = long_document();
+        assert_eq!(text.chars().count(), 307);
+        let shown = excerpt(&text, Some("native Deskhand binary"), 120);
+        assert!(shown.contains("native Deskhand binary"), "{shown}");
+        assert!(shown.starts_with('…') && shown.ends_with('…'), "{shown}");
+        assert!(shown.chars().count() <= 122, "{}", shown.chars().count());
+        let at = shown[..shown.find("native").expect("match shown")]
+            .chars()
+            .count();
+        assert!(at > 30 && at < 90, "the match sits near the middle: {at}");
+    }
+
+    #[test]
+    fn excerpt_without_query_equals_truncate() {
+        let text = long_document();
+        assert_eq!(excerpt(&text, None, 120), truncate(&text, 120));
+        assert_eq!(excerpt(&text, Some(""), 120), truncate(&text, 120));
+        assert_eq!(
+            excerpt(&text, Some("not in there"), 120),
+            truncate(&text, 120)
+        );
+        assert_eq!(excerpt(&text, Some("lorem"), 120), truncate(&text, 120));
+        assert_eq!(excerpt("short\ntext", Some("text"), 120), "short text");
+    }
+
+    #[test]
+    fn excerpt_matches_across_newlines() {
+        let text = "padding words ".repeat(20)
+            + "the native Deskhand\nbinary runs"
+            + &" more padding".repeat(10);
+        assert!(text_matches(&text, "deskhand binary"));
+        let shown = excerpt(&text, Some("deskhand binary"), 80);
+        assert!(shown.contains("Deskhand binary"), "{shown}");
+        assert!(shown.starts_with('…') && shown.ends_with('…'), "{shown}");
+    }
+
+    #[test]
+    fn excerpt_survives_case_folding_that_changes_length() {
+        // "İ" lowercases to two characters: an index taken from a lowercased
+        // copy would land far from the match in the original.
+        let text = "İ".repeat(150) + " Straße nach Hause " + &"ß".repeat(150);
+        let shown = excerpt(&text, Some("NACH HAUSE"), 40);
+        assert!(shown.contains("nach Hause"), "{shown}");
+        assert!(shown.chars().count() <= 42, "{}", shown.chars().count());
+        assert_eq!(find_match("xİy", "Y"), Some((2, 3)));
+        assert_eq!(find_match("xİy", "i̇y"), Some((1, 3)));
+        assert!(excerpt(&text, Some("i̇i̇ straße"), 40).contains("Straße"));
+    }
+
+    #[test]
+    fn rows_show_long_text_around_the_match() {
+        let text = long_document();
+        let row = name_and_value("Notes", Some(&text), false, Some("native Deskhand binary"));
+        assert!(row.starts_with(" \"Notes\" = \"…"), "{row}");
+        assert!(row.contains("native Deskhand binary"), "{row}");
+        assert_eq!(
+            name_and_value("Notes", Some(&text), false, None),
+            format!(" \"Notes\" = \"{}\"", truncate(&text, 120))
+        );
+    }
+
+    #[test]
+    fn secure_field_row_shows_no_value() {
+        for query in [None, Some("hunter"), Some("password")] {
+            let row = name_and_value("Password", Some("hunter2"), true, query);
+            assert_eq!(row, " \"Password\"");
+        }
+        assert_eq!(
+            name_and_value("", Some("hunter2"), true, Some("hunter")),
+            ""
+        );
+    }
 
     fn b(x: f64, y: f64, w: f64, h: f64) -> Bounds {
         Bounds::new(x, y, w, h)

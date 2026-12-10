@@ -1021,7 +1021,7 @@ const QUERY_WALK_ELEMENTS: usize = 5000;
 /// context. A walk that stopped at its element budget is reported as an
 /// incomplete search, never as a definitive empty result.
 fn filter_app_state(outline: &str, query: &str, limit: usize) -> String {
-    let needle = query.trim().to_lowercase();
+    let needle = query.trim();
     if needle.is_empty() {
         return outline.to_string();
     }
@@ -1049,7 +1049,7 @@ fn filter_app_state(outline: &str, query: &str, limit: usize) -> String {
     for line in body.iter().copied() {
         if context(line) {
             shown.push(line);
-        } else if !budget_marker(line) && line.to_lowercase().contains(&needle) {
+        } else if !budget_marker(line) && crate::platform::outline::text_matches(line, needle) {
             count += 1;
             if count <= limit {
                 shown.push(line);
@@ -1162,7 +1162,7 @@ fn read_app_state(
     options: StateOptions,
     query: Option<&str>,
 ) -> Result<String, DesktopError> {
-    let query = query.filter(|query| !query.trim().is_empty());
+    let query = query.map(str::trim).filter(|query| !query.is_empty());
     let walk = match query {
         Some(_) => StateOptions {
             max_elements: QUERY_WALK_ELEMENTS,
@@ -1170,7 +1170,7 @@ fn read_app_state(
         },
         None => options,
     };
-    let outline = desktop.get_app_state(app, &walk)?;
+    let outline = desktop.get_app_state(app, &walk, query)?;
     *LAST_READ
         .lock()
         .unwrap_or_else(|poison| poison.into_inner()) = Some(LastRead {
@@ -2010,6 +2010,11 @@ mod tests {
         /// When set, `read_value` returns this instead of the stored field.
         forced_read: Option<String>,
         hide_values: bool,
+        /// The query each read was given.
+        queries: Vec<Option<String>>,
+        /// A document whose text is the outline's one element, printed the
+        /// way the real backends print a value.
+        document: Option<String>,
     }
 
     impl crate::platform::Desktop for FakeDesktop {
@@ -2020,9 +2025,17 @@ mod tests {
             &mut self,
             app: &str,
             options: &crate::platform::StateOptions,
+            query: Option<&str>,
         ) -> crate::platform::Result<String> {
             self.reads += 1;
             self.walked = options.max_elements;
+            self.queries.push(query.map(str::to_string));
+            if let Some(document) = &self.document {
+                return Ok(format!(
+                    "{app} [fake] pid=1\n\n── window 0: \"Notes\"\n  [e3] Document{}",
+                    crate::platform::outline::name_and_value("", Some(document), false, query)
+                ));
+            }
             if let Some(last) = self.outlines.last() {
                 return Ok(self.outlines.get(self.reads - 1).unwrap_or(last).clone());
             }
@@ -2545,6 +2558,67 @@ mod tests {
             &mut desktop,
         );
         assert_eq!(code_of(&blank), "invalid_arguments");
+    }
+
+    /// 307 characters with "native Deskhand binary" starting at character 196.
+    fn long_document() -> String {
+        "Lorem ipsum dolor sit amet. ".repeat(7)
+            + "native Deskhand binary"
+            + &" filler".repeat(12)
+            + "tail."
+    }
+
+    #[test]
+    fn read_app_state_passes_query_to_backend() {
+        let _hold = hold_last_read();
+        let mut desktop = FakeDesktop::default();
+        call(
+            "get_app_state",
+            json!({ "app": "Fake", "query": "  Save " }),
+            &mut desktop,
+        );
+        call("get_app_state", json!({ "app": "Fake" }), &mut desktop);
+        call(
+            "get_app_state",
+            json!({ "app": "Fake", "query": "   " }),
+            &mut desktop,
+        );
+        assert_eq!(desktop.queries, [Some("Save".to_string()), None, None]);
+
+        // The filter finds text past the display limit: the backend printed
+        // an excerpt around it.
+        let mut desktop = FakeDesktop {
+            document: Some(long_document()),
+            ..FakeDesktop::default()
+        };
+        let found = text_of(&call(
+            "get_app_state",
+            json!({ "app": "Fake", "query": "native deskhand BINARY" }),
+            &mut desktop,
+        ));
+        assert!(
+            found.contains("filter: \"native deskhand BINARY\" — 1 matching element"),
+            "{found}"
+        );
+        assert!(found.contains("[e3] Document = \"…"), "{found}");
+        assert!(found.contains("native Deskhand binary"), "{found}");
+    }
+
+    #[test]
+    fn wait_for_state_matches_text_past_display_limit() {
+        let _hold = hold_last_read();
+        let mut desktop = FakeDesktop {
+            document: Some(long_document().replace("Deskhand binary", "Deskhand\nbinary")),
+            ..FakeDesktop::default()
+        };
+        let met = text_of(&call(
+            "wait_for_state",
+            json!({ "app": "Fake", "query": "deskhand binary", "timeout_ms": 100 }),
+            &mut desktop,
+        ));
+        assert!(met.starts_with("condition met after "), "{met}");
+        assert!(met.contains("native Deskhand binary"), "{met}");
+        assert_eq!(desktop.queries, [Some("deskhand binary".to_string())]);
     }
 
     fn player(play: &str, mute: &str) -> String {
