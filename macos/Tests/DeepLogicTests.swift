@@ -705,3 +705,37 @@ func readTextRefusesBadArguments(args: [String: Any], message: String) {
         #expect(refusal?.contains("could not confirm that e4 is not a password field") == true, "\(refusal ?? "nil")")
     }
 }
+
+@Test func readTextRangePageEndsWhereAShortReadEnds() {
+    // AXStringForRange answered 30 of the 50 units asked for: the page ends
+    // there, so continuing from its end skips nothing.
+    let short = Array(String(repeating: "a", count: 30).utf16)
+    let page = readTextRangePage(start: 10, maxChars: 50, total: 100, returned: short) { _ in nil }
+    #expect(page?.end == 40)
+    #expect(page?.page == String(repeating: "a", count: 30))
+    // A short read never ends between the halves of a surrogate pair.
+    let split = Array(("abc" + "😀").utf16.dropLast())
+    let trimmed = readTextRangePage(start: 0, maxChars: 50, total: 100, returned: split) { _ in nil }
+    #expect(trimmed?.page == "abc")
+    #expect(trimmed?.end == 3)
+    // Nothing came back: no page from this route.
+    #expect(readTextRangePage(start: 0, maxChars: 50, total: 100, returned: []) { _ in nil } == nil)
+}
+
+@Test func readTextRangePageKeepsAFullReadAndItsSurrogateRule() {
+    let full = Array(String(repeating: "b", count: 50).utf16)
+    let page = readTextRangePage(start: 0, maxChars: 50, total: 100, returned: full) { _ in nil }
+    #expect(page?.end == 50 && page?.page.count == 50)
+    // The page would end inside a pair: it stops before it.
+    let pair = Array((String(repeating: "x", count: 9) + "😀").utf16)
+    let cut = readTextRangePage(start: 0, maxChars: 10, total: 20, returned: pair) { _ in nil }
+    #expect(cut?.page == String(repeating: "x", count: 9))
+    #expect(cut?.end == 9)
+    // One unit asked for at a pair: the whole pair is read again.
+    let lead = Array("😀".utf16.prefix(1))
+    let whole = readTextRangePage(start: 0, maxChars: 1, total: 5, returned: lead) { length in
+        length == 2 ? Array("😀".utf16) : nil
+    }
+    #expect(whole?.page == "😀")
+    #expect(whole?.end == 2)
+}

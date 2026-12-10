@@ -109,21 +109,16 @@ func toolReadText(_ args: [String: Any]) -> String {
     // A page through AXStringForRange, so a long document is not copied whole.
     if let total = axCopy(el, kAXNumberOfCharactersAttribute as String) as? Int, total >= 0 {
         let start = min(plan.offset, total)
-        var end = min(total, start + plan.maxChars)
+        let end = min(total, start + plan.maxChars)
         if start == end {
             return readTextReport(id: id, role: role, total: total, offset: plan.offset, page: "", end: end)
         }
-        if let first = axStringForRange(el, location: start, length: end - start) {
-            let units = Array(first.utf16)
-            end = readTextPageEnd(offset: start, maxChars: plan.maxChars, total: total) { index in
-                index - start < units.count && UTF16.isLeadSurrogate(units[index - start])
-            }
-            let page: String? = end - start == units.count ? first
-                : end - start < units.count ? String(decoding: units[..<(end - start)], as: UTF16.self)
-                : axStringForRange(el, location: start, length: end - start)
-            if let page {
-                return readTextReport(id: id, role: role, total: total, offset: plan.offset, page: page, end: end)
-            }
+        if let first = axStringForRange(el, location: start, length: end - start),
+           let read = readTextRangePage(
+               start: start, maxChars: plan.maxChars, total: total, returned: Array(first.utf16),
+               refetch: { length in axStringForRange(el, location: start, length: length).map { Array($0.utf16) } })
+        {
+            return readTextReport(id: id, role: role, total: total, offset: plan.offset, page: read.page, end: read.end)
         }
     }
     if let value = fieldText(el) {

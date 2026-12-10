@@ -685,6 +685,35 @@ func readTextPageEnd(offset: Int, maxChars: Int, total: Int, isLead: (Int) -> Bo
     return end - 1 > offset ? end - 1 : end + 1
 }
 
+/// A page read through AXStringForRange: `returned` is what the first
+/// request (for up to `maxChars` units from `start`) answered. An app may
+/// answer fewer units than asked for; the page then ends where the answer
+/// does, so the offset to continue from never skips text. A page never ends
+/// between the halves of a surrogate pair; when one unit was asked for at a
+/// pair, `refetch(2)` reads the whole pair. Nil when this route gave nothing.
+func readTextRangePage(
+    start: Int, maxChars: Int, total: Int, returned: [UInt16], refetch: (Int) -> [UInt16]?
+) -> (page: String, end: Int)? {
+    let requested = min(total, start + maxChars) - start
+    var units = Array(returned.prefix(max(0, requested)))
+    guard !units.isEmpty else { return nil }
+    if units.count < requested {
+        if start + units.count < total, let last = units.last, UTF16.isLeadSurrogate(last) {
+            guard units.count > 1 else { return nil }
+            units.removeLast()
+        }
+        return (String(decoding: units, as: UTF16.self), start + units.count)
+    }
+    let end = readTextPageEnd(offset: start, maxChars: maxChars, total: total) {
+        UTF16.isLeadSurrogate(units[$0 - start])
+    }
+    if end - start <= units.count {
+        return (String(decoding: units[..<(end - start)], as: UTF16.self), end)
+    }
+    guard let whole = refetch(end - start), whole.count == end - start else { return nil }
+    return (String(decoding: whole, as: UTF16.self), end)
+}
+
 /// read_text's answer: a header naming the element and its length, the
 /// page, and how to read on when the page stops before the end.
 func readTextReport(id: String, role: String, total: Int, offset: Int, page: String, end: Int) -> String {
