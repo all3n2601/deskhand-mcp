@@ -9,7 +9,7 @@
 // and <out>/frames.json. Stops on SIGINT/SIGTERM or after --seconds.
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,8 +41,23 @@ export function parseWindowList(text) {
   return windows;
 }
 
-export function findTextEditWindow(windows) {
-  return windows.find((w) => w.owner === "TextEdit" && w.layer === 0 && w.onscreen) ?? null;
+/** Names of the COMPUTER_USE_* variables an environment carries; none may reach the demo server. */
+export function inheritedComputerUse(env) {
+  return Object.keys(env).filter((key) => key.startsWith("COMPUTER_USE_"));
+}
+
+const isDocumentWindow = (w) =>
+  w.owner === "TextEdit" && w.layer === 0 && w.onscreen && w.title !== "" && w.w >= 300 && w.h >= 200;
+
+/**
+ * The TextEdit document window to film: keep `currentId` while it is still a
+ * document window on screen, otherwise the largest titled one of reasonable
+ * size. Open/Save panels, tiny and titleless windows are never picked.
+ */
+export function findTextEditWindow(windows, currentId = null) {
+  const candidates = windows.filter(isDocumentWindow);
+  if (currentId !== null && candidates.some((w) => w.id === currentId)) return candidates.find((w) => w.id === currentId);
+  return candidates.sort((a, b) => b.w * b.h - a.w * a.h)[0] ?? null;
 }
 
 export function titleOf(windows, id) {
@@ -81,9 +96,9 @@ export async function captureTabs(server, { elapsed, write }) {
     const id = tab.id ?? tab.tab_id;
     if (id === undefined || id === null) continue;
     try {
+      const ms = elapsed();
       const shot = await server.call("browser_screenshot", { browser: "zen", tab_id: id });
       if (shot.isError || !shot.images?.length) continue;
-      const ms = elapsed();
       const file = `tabs/${id}/${ms}.png`;
       await write(file, Buffer.from(shot.images[0].data, "base64"));
       frames.push({ tabId: String(id), entry: { ms, file, url: tab.url ?? "" } });
@@ -101,8 +116,13 @@ const run = (file, args) => new Promise((resolve, reject) => {
 async function windowHelper() {
   const dir = await mkdtemp(path.join(os.tmpdir(), "film-hero-"));
   const bin = path.join(dir, "windows");
-  execFileSync("swiftc", ["-O", path.join(here, "film-hero", "windows.swift"), "-o", bin], { stdio: ["ignore", "ignore", "inherit"] });
-  return bin;
+  try {
+    execFileSync("swiftc", ["-O", path.join(here, "film-hero", "windows.swift"), "-o", bin], { stdio: ["ignore", "ignore", "inherit"] });
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+  return { bin, dir };
 }
 
 async function main() {
@@ -112,15 +132,20 @@ async function main() {
   const [demoDir, outDir] = positional;
   const t3Window = Number(flag("--t3-window"));
   const seconds = Number(flag("--seconds") ?? 240);
-  if (!demoDir || !outDir || !Number.isInteger(t3Window)) {
-    console.error("usage: film-hero.mjs <demo dir> <out dir> --t3-window <id> [--seconds 240]");
+  if (!demoDir || !outDir || !Number.isInteger(t3Window) || t3Window <= 0 || !Number.isFinite(seconds) || seconds <= 0) {
+    console.error("usage: film-hero.mjs <demo dir> <out dir> --t3-window <positive id> [--seconds <positive, default 240>]");
     process.exit(2);
   }
   const demo = JSON.parse(await readFile(path.join(demoDir, "demo-env.json"), "utf8"));
-  const helper = await windowHelper();
+  const { bin: helper, dir: helperDir } = await windowHelper();
   await mkdir(path.join(outDir, "t3"), { recursive: true });
   await mkdir(path.join(outDir, "textedit"), { recursive: true });
 
+  // McpServer spreads process.env into the child, so nothing COMPUTER_USE_* may
+  // be inherited: it could point the peer at the user's own Deskhand.
+  const stripped = inheritedComputerUse(process.env);
+  if (stripped.length) console.error(`film-hero: ignoring inherited ${stripped.join(", ")}`);
+  for (const key of stripped) delete process.env[key];
   const server = await McpServer.start(demo.mcp.command, demo.mcp.env);
   const startedAt = new Date().toISOString();
   const t0 = performance.now();
@@ -144,8 +169,10 @@ async function main() {
     const file = path.join(outDir, rel);
     try {
       await run("screencapture", ["-x", "-o", `-l${id}`, file]);
-      return (await stat(file)).size > 0;
-    } catch { return false; }
+      if ((await stat(file)).size > 0) return true;
+    } catch { /* no image */ }
+    await rm(file, { force: true });
+    return false;
   };
   const every = (period, fn) => (async () => {
     let next = performance.now();
@@ -157,16 +184,21 @@ async function main() {
     }
   })();
 
-  const finish = () => { stopping = true; };
+  const finish = () => {
+    if (stopping) process.exit(130); // a second signal forces the exit
+    stopping = true;
+  };
   process.on("SIGINT", finish);
   process.on("SIGTERM", finish);
-  setTimeout(finish, seconds * 1000);
+  const refresh = async () => {
+    windows = parseWindowList(await run(helper, []));
+    textEditId = findTextEditWindow(windows, textEditId)?.id ?? null;
+  };
+  await refresh(); // titles are known from the first frame
+  setTimeout(() => { stopping = true; }, seconds * 1000);
 
   const loops = [
-    every(1000, async () => {
-      windows = parseWindowList(await run(helper, []));
-      textEditId = findTextEditWindow(windows)?.id ?? null;
-    }),
+    every(1000, refresh),
     every(1000 / 6, async () => {
       const ms = elapsed();
       if (!(await shoot(t3Window, `t3/${ms}.png`))) {
@@ -186,9 +218,13 @@ async function main() {
     }),
     every(3000, save),
   ];
-  await Promise.all(loops);
+  // In-flight MCP calls get 5 s to finish; then we stop waiting for them.
+  await Promise.race([Promise.all(loops), new Promise((resolve) => {
+    const wait = setInterval(() => { if (stopping) { clearInterval(wait); setTimeout(resolve, 5000).unref(); } }, 100);
+  })]);
   await save();
   server.close();
+  await rm(helperDir, { recursive: true, force: true });
   console.log(`film-hero: ${t3.length} t3, ${textedit.length} textedit, ${[...tabs.values()].reduce((n, a) => n + a.length, 0)} tab frames over ${(elapsed() / 1000).toFixed(1)} s`);
   process.exit(0);
 }
