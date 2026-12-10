@@ -46,7 +46,26 @@ jobs:
         run: node scripts/release-version.mjs bump "$VERSION"
       - name: Rebuild the Zen page scripts
         run: node scripts/build-zen-page-scripts.mjs
+      # Mozilla signs each version once, and every run starts from a fresh main, so a
+      # signed file from an earlier run is looked for in two places before signing:
+      # the release branch, then the zen-signed-<version> artifact of a previous run.
+      - name: Restore an earlier signature
+        run: |
+          xpi="firefox-extension/signed/deskhand-zen-$VERSION.xpi"
+          git fetch origin "release/v$VERSION" 2>/dev/null \
+            && git checkout "origin/release/v$VERSION" -- "$xpi" 2>/dev/null || true
+          if [ ! -f "$xpi" ]; then
+            for id in $(gh run list --workflow prepare-release.yml --limit 30 --json databaseId --jq '.[].databaseId' 2>/dev/null || true); do
+              rm -rf "$RUNNER_TEMP/prev"
+              if gh run download "$id" -n "zen-signed-$VERSION" -D "$RUNNER_TEMP/prev" 2>/dev/null; then
+                mkdir -p firefox-extension/signed
+                cp "$RUNNER_TEMP/prev/deskhand-zen-$VERSION.xpi" "$xpi" && break
+              fi
+            done || true
+          fi
+          if [ -f "$xpi" ]; then echo "Found an earlier signed $xpi."; fi
       - name: Sign the Zen add-on
+        id: sign
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
@@ -60,8 +79,18 @@ jobs:
               --ignore-files 'signed/**' '*.test.mjs' PRIVACY.md
             mkdir -p firefox-extension/signed
             cp "$RUNNER_TEMP"/zen/*.xpi "$xpi"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
-          node scripts/zen-signed.test.mjs
+      # Keep a fresh signature even if a later step fails, so a re-run can reuse it.
+      - name: Keep the signed add-on
+        if: steps.sign.outputs.signed == 'true'
+        uses: actions/upload-artifact@v5
+        with:
+          name: zen-signed-${{ inputs.version }}
+          path: firefox-extension/signed/deskhand-zen-${{ inputs.version }}.xpi
+          retention-days: 30
+      - name: Check the signed add-on matches the source
+        run: node scripts/zen-signed.test.mjs
       - name: Fast checks
         run: |
           node scripts/site-check.mjs
