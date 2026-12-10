@@ -129,7 +129,9 @@ not-found, and verification failures are not blindly retryable.
   query can span one. On macOS the range is found with a case-insensitive
   search of the original string; on Windows and Linux each character is
   lowercased on its own and keeps its position. Case folding that changes
-  length ("İ", "ß") cannot shift what is shown.
+  length ("İ", "ß") cannot shift what is shown. Because each platform folds case its own
+  way, a few matches can differ slightly between them: macOS may match "ß"
+  with "ss", for example, where Windows and Linux do not.
 - With a query, long text is printed as an excerpt of about the same length,
   centred on the match, with `…` on each cut end. With no query, or no match
   in that text, the line is what it was.
