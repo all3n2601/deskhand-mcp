@@ -670,7 +670,7 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 .hero-body {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: clamp(1.5rem, 4vw, 3.5rem);
   margin-top: clamp(-7rem, -6vw, -2rem);
@@ -771,9 +771,12 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
    in view unless reduced motion or Save-Data is on, and swaps the native controls for the
    .vid-toggle button. */
 
-.depth.depth-film { aspect-ratio: auto; perspective: none; }
-/* beside the headline (two columns), the film starts below its last line */
-@media (min-width: 1001px) { .depth.depth-film { padding-top: clamp(5rem, 8vw, 7.5rem); } }
+.depth.depth-film { aspect-ratio: auto; perspective: none; max-width: none; }
+/* the film sits centred under the install copy, as wide as the page allows */
+#hero-shots { justify-self: center; width: min(100%, 1180px); }
+#hero-shots .fig { margin-inline: auto; text-align: center; }
+#hero-shots .film-calls { text-align: center; }
+#hero-shots .film-calls ol { text-align: left; }
 .depth-film .depth-lattice { inset: -12% -25% -12% -12%; }
 .depth-film .depth-lamp { left: 8%; top: -10%; width: 92%; height: 70%; }
 .film-frame {
@@ -792,7 +795,7 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 0.5rem 0.9rem;
   margin-top: 0.9rem;
 }
