@@ -140,6 +140,12 @@ async function main() {
     console.error("usage: film-hero.mjs <demo dir> <out dir> --t3-window <positive id> [--seconds <positive, default 240>]");
     process.exit(2);
   }
+  // TextEdit is filmed whole (its largest window), so a TextEdit that is
+  // already running could put the user's own documents in the film.
+  if (await run("pgrep", ["-x", "TextEdit"]).then(() => true, () => false)) {
+    console.error("film-hero: TextEdit is already running; quit it first so none of your documents are filmed");
+    process.exit(2);
+  }
   const demo = JSON.parse(await readFile(path.join(demoDir, "demo-env.json"), "utf8"));
   const { bin: helper, dir: helperDir } = await windowHelper();
   await mkdir(path.join(outDir, "t3"), { recursive: true });

@@ -32,6 +32,7 @@ export function mcpEntry(binary, supportDir) {
       COMPUTER_USE_BROWSER: "1",
       COMPUTER_USE_AGENT_CURSOR: "0",
       COMPUTER_USE_USE_INDICATOR: "0",
+      COMPUTER_USE_BACKGROUND_ONLY: "1",
     },
   };
 }

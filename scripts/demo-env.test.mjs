@@ -9,6 +9,7 @@ assert.deepEqual(entry.env, {
   COMPUTER_USE_BROWSER: "1",
   COMPUTER_USE_AGENT_CURSOR: "0",
   COMPUTER_USE_USE_INDICATOR: "0",
+  COMPUTER_USE_BACKGROUND_ONLY: "1",
 });
 // A relative binary is made absolute.
 assert.ok(mcpEntry("macos/.build/release/deskhand", "/tmp/d").command.startsWith("/"));
