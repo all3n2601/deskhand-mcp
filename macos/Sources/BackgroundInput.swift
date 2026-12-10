@@ -304,51 +304,77 @@ func postClick(at point: CGPoint, clickCount: Int = 1, pid: pid_t) {
     }
 }
 
-/// A key that `type_text` presses rather than sends as text.
-enum TypingKey: Equatable {
-    case `return`, tab
+/// The most UTF-16 units one unicode key event carries:
+/// CGEventKeyboardSetUnicodeString documents a limit of 20.
+let typingEventUnits = 20
 
-    /// The name `synthesizeKeyPress` resolves (virtual key 36 and 48).
-    var keyName: String {
-        switch self {
-        case .return: return "return"
-        case .tab: return "tab"
-        }
+/// A Unicode control (Cc) or format (Cf) character: "\n", "\r", "\t", ESC,
+/// backspace, DEL, form feed, zero-width space and the like.
+func isTypingControl(_ character: Character) -> Bool {
+    guard let first = character.unicodeScalars.first else { return false }
+    switch first.properties.generalCategory {
+    case .control, .format: return true
+    default: return false
     }
 }
 
-/// One keystroke of typed text: a run of characters sent as a single unicode
-/// key event, or a real key press.
-enum TypingChunk: Equatable {
-    case text(String)
-    case key(TypingKey)
-}
-
-/// Split `text` into the keystrokes that type it. Ordinary runs are sent in
-/// chunks of at most `size` characters, since keyboardSetUnicodeString has a
-/// length cap. Line breaks ("\n", "\r", "\r\n") and tabs are real Return and
-/// Tab presses of their own: AppKit turns a unicode event that starts with a
-/// control character into a command (insertNewline:, insertTab:) and drops
-/// the rest of its characters.
-func typingChunks(_ text: String, size: Int = 16) -> [TypingChunk] {
-    var chunks: [TypingChunk] = []
-    var run: [Character] = []
+/// Split `text` into the unicode key events that type it. Everything is sent
+/// as literal text: a line break or tab is inserted as a character, never
+/// pressed as Return or Tab, which would send a chat message, submit a form
+/// or move focus into the next (possibly password) field.
+///
+/// AppKit turns an event that BEGINS with a control character into a command
+/// (insertNewline:, insertTab:) and drops the rest of its characters, while a
+/// control character inside an event is inserted as is. So no event starts
+/// with one: a control character that would start a chunk ends the previous
+/// chunk instead, which may then run past `size` characters but never past
+/// `maxUnits` UTF-16 units; when it would, the chunk is cut before its last
+/// ordinary character, which carries the controls into the next one. Only
+/// control characters with no ordinary character before them (at the very
+/// start of the text, or a run too long to carry) go one per event, where a
+/// leading newline may act like Return in some apps.
+///
+/// Chunks hold at most `size` ordinary characters and `maxUnits` UTF-16
+/// units and never split a Character; a single Character longer than
+/// `maxUnits` goes alone.
+func typingChunks(_ text: String, size: Int = 16, maxUnits: Int = typingEventUnits) -> [String] {
+    let size = max(1, size)
+    var chunks: [String] = []
+    var current: [Character] = []
+    var units = 0
     func flush() {
-        chunks += run.chunked(into: max(1, size)).map { .text(String($0)) }
-        run.removeAll()
+        if !current.isEmpty { chunks.append(String(current)) }
+        current.removeAll()
+        units = 0
     }
-    // "\r\n" is one Character, so it yields one Return.
     for character in text {
-        switch character {
-        case "\n", "\r", "\r\n":
+        let length = character.utf16.count
+        if isTypingControl(character) {
+            if !current.isEmpty, units + length <= maxUnits {
+                current.append(character)
+                units += length
+                continue
+            }
+            // Cut before the last ordinary character, which carries the
+            // controls after it and this one into a chunk of their own.
+            if let cut = current.lastIndex(where: { !isTypingControl($0) }), cut > 0 {
+                let tail = Array(current[cut...])
+                let tailUnits = tail.reduce(0) { $0 + $1.utf16.count }
+                if tailUnits + length <= maxUnits {
+                    current.removeSubrange(cut...)
+                    flush()
+                    current = tail + [character]
+                    units = tailUnits + length
+                    continue
+                }
+            }
             flush()
-            chunks.append(.key(.return))
-        case "\t":
-            flush()
-            chunks.append(.key(.tab))
-        default:
-            run.append(character)
+            chunks.append(String(character))
+            continue
         }
+        if !current.isEmpty, current.count >= size || units + length > maxUnits { flush() }
+        current.append(character)
+        units += length
     }
     flush()
     return chunks
@@ -360,18 +386,13 @@ func typingChunks(_ text: String, size: Int = 16) -> [TypingChunk] {
 func synthesizeTypedText(_ text: String, deliver: (CGEvent?) -> Void) {
     let src = agentEventSource()
     for chunk in typingChunks(text) {
-        switch chunk {
-        case .key(let key):
-            _ = synthesizeKeyPress(key.keyName, modifiers: [], deliver: deliver)
-        case .text(let run):
-            var utf16 = Array(run.utf16)
-            guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else { continue }
-            down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-            up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-            deliver(down)
-            deliver(up)
-        }
+        var utf16 = Array(chunk.utf16)
+        guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else { continue }
+        down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
+        up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
+        deliver(down)
+        deliver(up)
         usleep(8_000)
     }
 }
@@ -409,10 +430,4 @@ func withKeyboardFocus(pid: pid_t, window: AXUIElement?, keys: Int, _ body: () -
 
 func typeText(_ text: String, pid: pid_t) {
     synthesizeTypedText(text) { post($0, to: pid) }
-}
-
-extension Array {
-    func chunked(into size: Int) -> [[Element]] {
-        stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
-    }
 }

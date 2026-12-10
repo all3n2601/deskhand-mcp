@@ -2,27 +2,44 @@ import Testing
 
 @testable import deskhand
 
-// type_text sends text as unicode key events in small chunks. A chunk that
-// begins with a control character becomes a key-binding command in AppKit
-// (insertNewline:, insertTab:) and the rest of that chunk is dropped, so line
-// breaks and tabs must be real key presses of their own.
+// type_text sends text as unicode key events in small chunks. AppKit turns a
+// unicode event that BEGINS with a control character into a key-binding
+// command (insertNewline:, insertTab:) and drops the rest of that event, while
+// a control character inside an event is inserted literally. So line breaks
+// and tabs stay literal text (never Return or Tab presses, which would send a
+// chat message or move focus into another field), and no chunk may start
+// with a control character.
 
-private func reassemble(_ chunks: [TypingChunk]) -> String {
-    chunks.map { chunk -> String in
-        switch chunk {
-        case .text(let text): return text
-        case .key(.return): return "\n"
-        case .key(.tab): return "\t"
-        }
-    }.joined()
+private let budget = 20
+
+private func isControlStart(_ chunk: String) -> Bool {
+    guard let first = chunk.unicodeScalars.first else { return false }
+    return first.properties.generalCategory == .control || first.properties.generalCategory == .format
 }
 
-@Test func typingChunksSendsANewlineAsItsOwnReturnKey() {
+/// The invariants every split must keep.
+private func expectWellFormed(_ chunks: [String], of text: String, sourceLocation: SourceLocation = #_sourceLocation) {
+    #expect(chunks.joined() == text, sourceLocation: sourceLocation)
+    // Never splits a Character: the chunks' characters are the text's.
+    #expect(chunks.flatMap { Array($0) } == Array(text), sourceLocation: sourceLocation)
+    for chunk in chunks {
+        #expect(!chunk.isEmpty, sourceLocation: sourceLocation)
+        // A lone Character over the budget is the only chunk allowed past it.
+        #expect(chunk.utf16.count <= budget || chunk.count == 1, sourceLocation: sourceLocation)
+    }
+}
+
+/// Chunks after the first that start with a control character.
+private func controlStarts(_ chunks: [String]) -> [String] {
+    chunks.dropFirst().filter(isControlStart)
+}
+
+@Test func typingChunksAttachesANewlineToThePreviousChunk() {
+    // The newline would start the second chunk; it ends the first instead.
     #expect(typingChunks("0123456789abcdef\nnpm: the deskhand rest") == [
-        .text("0123456789abcdef"),
-        .key(.return),
-        .text("npm: the deskhan"),
-        .text("d rest"),
+        "0123456789abcdef\n",
+        "npm: the deskhan",
+        "d rest",
     ])
 }
 
@@ -30,26 +47,96 @@ private func reassemble(_ chunks: [TypingChunk]) -> String {
     let text = "GitHub: the deskhand-mcp repo, a background computer-use MCP server for macOS, Windows and Linux.\nMCP docs: introduction to the Model Context Protocol, an open standard connecting AI apps to external systems.\nnpm: the deskhand-mcp package, an npx launcher that downloads and runs the native Deskhand binary."
     #expect(text.count == 307)
     let chunks = typingChunks(text)
-    for chunk in chunks {
-        if case .text(let run) = chunk {
-            #expect(!run.isEmpty)
-            #expect(run.count <= 16)
-            #expect(!run.contains("\n") && !run.contains("\r") && !run.contains("\t"))
-        }
+    expectWellFormed(chunks, of: text)
+    #expect(chunks.allSatisfy { !isControlStart($0) })
+    #expect(chunks.allSatisfy { $0.utf16.count <= budget })
+}
+
+@Test func typingChunksSendsLeadingControlCharactersOneAtATime() {
+    // Nothing comes before them, so each is its own one-character event.
+    #expect(typingChunks("\nhello") == ["\n", "hello"])
+    #expect(typingChunks("\n\tab") == ["\n", "\t", "ab"])
+    #expect(typingChunks("\n") == ["\n"])
+}
+
+@Test func typingChunksKeepsCRLFTogether() {
+    #expect(typingChunks("a\r\nb") == ["a\r\nb"])
+    #expect(typingChunks("\r\n") == ["\r\n"])
+    let text = "0123456789abcdef\r\nnext line"
+    let chunks = typingChunks(text)
+    expectWellFormed(chunks, of: text)
+    #expect(controlStarts(chunks).isEmpty)
+    #expect(chunks[0] == "0123456789abcdef\r\n")
+}
+
+@Test func typingChunksAttachesConsecutiveNewlinesAtABoundary() {
+    // The first newline lands where the second chunk would begin.
+    let text = "0123456789abcde" + "a\n\n\nb" + "rest of it"
+    let chunks = typingChunks(text)
+    expectWellFormed(chunks, of: text)
+    #expect(controlStarts(chunks).isEmpty)
+    #expect(chunks[0] == "0123456789abcdea\n\n\n")
+    #expect(chunks[1].hasPrefix("b"))
+}
+
+@Test func typingChunksSplitsEarlierWhenControlsWouldOverflowTheBudget() {
+    // 18 ordinary characters fill most of the budget; three newlines cannot
+    // join them, so the chunk is cut before its last ordinary character,
+    // which carries the newlines into the next chunk.
+    let text = String(repeating: "x", count: 15) + "abc" + "\n\n\n" + "tail"
+    let chunks = typingChunks(text, size: 18)
+    expectWellFormed(chunks, of: text)
+    #expect(controlStarts(chunks).isEmpty)
+    #expect(chunks.allSatisfy { $0.utf16.count <= budget })
+}
+
+@Test func typingChunksAttachesEscapeAndBackspaceAtABoundary() {
+    for control in ["\u{1B}", "\u{8}", "\u{7F}", "\u{0C}", "\t", "\r"] {
+        let text = "0123456789abcdef" + control + "after the control"
+        let chunks = typingChunks(text)
+        expectWellFormed(chunks, of: text)
+        #expect(controlStarts(chunks).isEmpty, "\(control.unicodeScalars.first!.value)")
+        #expect(chunks[0] == "0123456789abcdef" + control)
     }
-    #expect(chunks.filter { $0 == .key(.return) }.count == 2)
-    #expect(reassemble(chunks) == text)
 }
 
-@Test func typingChunksTreatsCRLFAsOneReturn() {
-    #expect(typingChunks("a\r\nb") == [.text("a"), .key(.return), .text("b")])
-    #expect(typingChunks("\r\n") == [.key(.return)])
-    #expect(typingChunks("a\rb") == [.text("a"), .key(.return), .text("b")])
+@Test func typingChunksTreatsFormatCharactersAsControls() {
+    // U+200B ZERO WIDTH SPACE is Cf: it must not start a chunk either.
+    let text = "0123456789abcdef\u{200B}word"
+    let chunks = typingChunks(text)
+    expectWellFormed(chunks, of: text)
+    #expect(controlStarts(chunks).isEmpty)
 }
 
-@Test func typingChunksSendsATabAsItsOwnKey() {
-    #expect(typingChunks("a\tb") == [.text("a"), .key(.tab), .text("b")])
-    #expect(typingChunks("\n\n\t") == [.key(.return), .key(.return), .key(.tab)])
+@Test func typingChunksFallsBackToSingleEventsForAnOverlongControlRun() {
+    // One ordinary character cannot carry 30 newlines within the budget, so
+    // the newlines that do not fit go one per event.
+    let text = "a" + String(repeating: "\n", count: 30) + "b"
+    let chunks = typingChunks(text)
+    expectWellFormed(chunks, of: text)
+    #expect(chunks.allSatisfy { $0.utf16.count <= budget })
+}
+
+@Test func typingChunksBudgetsEmojiByUTF16Units() {
+    // Flags are 4 units, a ZWJ family 8: 16 Characters would be far past the
+    // 20-unit limit of CGEventKeyboardSetUnicodeString.
+    let emoji = ["🇺🇸", "🇯🇵", "👩‍👩‍👧", "🇫🇷", "👨‍👩‍👧‍👦", "🇩🇪", "🇮🇳", "👩‍👩‍👧", "🇧🇷", "🇨🇦", "👨‍👩‍👧‍👦", "🇮🇹"]
+    let text = emoji.joined()
+    #expect(text.count == 12)
+    let chunks = typingChunks(text)
+    expectWellFormed(chunks, of: text)
+    #expect(chunks.allSatisfy { $0.utf16.count <= budget })
+    #expect(chunks.count > 1)
+}
+
+@Test func typingChunksSendsAnOversizedCharacterAlone() {
+    let huge = "e" + String(repeating: "\u{0301}", count: 25)
+    #expect(huge.count == 1 && huge.utf16.count == 26)
+    let text = "ab" + huge + "\ncd"
+    let chunks = typingChunks(text)
+    expectWellFormed(chunks, of: text)
+    #expect(chunks.contains(huge))
+    #expect(controlStarts(chunks).filter { $0 != "\n" }.isEmpty)
 }
 
 @Test func typingChunksOfNothingIsNothing() {
@@ -58,16 +145,16 @@ private func reassemble(_ chunks: [TypingChunk]) -> String {
 
 @Test func typingChunksSplitsLongRunsAtSixteen() {
     #expect(typingChunks(String(repeating: "x", count: 33)) == [
-        .text(String(repeating: "x", count: 16)),
-        .text(String(repeating: "x", count: 16)),
-        .text("x"),
+        String(repeating: "x", count: 16),
+        String(repeating: "x", count: 16),
+        "x",
     ])
-    #expect(typingChunks("abcdef", size: 4) == [.text("abcd"), .text("ef")])
+    #expect(typingChunks("abcdef", size: 4) == ["abcd", "ef"])
 }
 
 @Test func typingChunksKeepsEmojiAndAccentsWhole() {
     let text = "café 👩‍👩‍👧 naïve"
-    #expect(reassemble(typingChunks(text, size: 3)) == text)
+    expectWellFormed(typingChunks(text, size: 3), of: text)
 }
 
 // MARK: - post-typing check
@@ -85,14 +172,4 @@ private func reassemble(_ chunks: [TypingChunk]) -> String {
     // Nothing changed at all is worth a warning too.
     #expect(typedTextWarning(typed: "hello", before: "", after: "") != nil)
     #expect(typedTextWarning(typed: "", before: "", after: "") == nil)
-}
-
-@Test func typingKeysPressReturnAndTab() {
-    guard case .success(let ret) = resolveKey(TypingKey.return.keyName),
-          case .success(let tab) = resolveKey(TypingKey.tab.keyName) else {
-        Issue.record("return or tab did not resolve")
-        return
-    }
-    #expect(ret.code == 36 && !ret.shift)
-    #expect(tab.code == 48 && !tab.shift)
 }
