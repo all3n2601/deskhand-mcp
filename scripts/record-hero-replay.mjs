@@ -8,8 +8,8 @@
 // The user's own windows stay clean: the browser is a headless Zen with a
 // throwaway profile on a free local port, desktop calls run background-only, and
 // nothing is screen-captured. list_apps and whole-browser tab lists are never
-// recorded. TextEdit must not be running at the start; if it restores any window
-// on launch (an unsaved draft, say) the recorder stops and touches nothing in it.
+// recorded. TextEdit must not be running at the start; if it restores any
+// document on launch (an unsaved draft, say) the recorder stops and touches nothing.
 // Otherwise it closes only the document it made, by name, without saving, and
 // quits TextEdit only when no document is left. Ctrl-C, SIGTERM and a browser
 // that fails to start run the same cleanup.
@@ -126,22 +126,49 @@ export function appWindows(stateText) {
   return { count, titles };
 }
 
-export const RESTORED_MESSAGE = "TextEdit restored windows on launch; close or save them, quit TextEdit, then re-run";
+export const RESTORED_MESSAGE = "TextEdit restored documents on launch; close or save them, quit TextEdit, then re-run";
 
-/** Throws unless TextEdit, just launched by the recorder, shows no window at all. */
-export function assertNoLaunchWindows(stateText) {
-  const { count, titles } = appWindows(stateText);
-  if (!Number.isFinite(count)) throw new Error(`could not read TextEdit's window count: ${stateText.slice(0, 120)}`);
-  if (count > 0) throw new Error(`${RESTORED_MESSAGE} (found ${count}: ${titles.map((t) => JSON.stringify(t)).join(", ") || "untitled"})`);
+/**
+ * Read-only: the names of TextEdit's open documents, one per line ("" for none).
+ * Guarded, so it never launches TextEdit; it activates and changes nothing. A
+ * window that is no document (the Open panel TextEdit can show at launch) is not listed.
+ */
+export function documentNamesScript() {
+  return [
+    'if application "TextEdit" is running then',
+    'tell application "TextEdit"',
+    "set AppleScript's text item delimiters to linefeed",
+    "return (name of every document) as text",
+    "end tell",
+    "end if",
+    'return ""',
+  ].join("\n");
 }
 
-/** The title of the one window TextEdit shows after the recorder's File > New. */
-export function createdDocumentName(stateText) {
-  const { count, titles } = appWindows(stateText);
-  if (count !== 1 || titles.length !== 1 || !titles[0]) {
-    throw new Error(`expected exactly the one TextEdit window this script made: ${stateText.slice(0, 160)}`);
+/** The document names in documentNamesScript's output. */
+export function documentNames(output) {
+  return String(output ?? "").split("\n").map((name) => name.trim()).filter(Boolean);
+}
+
+/** Throws, naming them, if TextEdit (just launched by the recorder) already has documents: restored drafts. */
+export function assertNoRestoredDocuments(output) {
+  const names = documentNames(output);
+  if (names.length) throw new Error(`${RESTORED_MESSAGE} (open: ${names.map((n) => JSON.stringify(n)).join(", ")})`);
+}
+
+/** The name of the one document TextEdit has after the recorder's File > New. */
+export function createdDocumentName(output) {
+  const names = documentNames(output);
+  if (names.length !== 1) {
+    throw new Error(`expected exactly the one TextEdit document this script made, found ${names.length}: ${names.map((n) => JSON.stringify(n)).join(", ")}`);
   }
-  return titles[0];
+  return names[0];
+}
+
+/** The id of the TextArea in the window titled `docName` of a get_app_state result (not another window's). */
+export function textAreaIn(stateText, docName) {
+  const section = stateText.split(/^(?=── window \d+:)/m).find((part) => appWindows(part).titles[0] === docName);
+  return /\[(e\d+)\][^\n]*TextArea/i.exec(section ?? "")?.[1];
 }
 
 /** An AppleScript string literal. */
@@ -344,19 +371,22 @@ async function main() {
     const note = AGENTS.map(({ id }, index) => `${id}: ${reads[index] || "(no heading)"}`).join("\n");
     textEdit.launched = true; // set first: a launch that throws is still cleaned up
     await record("writer", writer, "open_app", { app: "TextEdit", wait_for_window_ms: 5000 }, { sessionId: null });
-    // Before making anything, check TextEdit came up empty: a window now is a
-    // restored draft (or something else of the user's), so stop and touch nothing.
-    const launched = await record("writer", writer, "get_app_state", { app: "TextEdit", max_depth: 1 }, { sessionId: null });
-    try { assertNoLaunchWindows(launched.text); } catch (error) { textEdit.leaveAlone = "TextEdit restored windows on launch"; throw error; }
+    // Before making anything, check TextEdit came up with no document: one now is a
+    // restored draft of the user's, so stop and touch nothing. (A read-only
+    // AppleScript query, not recorded; the Open panel TextEdit may show is no document.)
+    try { assertNoRestoredDocuments(osascript(documentNamesScript())); } catch (error) {
+      textEdit.leaveAlone = "TextEdit restored documents on launch";
+      throw error;
+    }
     // File > New gives TextEdit a blank document: the only one the recorder may close.
     textEdit.docOpen = true;
     await record("writer", writer, "menu_action", { app: "TextEdit", path: "File > New" }, { sessionId: null });
-    const area = await record("writer", writer, "get_app_state", { app: "TextEdit", query: "TextArea" }, { sessionId: null });
-    try { textEdit.docName = createdDocumentName(area.text); } catch (error) {
-      textEdit.leaveAlone = "TextEdit shows a window the recorder didn't make (close the recorder's new Untitled document by hand, Don't Save)";
+    try { textEdit.docName = createdDocumentName(osascript(documentNamesScript())); } catch (error) {
+      textEdit.leaveAlone = "TextEdit has a document the recorder didn't make (close the recorder's new Untitled document by hand, Don't Save)";
       throw error;
     }
-    const areaId = /\[(e\d+)\][^\n]*TextArea/i.exec(area.text)?.[1];
+    const area = await record("writer", writer, "get_app_state", { app: "TextEdit", query: "TextArea" }, { sessionId: null });
+    const areaId = textAreaIn(area.text, textEdit.docName);
     if (!areaId) throw new Error(`no text area in TextEdit: ${area.text.slice(0, 300)}`);
     await record("writer", writer, "set_value", { element_id: areaId, value: note }, { sessionId: null });
     const back = await record("writer", writer, "get_app_state", { app: "TextEdit", query: "TextArea" }, { sessionId: null });

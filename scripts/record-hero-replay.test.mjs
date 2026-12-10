@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import {
   AGENTS, CLIENT, LINK_INTENTS, RESTORED_MESSAGE, TASK,
-  appWindows, appleScriptString, assertNoLaunchWindows, assertNoUserName, chooseLink, clipWords,
-  closeDocumentScript, createdDocumentName, firstHeading, freePort, quitIfNoDocumentsScript,
-  sanitise, textEditCleanupPlan, withoutPublicSlug,
+  appWindows, appleScriptString, assertNoRestoredDocuments, assertNoUserName, chooseLink, clipWords,
+  closeDocumentScript, createdDocumentName, documentNames, documentNamesScript, firstHeading, freePort,
+  quitIfNoDocumentsScript, sanitise, textAreaIn, textEditCleanupPlan, withoutPublicSlug,
 } from "./record-hero-replay.mjs";
 
 const step = (output, extra = {}) => ({ agent: "agent-1", tool: "t", args: {}, startMs: 0, endMs: 1, output, ...extra });
@@ -91,18 +91,31 @@ assert.equal(chooseLink('  [3] a "Discord"', []), 3);
 assert.equal(chooseLink('  [1] button "Close"', []), undefined);
 assert.deepEqual(Object.keys(LINK_INTENTS), AGENTS.map((a) => a.id));
 
-// ---- TextEdit state ----
-const empty = 'TextEdit [com.apple.TextEdit] pid=7 frontmost=false windows=0\n\n(this process has no accessibility windows — if you expected one, another instance of the same app may own it; check list_apps)';
+// ---- TextEdit state: restored documents (from osascript's output), not windows ----
 const restored = 'TextEdit [com.apple.TextEdit] pid=7 frontmost=false windows=2\n\n── window 0: "Untitled"\n  [e1] TextArea\n── window 1: "Notes for Tuesday"';
-const ours = 'TextEdit [com.apple.TextEdit] pid=7 frontmost=false windows=1\nfilter: "TextArea" — 1 matching element\n\n── window 0: "Untitled 2"\n      [e3] TextArea (focused)';
+const withPanel = 'TextEdit [com.apple.TextEdit] pid=7 frontmost=false windows=2\nfilter: "TextArea" — 1 matching element\n\n── window 0: "Open"\n── window 1: "Untitled 2"\n      [e9] TextArea (focused)';
 assert.deepEqual(appWindows(restored), { count: 2, titles: ["Untitled", "Notes for Tuesday"] });
-assert.doesNotThrow(() => assertNoLaunchWindows(empty));
-assert.throws(() => assertNoLaunchWindows(restored), (error) => error.message.startsWith(RESTORED_MESSAGE) && error.message.includes('"Notes for Tuesday"'));
-assert.equal(RESTORED_MESSAGE, "TextEdit restored windows on launch; close or save them, quit TextEdit, then re-run");
-assert.throws(() => assertNoLaunchWindows("no header"), /window count/);
-assert.equal(createdDocumentName(ours), "Untitled 2");
-assert.throws(() => createdDocumentName(restored), /exactly the one TextEdit window/);
-assert.throws(() => createdDocumentName(empty), /exactly the one TextEdit window/);
+// the launch check: an empty result proceeds (even with an Open panel window); any document aborts, named
+assert.doesNotThrow(() => assertNoRestoredDocuments(""));
+assert.doesNotThrow(() => assertNoRestoredDocuments("\n"));
+assert.throws(() => assertNoRestoredDocuments("Untitled\nNotes for Tuesday"),
+  (error) => error.message.startsWith(RESTORED_MESSAGE) && error.message.includes('"Untitled", "Notes for Tuesday"'));
+assert.equal(RESTORED_MESSAGE, "TextEdit restored documents on launch; close or save them, quit TextEdit, then re-run");
+assert.deepEqual(documentNames("Untitled 2\n"), ["Untitled 2"]);
+// after File > New: exactly one document, the recorder's
+assert.equal(createdDocumentName("Untitled 2"), "Untitled 2");
+assert.throws(() => createdDocumentName("Untitled\nUntitled 2"), /exactly the one TextEdit document/);
+assert.throws(() => createdDocumentName(""), /exactly the one TextEdit document/);
+// the text area is taken from the recorder's own window, not the Open panel or another window
+assert.equal(textAreaIn(withPanel, "Untitled 2"), "e9");
+assert.equal(textAreaIn(restored, "Notes for Tuesday"), undefined);
+assert.equal(textAreaIn(restored, "Untitled"), "e1");
+{
+  const list = documentNamesScript();
+  assert.ok(list.startsWith('if application "TextEdit" is running then'), "never launches TextEdit");
+  assert.ok(list.includes("return (name of every document) as text"));
+  assert.ok(!/close|quit|activate|make|save|set (text|bounds|visible)/i.test(list.replace("set AppleScript's text item delimiters to linefeed", "")), "read-only");
+}
 
 // ---- AppleScript: escaped names, close only by name, quit only when empty, never launch TextEdit ----
 assert.equal(appleScriptString("Untitled 2"), '"Untitled 2"');

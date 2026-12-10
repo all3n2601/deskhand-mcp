@@ -16,7 +16,7 @@
 - The user's windows stay clean:
   - The browser is a throwaway profile, deleted afterwards.
   - Desktop calls run with `COMPUTER_USE_BACKGROUND_ONLY=1`.
-  - TextEdit must not be running at the start. If it shows any window right after launch (a restored draft), the recorder stops and closes nothing. Otherwise it closes only the document it created, by name, without saving, and quits TextEdit only when no document is left. Ctrl-C, SIGTERM and a browser that fails to spawn run the same cleanup.
+  - TextEdit must not be running at the start. If it has any open document right after launch (a restored draft; read with a read-only AppleScript query, so the Open panel does not count), the recorder stops and closes nothing. Otherwise it closes only the document it created, by name, without saving, and quits TextEdit only when no document is left. Ctrl-C, SIGTERM and a browser that fails to spawn run the same cleanup.
   - Nothing is screen-captured.
   - `list_apps` and whole-browser tab lists are never recorded.
 - Three agents = three MCP server processes sharing one `COMPUTER_USE_SUPPORT_DIR` (one owner, two peers), with `session_id` values `agent-1`, `agent-2`, `agent-3`.

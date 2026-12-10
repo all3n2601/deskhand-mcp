@@ -21,7 +21,7 @@ with one agent cursor moving to what it acts on.
   recording.
 - **Keep the user's windows clean (the user's condition):**
   - The run is background-only. TextEdit must not be running at the start. If
-    it shows any window right after launch (a restored draft), the run stops and
+    has any document right after launch (a restored draft), the run stops and
     touches nothing. Otherwise only the document the run created is closed,
     by name, without saving, and TextEdit is quit only when no document is left. Browser tabs it opens are closed. Nothing the user has open is
     focused, moved or changed.
