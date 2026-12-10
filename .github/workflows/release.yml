@@ -81,6 +81,8 @@ jobs:
       - name: Check the signed Zen add-on
         run: node scripts/zen-signed.test.mjs
       - name: Refuse a version that is already released
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
         run: |
           set -eu
           tag="v$VERSION"
@@ -90,7 +92,17 @@ jobs:
             echo "::error::Release $tag is already published"
             exit 1
           fi
-          if [ "$state" = "none" ] && [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+          # Whenever the tag exists it must already point at the commit being built
+          # (an annotated tag is compared by the commit it peels to).
+          remote=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          if [ -n "$remote" ]; then
+            at=$(printf '%s\n' "$remote" | awk '/\^\{\}$/ {p=$1} !/\^\{\}$/ {t=$1} END {print (p != "" ? p : t)}')
+            if [ "$at" != "$SHA" ]; then
+              echo "::error::Tag $tag exists at $at, not at the release commit $SHA"
+              exit 1
+            fi
+          fi
+          if [ "$state" = "none" ] && [ -n "$remote" ]; then
             echo "::error::Tag $tag already exists without a release"
             exit 1
           fi
@@ -137,7 +149,7 @@ jobs:
         run: |
           set -eu
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Deskhand $VERSION" --notes-file notes.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "Deskhand $VERSION" --notes-file notes.md
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" \
               --title "Deskhand $VERSION" --notes-file notes.md
