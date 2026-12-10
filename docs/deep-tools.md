@@ -137,6 +137,10 @@ not-found, and verification failures are not blindly retryable.
   and `state_query` behave the same way.
 - Linux prints names only; with a query it also reads the text of entries,
   text views and paragraphs (at most 200,000 characters each) while walking.
+  Each read is a D-Bus round trip, so one walk reads the text of at most 500
+  elements, skips an element whose name already matches, and never reads
+  anything inside a password field. Text past that cap is not searched; narrow
+  the read (a smaller window, or `max_elements`) to search the rest.
 - A password field's value is never printed or matched (macOS: role
   `AXSecureTextField`, or `AXTextField` with that subrole, which is what an
   `NSSecureTextField` reports; Windows: `IsPassword`; Linux: `PasswordText`).
@@ -156,9 +160,15 @@ not-found, and verification failures are not blindly retryable.
 - Password fields are refused, always, as `error: unsupported: {id} is a
   password field, and read_text never reads one`, with none of their text.
   `COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1` does not change this; it is about
-  typing.
+  typing. A field the latest `get_app_state` listed as a password field is
+  refused even if it reads otherwise now, and so is (Linux) anything listed
+  inside one. An element whose role cannot be read is refused too, as
+  `error: could not confirm that {id} is not a password field …; try again`
+  (Windows: an unreadable `IsPassword` counts as a password field).
 - macOS: `AXNumberOfCharacters` and `AXStringForRange` read just the page,
-  falling back to slicing `AXValue`. Offsets count UTF-16 code units, the unit
+  falling back to slicing `AXValue`. When the app answers fewer units than
+  asked for, the page ends where the answer does, so `offset={end}` skips
+  nothing. Offsets count UTF-16 code units, the unit
   of accessibility text ranges and so of `select_text`. A page never ends
   inside a surrogate pair: it stops before it, or takes the whole pair when
   the page would otherwise be empty, and the note gives the right offset. An

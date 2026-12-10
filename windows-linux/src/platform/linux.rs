@@ -53,8 +53,9 @@ struct ElementRef {
 pub struct LinuxDesktop {
     accessibility: Option<AccessibilityConnection>,
     x11: Option<(RustConnection, usize)>,
-    /// Elements from the latest `get_app_state`, with what each was when listed.
-    registry: HashMap<u32, (ElementRef, Fingerprint)>,
+    /// Elements from the latest `get_app_state`, with what each was when
+    /// listed and whether it is a password field or inside one.
+    registry: HashMap<u32, (ElementRef, Fingerprint, bool)>,
 }
 
 /// What visiting one node of the tree came to.
@@ -82,6 +83,9 @@ struct Walk {
     /// Nodes inspected, which is what `max_elements` caps: every one costs
     /// D-Bus round trips whether or not it prints.
     visited: usize,
+    /// Elements whose own text was read for `query`, which
+    /// `outline::WALK_TEXT_READS` caps.
+    text_reads: usize,
     rows: Vec<String>,
     /// Subtree roots left out as off screen.
     skipped: usize,
@@ -102,6 +106,7 @@ impl Walk {
             query: query.map(str::to_string),
             next_id: 0,
             visited: 0,
+            text_reads: 0,
             rows: Vec::new(),
             skipped: 0,
             find_dialogs,
@@ -184,7 +189,7 @@ impl LinuxDesktop {
     /// Resolve an id, rechecking that the element is still what was listed:
     /// acting on whatever now sits at a stale path is worse than failing.
     fn element(&self, id: u32) -> Result<ElementRef> {
-        let (reference, recorded) = self.registry.get(&id).cloned().ok_or_else(|| {
+        let (reference, recorded, _) = self.registry.get(&id).cloned().ok_or_else(|| {
             DesktopError::new(format!(
                 "element e{id} is not in the current snapshot — call get_app_state again, ids are per-snapshot"
             ))
@@ -726,6 +731,8 @@ impl LinuxDesktop {
     /// around `element`, in window coordinates (which native Wayland clients
     /// report too). Off-screen nodes are skipped with their subtrees unless
     /// `offscreen` asked for everything; nothing in a minimized window is.
+    /// `inside_password` is set below a `PasswordText` node, whose
+    /// descendants' text is never read.
     fn walk(
         &mut self,
         walk: &mut Walk,
@@ -733,6 +740,7 @@ impl LinuxDesktop {
         depth: usize,
         clip: Option<Bounds>,
         iconified: bool,
+        inside_password: bool,
     ) -> Visit {
         let limits = walk.options;
         // Count every node we inspect — unnamed non-interactive parents still
@@ -865,12 +873,20 @@ impl LinuxDesktop {
 
         // The outline prints names only. With a query, an entry's or text
         // view's own text is read too, so the filter can find what was typed
-        // there; never a password field's.
-        let value = if walk.query.is_some()
-            && matches!(
+        // there; never a password field's or anything inside one, not when
+        // the name already matches, and for at most WALK_TEXT_READS elements.
+        let secret = inside_password || role == Role::PasswordText;
+        let value = if outline::walk_reads_text(
+            matches!(
                 role,
                 Role::Entry | Role::Text | Role::Paragraph | Role::DocumentText
-            ) {
+            ),
+            secret,
+            &name,
+            walk.query.as_deref(),
+            walk.text_reads,
+        ) {
+            walk.text_reads += 1;
             self.text_of(element, WALK_TEXT_LIMIT)
         } else {
             None
@@ -886,7 +902,7 @@ impl LinuxDesktop {
                     name: name.clone(),
                 };
                 self.registry
-                    .insert(walk.next_id, (element.clone(), fingerprint));
+                    .insert(walk.next_id, (element.clone(), fingerprint, secret));
             }
             row.push_str(&format!("{role:?}"));
             row.push_str(&outline::name_and_value(
@@ -995,7 +1011,7 @@ impl LinuxDesktop {
                     .unwrap_or_default(),
                 path: child.path().to_string(),
             };
-            match self.walk(walk, &reference, depth + 1, clip, iconified) {
+            match self.walk(walk, &reference, depth + 1, clip, iconified, secret) {
                 Visit::Skipped if ordered && seen_visible => {
                     walk.skipped += total - index - 1;
                     break;
@@ -1378,7 +1394,7 @@ impl Desktop for LinuxDesktop {
         let (reference, name, _) = match_application(&applications, app)?;
 
         let mut walk = Walk::new(*options, query, true);
-        self.walk(&mut walk, &reference, 0, None, false);
+        self.walk(&mut walk, &reference, 0, None, false, false);
         // A modal dialog blocks the window behind it: list only the dialog,
         // since nothing else takes input until it is dismissed.
         let dialogs = walk.blocking_dialogs();
@@ -1396,7 +1412,7 @@ impl Desktop for LinuxDesktop {
                         .unwrap_or_else(|_| "Dialog".into());
                     blockers.push(outline::dialog_label(&role, &title, None));
                 }
-                self.walk(&mut walk, &dialog, 0, None, false);
+                self.walk(&mut walk, &dialog, 0, None, false, false);
             }
         }
 
@@ -1536,7 +1552,7 @@ impl Desktop for LinuxDesktop {
             let cell = self
                 .registry
                 .get(&id)
-                .is_some_and(|(_, recorded)| recorded.role == "TableCell");
+                .is_some_and(|(_, recorded, _)| recorded.role == "TableCell");
             if click_count <= 1 && !cell {
                 // Wait for the agent pointer to land before invoking, matching Win/Mac.
                 // Skip native Wayland — AT-SPI bounds are window-relative and would mis-fly.
@@ -1858,16 +1874,26 @@ impl Desktop for LinuxDesktop {
     fn read_text(&mut self, element: u32, offset: usize, max: usize) -> Result<TextPage> {
         self.ensure_accessibility();
         let reference = self.element(element)?;
-        let role = self
+        let read_role = self
             .proxy(&reference)
             .ok()
             .and_then(|proxy| block_on(proxy.get_role()).ok())
-            .unwrap_or(Role::Invalid);
+            .filter(|role| *role != Role::Invalid);
+        let inside_password = self
+            .registry
+            .get(&element)
+            .is_some_and(|(_, _, secret)| *secret);
         // Refused always, whatever COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says:
-        // that flag is about typing.
-        if role == Role::PasswordText {
-            return Err(outline::password_read_refusal(element));
+        // that flag is about typing. So is text inside a password field, and
+        // an element whose role cannot be read.
+        if let Some(refusal) = outline::read_text_secure_refusal(
+            element,
+            read_role.map(|role| role == Role::PasswordText),
+            inside_password,
+        ) {
+            return Err(refusal);
         }
+        let role = read_role.unwrap_or(Role::Invalid);
         let text = self.text_proxy(&reference).map_err(|_| {
             DesktopError::new(format!(
                 "unsupported: e{element} ({role:?}) exposes no text to read"

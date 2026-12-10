@@ -275,6 +275,53 @@ pub fn password_read_refusal(id: u32) -> DesktopError {
     ))
 }
 
+/// Why read_text must not read an element, if it must not. `password` is
+/// whether its role is a password field's, `None` when the role could not be
+/// read: that is refused rather than assumed safe. `inside_password` is set
+/// for an element listed under a password field, whose text is the secret.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn read_text_secure_refusal(
+    id: u32,
+    password: Option<bool>,
+    inside_password: bool,
+) -> Option<DesktopError> {
+    match password {
+        Some(true) => Some(password_read_refusal(id)),
+        _ if inside_password => Some(DesktopError::new(format!(
+            "unsupported: e{id} is inside a password field, and read_text never reads one"
+        ))),
+        None => Some(DesktopError::new(format!(
+            "could not confirm that e{id} is not a password field (its accessibility role could not be read), \
+             so it was not read; try again"
+        ))),
+        Some(false) => None,
+    }
+}
+
+/// The most elements whose own text one `get_app_state` walk reads for its
+/// `query` (Linux): each read is a D-Bus round trip, and a large document
+/// tree would otherwise read every paragraph.
+#[cfg_attr(windows, allow(dead_code))]
+pub const WALK_TEXT_READS: usize = 500;
+
+/// Whether a `get_app_state` walk reads an element's own text for its query:
+/// only for a text role, never inside a password field, not when the name
+/// already matches (the row is kept anyway), and at most `WALK_TEXT_READS`
+/// times per walk (`reads` so far).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn walk_reads_text(
+    text_role: bool,
+    inside_password: bool,
+    name: &str,
+    query: Option<&str>,
+    reads: usize,
+) -> bool {
+    let Some(query) = query else {
+        return false;
+    };
+    text_role && !inside_password && reads < WALK_TEXT_READS && !text_matches(name, query)
+}
+
 /// `max` characters of `text` from `offset`, and the text's length, for a
 /// backend that has the whole text in hand.
 pub fn text_page(text: &str, offset: usize, max: usize) -> (String, usize) {
@@ -506,6 +553,49 @@ pub fn name_and_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_text_refuses_password_fields_their_insides_and_unknown_roles() {
+        let refusal =
+            |password, inside| read_text_secure_refusal(4, password, inside).map(|error| error.0);
+        let field = refusal(Some(true), false).expect("a password field is refused");
+        assert!(field.contains("e4 is a password field"), "{field}");
+        let inside = refusal(Some(false), true).expect("text inside a password field is refused");
+        assert!(inside.contains("inside a password field"), "{inside}");
+        let unknown = refusal(None, false).expect("an unreadable role is refused");
+        assert!(
+            unknown.contains("could not confirm that e4 is not a password field"),
+            "{unknown}"
+        );
+        assert!(refusal(Some(false), false).is_none());
+    }
+
+    #[test]
+    fn a_walk_reads_text_only_where_it_can_help() {
+        let query = Some("deskhand");
+        assert!(walk_reads_text(true, false, "Notes", query, 0));
+        // No query, not a text role, or inside a password field: never.
+        assert!(!walk_reads_text(true, false, "Notes", None, 0));
+        assert!(!walk_reads_text(false, false, "Notes", query, 0));
+        assert!(!walk_reads_text(true, true, "Notes", query, 0));
+        // The name already matches: the row is kept without the read.
+        assert!(!walk_reads_text(true, false, "Deskhand notes", query, 0));
+        // At most WALK_TEXT_READS reads per walk.
+        assert!(walk_reads_text(
+            true,
+            false,
+            "Notes",
+            query,
+            WALK_TEXT_READS - 1
+        ));
+        assert!(!walk_reads_text(
+            true,
+            false,
+            "Notes",
+            query,
+            WALK_TEXT_READS
+        ));
+    }
 
     /// 307 characters with "native Deskhand binary" starting at character 196.
     fn long_document() -> String {
