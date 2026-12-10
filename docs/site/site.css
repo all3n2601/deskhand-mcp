@@ -619,7 +619,7 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
   margin: 0 auto;
 }
 
-.hero-copy { position: relative; z-index: 3; }
+.hero-copy { position: relative; z-index: 3; text-align: center; }
 
 .status-pill {
   display: inline-flex;
@@ -645,6 +645,7 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 
 .hero h1 {
   max-width: 15ch;
+  margin-inline: auto;
   color: var(--h1);
   font-family: var(--font-display);
   font-size: clamp(3rem, 0.9rem + 6.8vw, 7rem);
@@ -673,13 +674,16 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: clamp(1.5rem, 4vw, 3.5rem);
-  margin-top: clamp(-7rem, -6vw, -2rem);
 }
+/* one centred column: headline, pitch, install, then the film */
 .hero-side {
   position: relative;
   z-index: 3;
-  padding-top: clamp(8rem, 10vw, 10rem);
+  padding-top: clamp(1.5rem, 3vw, 2.5rem);
+  text-align: center;
 }
+.hero-side > * { margin-inline: auto; }
+.hero .actions { justify-content: center; }
 
 .lede {
   max-width: 30rem;
@@ -690,7 +694,7 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 }
 .lede a { color: var(--fg); }
 
-.hero .command-hero { margin-top: 1.6rem; }
+.hero .command-hero { margin-top: 1.6rem; text-align: left; }
 .fineprint {
   max-width: 32rem;
   margin-top: 0.85rem;
