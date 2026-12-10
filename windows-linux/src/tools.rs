@@ -195,7 +195,7 @@ fn all_tool_defs() -> Value {
         },
         {
             "name": "type_text",
-            "description": "Type literal text as keystrokes into the field that currently has focus, optionally focusing element_id first. Use it for short entries and for fields that reject set_value; use set_value to replace a long value in one step, and press_key for shortcuts or keys such as return and tab. Text is inserted at the caret without clearing what is already there. It does not take over the user's keyboard: on macOS and Windows the text goes to the app you are working in, not the window the user is typing in, so do not call activate_app first. Typing into password fields is refused by default (see COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT).",
+            "description": "Type literal text as keystrokes into the field that currently has focus, optionally focusing element_id first. Use it for short entries and for fields that reject set_value; use set_value to replace a long value in one step, and press_key for shortcuts or keys such as return and tab. Text is inserted at the caret without clearing what is already there. On macOS, line breaks and tabs in text are inserted as text, never pressed as Return or Tab; on Windows and Linux they can still arrive as those keys. Use press_key to submit or to move focus. It does not take over the user's keyboard: on macOS and Windows the text goes to the app you are working in, not the window the user is typing in, so do not call activate_app first. Typing into password fields is refused by default (see COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -825,7 +825,7 @@ fn all_tool_defs() -> Value {
         },
         {
             "name": "edit_text",
-            "description": "Replace, append to, or clear a text field's contents and check that the field really holds the result. It writes through the accessibility API where the app honours it and otherwise selects the field's text and types, without taking the user's keyboard; web pages, which often ignore accessibility writes, are typed into. The result says which route worked and whether the value read back matches. A mismatch is an error (verification_failed): re-read the field before trying again. Password fields are refused, as with type_text.",
+            "description": "Replace, append to, or clear a text field's contents and check that the field really holds the result. It writes through the accessibility API where the app honours it and otherwise selects the field's text and types, without taking the user's keyboard; web pages, which often ignore accessibility writes, are typed into. The result says which route worked and whether the value read back matches. A mismatch is an error (verification_failed): re-read the field before trying again. On macOS, line breaks and tabs are written as text, never pressed as Return or Tab; on Windows and Linux a typed append can still send them as those keys. Use press_key to submit or to move focus. Password fields are refused, as with type_text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
