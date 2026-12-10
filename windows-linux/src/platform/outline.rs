@@ -261,6 +261,29 @@ pub fn ocr_id_error(id: u32) -> DesktopError {
     ))
 }
 
+/// read_text reads accessibility text; OCR text is pixels.
+pub fn ocr_read_error(id: u32) -> DesktopError {
+    DesktopError::new(format!(
+        "unsupported: e{id} is text read by OCR, not an accessibility element; zoom into its area to read it"
+    ))
+}
+
+/// read_text never reads a password field.
+pub fn password_read_refusal(id: u32) -> DesktopError {
+    DesktopError::new(format!(
+        "unsupported: e{id} is a password field, and read_text never reads one"
+    ))
+}
+
+/// `max` characters of `text` from `offset`, and the text's length, for a
+/// backend that has the whole text in hand.
+pub fn text_page(text: &str, offset: usize, max: usize) -> (String, usize) {
+    (
+        text.chars().skip(offset).take(max).collect(),
+        text.chars().count(),
+    )
+}
+
 /// One line of text OCR found, in screen coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrText {

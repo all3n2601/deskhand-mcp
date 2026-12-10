@@ -264,6 +264,18 @@ pub fn secure_field_handback(id: u32) -> String {
     )
 }
 
+/// A page of an element's text, for `read_text`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextPage {
+    /// The element's role, as get_app_state prints it.
+    pub role: String,
+    /// The whole text's length in characters (Unicode scalar values, the
+    /// unit select_text counts in).
+    pub total: usize,
+    /// At most the requested number of characters, from the requested offset.
+    pub text: String,
+}
+
 /// How `get_app_state` reads an app, from the tool's arguments.
 #[derive(Clone, Copy, Debug)]
 pub struct StateOptions {
@@ -320,6 +332,16 @@ pub trait Desktop {
         Ok(None)
     }
     fn select_text(&mut self, element: u32, start: usize, length: Option<usize>) -> Result<String>;
+    /// Up to `max` characters of an element's text from `offset`, for
+    /// read_text. It only reads: ids stay valid. A password field is refused
+    /// whatever COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says (that flag is about
+    /// typing), with `outline::password_read_refusal`.
+    fn read_text(&mut self, element: u32, offset: usize, max: usize) -> Result<TextPage> {
+        let _ = (element, offset, max);
+        Err(DesktopError::new(
+            "unsupported: read_text is not available on this platform",
+        ))
+    }
     /// Resolve an app query to a pid so shared capture can find its windows.
     fn resolve_pid(&mut self, app: &str) -> Result<u32>;
 }

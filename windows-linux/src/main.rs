@@ -1669,6 +1669,12 @@ fn run_desktop_tool(
             }
             desktop.select_text(element, start, length)?
         }
+        "read_text" => {
+            let plan = deep::plan_read_text(args).map_err(DesktopError::new)?;
+            let element = element_id(&plan.id)?;
+            let page = desktop.read_text(element, plan.offset, plan.max_chars)?;
+            deep::read_text_report(&plan.id, &page.role, page.total, plan.offset, &page.text)
+        }
         "screenshot" => {
             let max_width = arg_i64(args, "max_width")
                 .unwrap_or(capture::DEFAULT_MAX_WIDTH as i64)
@@ -2015,6 +2021,8 @@ mod tests {
         /// A document whose text is the outline's one element, printed the
         /// way the real backends print a value.
         document: Option<String>,
+        /// Elements that are password fields.
+        passwords: Vec<u32>,
     }
 
     impl crate::platform::Desktop for FakeDesktop {
@@ -2104,6 +2112,23 @@ mod tests {
             _: Option<usize>,
         ) -> crate::platform::Result<String> {
             Ok("selected".into())
+        }
+        fn read_text(
+            &mut self,
+            element: u32,
+            offset: usize,
+            max: usize,
+        ) -> crate::platform::Result<crate::platform::TextPage> {
+            if self.passwords.contains(&element) {
+                return Err(crate::platform::outline::password_read_refusal(element));
+            }
+            let held = self.held.get(&element).cloned().unwrap_or_default();
+            let (text, total) = crate::platform::outline::text_page(&held, offset, max);
+            Ok(crate::platform::TextPage {
+                role: "Edit".into(),
+                total,
+                text,
+            })
         }
         fn resolve_pid(&mut self, _: &str) -> crate::platform::Result<u32> {
             Ok(1)
@@ -2619,6 +2644,100 @@ mod tests {
         assert!(met.starts_with("condition met after "), "{met}");
         assert!(met.contains("native Deskhand binary"), "{met}");
         assert_eq!(desktop.queries, [Some("deskhand binary".to_string())]);
+    }
+
+    #[test]
+    fn read_text_pages_a_long_field() {
+        let mut desktop = FakeDesktop::default();
+        let text = "abcdefghij".repeat(2500);
+        desktop.held.insert(3, text.clone());
+        let reads = desktop.reads;
+
+        let first = call("read_text", json!({ "element_id": "e3" }), &mut desktop);
+        assert_eq!(first["isError"], json!(false));
+        assert_eq!(
+            text_of(&first),
+            format!(
+                "e3 Edit: 25000 characters\n\n{}\n\n… truncated: showing characters 0–20000 of 25000; continue with offset=20000",
+                &text[..20_000]
+            )
+        );
+        let rest = call(
+            "read_text",
+            json!({ "element_id": "e3", "offset": 20000 }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&rest),
+            format!("e3 Edit: 25000 characters\n\n{}", &text[20_000..])
+        );
+        let middle = call(
+            "read_text",
+            json!({ "element_id": "e3", "offset": 5, "max_chars": 10 }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&middle),
+            "e3 Edit: 25000 characters\n\nfghijabcde\n\n… truncated: showing characters 5–15 of 25000; continue with offset=15"
+        );
+        let past = call(
+            "read_text",
+            json!({ "element_id": "e3", "offset": 30000 }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&past),
+            "e3 Edit: 25000 characters\n\n(offset 30000 is past the end of the text)"
+        );
+        desktop.held.insert(4, String::new());
+        let empty = call("read_text", json!({ "element_id": "e4" }), &mut desktop);
+        assert_eq!(text_of(&empty), "e4 Edit: 0 characters");
+        // Characters, not bytes.
+        desktop.held.insert(5, "héllo wörld".into());
+        let accented = call(
+            "read_text",
+            json!({ "element_id": "e5", "offset": 1, "max_chars": 4 }),
+            &mut desktop,
+        );
+        assert!(
+            text_of(&accented).contains("\n\néllo\n\n… truncated: showing characters 1–5 of 11"),
+            "{}",
+            text_of(&accented)
+        );
+
+        for bad in [
+            json!({ "element_id": "e3", "offset": -1 }),
+            json!({ "element_id": "e3", "offset": "10" }),
+            json!({ "element_id": "e3", "max_chars": 0 }),
+            json!({ "element_id": "e3", "max_chars": 200001 }),
+            json!({}),
+        ] {
+            let refused = call("read_text", bad.clone(), &mut desktop);
+            assert_eq!(code_of(&refused), "invalid_arguments", "{bad}: {refused}");
+        }
+        assert_eq!(
+            desktop.reads, reads,
+            "read_text does not read the app again"
+        );
+        assert!(!super::STATEFUL_ACTIONS.contains(&"read_text"));
+    }
+
+    #[test]
+    fn read_text_refuses_password_fields() {
+        let mut desktop = FakeDesktop {
+            passwords: vec![6],
+            ..FakeDesktop::default()
+        };
+        desktop.held.insert(6, "hunter2-SECRET".into());
+        let refused = call("read_text", json!({ "element_id": "e6" }), &mut desktop);
+        let text = text_of(&refused);
+        assert_eq!(refused["isError"], json!(true));
+        assert_eq!(
+            text,
+            "error: unsupported: e6 is a password field, and read_text never reads one"
+        );
+        assert!(!text.contains("hunter2"), "{text}");
+        assert_eq!(code_of(&refused), "unsupported");
     }
 
     fn player(play: &str, mute: &str) -> String {

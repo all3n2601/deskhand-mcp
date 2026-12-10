@@ -613,3 +613,54 @@ private func facts(_ role: String, subrole: String? = nil, description: String? 
     // COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1 lets the agent type throwaway credentials.
     #expect(!refusesSecureInput(role: "AXTextField", subrole: "AXSecureTextField", allowed: true))
 }
+
+// MARK: - read_text
+
+@Test func readTextPaging() throws {
+    let text = String(repeating: "abcdefghij", count: 2500)
+    let first = readTextFromValue(id: "e3", role: "AXTextArea", value: text, try planReadText(["element_id": "e3"]).get())
+    #expect(first.hasPrefix("e3 TextArea: 25000 characters\n\n" + String(repeating: "abcdefghij", count: 2000) + "\n\n"))
+    #expect(first.hasSuffix("\n\n… truncated: showing characters 0–20000 of 25000; continue with offset=20000"), "\(first.suffix(120))")
+    let rest = readTextFromValue(id: "e3", role: "AXTextArea", value: text,
+                                 try planReadText(["element_id": "e3", "offset": 20000]).get())
+    #expect(rest == "e3 TextArea: 25000 characters\n\n" + String(repeating: "abcdefghij", count: 500))
+    let middle = readTextFromValue(id: "e3", role: "AXTextArea", value: text,
+                                   try planReadText(["element_id": "e3", "offset": 5, "max_chars": 10]).get())
+    #expect(middle == "e3 TextArea: 25000 characters\n\nfghijabcde\n\n… truncated: showing characters 5–15 of 25000; continue with offset=15")
+    let past = readTextFromValue(id: "e3", role: "AXTextArea", value: text, try planReadText(["element_id": "e3", "offset": 30000]).get())
+    #expect(past == "e3 TextArea: 25000 characters\n\n(offset 30000 is past the end of the text)")
+    #expect(readTextFromValue(id: "e2", role: "AXTextField", value: "", try planReadText(["element_id": "e2"]).get())
+        == "e2 TextField: 0 characters")
+    #expect(readTextFromValue(id: "e2", role: "AXTextField", value: "a\nb", try planReadText(["element_id": "e2"]).get())
+        == "e2 TextField: 3 characters\n\na\nb")
+    // Offsets count UTF-16 units, as select_text's do; a page never ends
+    // inside a surrogate pair.
+    let emoji = String(repeating: "a", count: 9) + "😀" + "bc"
+    let cut = readTextFromValue(id: "e1", role: "AXTextArea", value: emoji, try planReadText(["element_id": "e1", "max_chars": 10]).get())
+    #expect(cut == "e1 TextArea: 13 characters\n\naaaaaaaaa\n\n… truncated: showing characters 0–9 of 13; continue with offset=9")
+    let next = readTextFromValue(id: "e1", role: "AXTextArea", value: emoji, try planReadText(["element_id": "e1", "offset": 9, "max_chars": 1]).get())
+    #expect(next.hasPrefix("e1 TextArea: 13 characters\n\n😀\n\n… truncated: showing characters 9–11 of 13"), "\(next)")
+}
+
+@Test(arguments: [
+    ([:] as [String: Any], "missing required argument 'element_id'"),
+    (["element_id": ""], "missing required argument 'element_id'"),
+    (["element_id": "e3", "offset": -1], "invalid_arguments: offset must be an integer of 0 or more"),
+    (["element_id": "e3", "offset": "10"], "invalid_arguments: offset must be an integer of 0 or more"),
+    (["element_id": "e3", "max_chars": 0], "invalid_arguments: max_chars must be an integer from 1 to 200000"),
+    (["element_id": "e3", "max_chars": 200_001], "invalid_arguments: max_chars must be an integer from 1 to 200000"),
+])
+func readTextRefusesBadArguments(args: [String: Any], message: String) {
+    guard case .failure(let error) = planReadText(args) else { Issue.record("expected failure"); return }
+    #expect(error.contains(message), "\(error)")
+    #expect(errorCode(error) == "invalid_arguments")
+}
+
+@Test func readTextRefusesPasswordFields() {
+    for (role, subrole) in [("AXSecureTextField", nil), ("AXTextField", "AXSecureTextField")] as [(String, String?)] {
+        let refusal = readTextRefusal(id: "e4", role: role, subrole: subrole)
+        #expect(refusal?.contains("e4 is a password field") == true, "\(refusal ?? "nil")")
+        #expect(refusal.map(errorCode) == "unsupported")
+    }
+    #expect(readTextRefusal(id: "e4", role: "AXTextArea", subrole: nil) == nil)
+}

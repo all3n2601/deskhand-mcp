@@ -25,7 +25,9 @@ use xcap::Window;
 
 use super::agent_cursor::AgentCursor;
 use super::outline::{self, Bounds, Fingerprint, OcrMode, truncate};
-use super::{Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, format_app_list};
+use super::{
+    Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, TextPage, format_app_list,
+};
 use crate::apps;
 use crate::keys::{Key, Named};
 
@@ -1851,6 +1853,47 @@ impl Desktop for LinuxDesktop {
             Ok(value) => Ok(Some(value)),
             Err(_) => Ok(None),
         }
+    }
+
+    fn read_text(&mut self, element: u32, offset: usize, max: usize) -> Result<TextPage> {
+        self.ensure_accessibility();
+        let reference = self.element(element)?;
+        let role = self
+            .proxy(&reference)
+            .ok()
+            .and_then(|proxy| block_on(proxy.get_role()).ok())
+            .unwrap_or(Role::Invalid);
+        // Refused always, whatever COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says:
+        // that flag is about typing.
+        if role == Role::PasswordText {
+            return Err(outline::password_read_refusal(element));
+        }
+        let text = self.text_proxy(&reference).map_err(|_| {
+            DesktopError::new(format!(
+                "unsupported: e{element} ({role:?}) exposes no text to read"
+            ))
+        })?;
+        let total = block_on(text.character_count())
+            .map_err(|error| {
+                DesktopError::new(format!(
+                    "could not read character count for e{element}: {error}"
+                ))
+            })?
+            .max(0);
+        // AT-SPI offsets count characters, as select_text's do.
+        let start = i32::try_from(offset).unwrap_or(i32::MAX).min(total);
+        let end = i32::try_from(max).map_or(total, |max| start.saturating_add(max).min(total));
+        let page = if start < end {
+            block_on(text.get_text(start, end))
+                .map_err(|error| DesktopError::new(format!("could not read e{element}: {error}")))?
+        } else {
+            String::new()
+        };
+        Ok(TextPage {
+            role: format!("{role:?}"),
+            total: total as usize,
+            text: page,
+        })
     }
 
     fn select_text(&mut self, element: u32, start: usize, length: Option<usize>) -> Result<String> {

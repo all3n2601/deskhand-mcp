@@ -310,7 +310,8 @@ func toolSelectText(_ args: [String: Any]) -> String {
 
     let text = axString(el, kAXValueAttribute as String) ?? ""
     let start = (args["start"] as? Int) ?? 0
-    let length = (args["length"] as? Int) ?? max(0, text.count - start)
+    // Accessibility text ranges count UTF-16 units, as read_text's offsets do.
+    let length = (args["length"] as? Int) ?? max(0, text.utf16.count - start)
     var range = CFRange(location: start, length: length)
     guard let axRange = AXValueCreate(.cfRange, &range) else { return "error: could not build range" }
 

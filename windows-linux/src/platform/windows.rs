@@ -48,7 +48,9 @@ use windows::core::BOOL;
 use super::agent_cursor::AgentCursor;
 use super::outline::{self, Bounds, Fingerprint, Listed, OcrMode, OcrText, truncate};
 use super::typed;
-use super::{Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, format_app_list};
+use super::{
+    Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, TextPage, format_app_list,
+};
 use crate::apps;
 use crate::identity;
 use crate::keys::{self, Key, Named};
@@ -2496,6 +2498,31 @@ impl Desktop for WindowsDesktop {
             .get_pattern::<UIValuePattern>()
             .ok()
             .and_then(|pattern| pattern.get_value().ok()))
+    }
+
+    fn read_text(&mut self, element: u32, offset: usize, max: usize) -> Result<TextPage> {
+        let Target::Element {
+            element: target, ..
+        } = self.resolve(element)?
+        else {
+            return Err(outline::ocr_read_error(element));
+        };
+        // Refused always, whatever COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says:
+        // that flag is about typing. An unreadable flag counts as a password.
+        if target.is_password().unwrap_or(true) {
+            return Err(outline::password_read_refusal(element));
+        }
+        let role = target
+            .get_control_type()
+            .map(|kind| format!("{kind:?}"))
+            .unwrap_or_else(|_| "Unknown".to_string());
+        let text = read_field(&target).ok_or_else(|| {
+            DesktopError::new(format!(
+                "unsupported: e{element} ({role}) exposes no text to read"
+            ))
+        })?;
+        let (text, total) = outline::text_page(&text, offset, max);
+        Ok(TextPage { role, total, text })
     }
 
     fn select_text(&mut self, element: u32, start: usize, length: Option<usize>) -> Result<String> {

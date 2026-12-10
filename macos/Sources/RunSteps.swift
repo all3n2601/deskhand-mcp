@@ -103,7 +103,7 @@ func runSteps(_ args: [String: Any], isCancelled: @escaping () -> Bool = { false
 private let windowUseIndicatorTools: Set<String> = [
     "open_app", "open_resource", "get_app_state", "observe_app", "screenshot",
     "click", "right_click", "drag", "hover", "scroll", "type_text", "edit_text",
-    "set_value", "select_text", "press_key", "wait_for_state", "list_windows",
+    "set_value", "select_text", "read_text", "press_key", "wait_for_state", "list_windows",
     "manage_window", "get_media_state", "media_control", "menu_action",
 ]
 
