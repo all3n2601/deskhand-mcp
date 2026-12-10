@@ -1,14 +1,17 @@
 name: Publish to npm and the MCP Registry
 
-# Publishing the GitHub release pushes its tag, which runs this: the npm
-# launcher (deskhand-mcp) is published with npm trusted publishing, then
-# the matching version is registered with the official MCP Registry. Both log
-# in with this job's GitHub OIDC token, so no npm token is stored anywhere and
-# no maintainer machine needs to be logged in to npm. npm trusts this workflow
-# by file name (`npm trust list deskhand-mcp`); renaming it breaks that.
+# The Release workflow (release.yml) dispatches this after it publishes the
+# GitHub release, and waits for it. The tag that publishing creates is made
+# with GITHUB_TOKEN, and events from that token do not start workflows, so the
+# push trigger below fires only for a v* tag pushed by a person. The npm
+# launcher (deskhand-mcp) is published with npm trusted publishing, then the
+# matching version is registered with the official MCP Registry. Both log in
+# with this job's GitHub OIDC token, so no npm token is stored anywhere and no
+# maintainer machine needs to be logged in to npm. npm trusts this workflow by
+# file name (`npm trust list deskhand-mcp`); renaming it breaks that.
 #
-# The launcher downloads the binaries from the release, so publish the release
-# only once its assets are uploaded (see release-assets.yml).
+# The launcher downloads the binaries from the release, so run this only once
+# the release and its assets are published.
 on:
   push:
     tags: ["v*"]
@@ -21,14 +24,22 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       id-token: write
       contents: read
     steps:
       - name: Resolve the version
+        env:
+          # Inputs go through env, never straight into a script.
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
-          VERSION="${{ github.event.inputs.version }}"
+          VERSION="$INPUT_VERSION"
           if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF#refs/tags/v}"; fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' is not a version like 0.12.0"
+            exit 1
+          fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
       # The tagged source, also when dispatched by hand from the default branch.
       - uses: actions/checkout@v7
