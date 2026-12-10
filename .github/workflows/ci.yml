@@ -139,6 +139,7 @@ jobs:
       - run: node scripts/build-zen-page-scripts.test.mjs
       - run: node scripts/snapshot-cleanup.test.mjs
       - run: node scripts/build-extension.test.mjs
+      - run: node scripts/release-version.test.mjs
       - run: node scripts/mcp-client.test.mjs
       - run: git fetch --no-tags origin main
       - run: node scripts/failure-construction.test.mjs origin/main
