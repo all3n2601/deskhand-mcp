@@ -186,6 +186,8 @@ The `browser_*` tools drive your real, signed-in browsers over native messaging.
 
 The agent works in its own tabs and leaves yours alone unless you hand one over with `browser_use_tab`. Tabs Zen has unloaded are listed as unloaded: the agent's own tabs, and any tab you hand over with `browser_use_tab`, are loaded again in the background when it needs them; your other tabs stay asleep. A tab one of the agent's clicks opens becomes the agent's, and if Zen selects it, your tab is put back in front. `browser_open_tab` and `browser_navigate` answer once the new document is there, and `return_state` and `wait_for_selector` work as in Chrome. `browser_fill` fills ARIA comboboxes in Zen with page events. `browser_screenshot`, `browser_hover`, `browser_select_option` and `browser_close_all_tabs` take `browser: "zen"`. `browser_handle_dialog` and `browser_page_errors` stay Chrome-only.
 
+In both browsers a `browser_snapshot` number stays with its element until the element is gone, so the agent need not read the page again after every action. `changes_only: true`, on `browser_snapshot` or with `return_state`, returns only what was added, changed or removed since the last snapshot, and `expect_label` on `browser_click`, `browser_hover` and `browser_select_option` refuses, doing nothing, when the numbered element now reads something else. See [Stable numbers, change lists and `expect_label`](docs/browser-tools.md#stable-numbers-change-lists-and-expect_label).
+
 The install steps were not re-run from scratch for this README; both extensions were already installed and connected. More detail: [docs/browser-tools.md](docs/browser-tools.md).
 
 ## Benchmarks
