@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
 const { schedule } = require('../docs/site/replay-timing.js');
-const st = (startMs, endMs = startMs + 10) => ({ startMs, endMs });
+const st = (startMs, endMs = startMs) => ({ startMs, endMs });
 
 // speed 1, no gaps: atMs equals startMs
 assert.deepEqual(schedule([st(0), st(300), st(900)], { speed: 1 }),
@@ -16,6 +16,10 @@ assert.deepEqual(schedule([st(0), st(300), st(900)], { speed: 1 }),
   assert.equal(r[1].atMs, 500);
   assert.equal(r[2].atMs, 2000);
 }
+
+// time while a step is still running is not idle and is kept
+assert.equal(schedule([st(0, 10000), st(10000, 10100)], { speed: 4 })[1].atMs, 10000 / 4);
+assert.equal(schedule([st(0, 100), st(5000, 5100)], { speed: 4 })[1].atMs, (100 + 1500) / 4);
 
 // overlapping steps keep their order by startMs (index is the original position)
 {

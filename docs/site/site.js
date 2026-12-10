@@ -764,7 +764,10 @@ function initVideos(root) {
 //   [data-target="<name>"]       things the cursor can point at.
 //   [data-replay-toggle]         Pause / Play button; label and aria-label are set.
 // Hidden-until-revealed steps get .is-pending (removed on reveal); the playing
-// container gets .is-replaying. Nothing is ever removed from the DOM.
+// container gets .is-replaying. Nothing is ever removed from the DOM; the note's
+// original markup is saved and restored, and is aria-hidden while being typed.
+// A visitor's Pause freezes the current frame; leaving the viewport pauses and
+// returning resumes where it stopped. Any error ends playback in the finished state.
 
 function initReplay(root) {
   const shots = root.querySelector('#hero-shots');
@@ -780,6 +783,7 @@ function initReplay(root) {
   const note = shots.querySelector('[data-note]');
   const cursor = shots.querySelector('[data-cursor]');
   const button = root.querySelector('[data-replay-toggle]');
+  const noteHTML = note ? note.innerHTML : '';
   const fullNote = note ? note.textContent : '';
   const lastOf = {};
   steps.forEach((s, i) => { lastOf[s.agent] = i; });
@@ -794,6 +798,7 @@ function initReplay(root) {
   let queue = [];
   let pos = 0;
   let elapsed = 0;
+  let restart = false;
   let t0 = 0;
   const CHAR_MS = 22;
   const HOLD_MS = 3000;
@@ -801,7 +806,11 @@ function initReplay(root) {
   function finished() {
     rows.forEach((r) => r && r.classList.remove('is-pending'));
     Object.keys(chips).forEach((k) => { chips[k].classList.remove('is-active'); chips[k].classList.add('is-done'); });
-    if (note) note.textContent = fullNote;
+    if (note) {
+      note.innerHTML = noteHTML;
+      note.removeAttribute('aria-hidden');
+    }
+    if (cursor) { cursor.style.opacity = ''; cursor.style.transform = ''; }
     shots.classList.remove('is-replaying');
   }
 
@@ -809,7 +818,7 @@ function initReplay(root) {
     shots.classList.add('is-replaying');
     rows.forEach((r) => r && r.classList.add('is-pending'));
     Object.keys(chips).forEach((k) => chips[k].classList.remove('is-active', 'is-done'));
-    if (note) note.textContent = '';
+    if (note && typeAt >= 0) { note.textContent = ''; note.setAttribute('aria-hidden', 'true'); }
     if (cursor) cursor.style.opacity = '0';
   }
 
@@ -849,13 +858,19 @@ function initReplay(root) {
     queue.push({ at: end + HOLD_MS, run: () => { restart = true; } });
   }
 
-  let restart = false;
   function tick() {
     timer = 0;
-    const now = performance.now() - t0;
-    while (pos < queue.length && queue[pos].at <= now) queue[pos++].run();
-    if (restart) { restart = false; begin(); return; }
-    if (pos < queue.length) timer = setTimeout(tick, Math.max(0, queue[pos].at - now));
+    try {
+      const now = performance.now() - t0;
+      while (pos < queue.length && queue[pos].at <= now) queue[pos++].run();
+      if (restart) { restart = false; begin(); return; }
+      if (pos < queue.length) timer = setTimeout(tick, Math.max(0, queue[pos].at - now));
+    } catch (e) {
+      if (timer) clearTimeout(timer);
+      timer = 0;
+      queue = [];
+      finished();
+    }
   }
 
   function begin() {
