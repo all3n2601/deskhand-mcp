@@ -17,6 +17,7 @@ jobs:
   rust:
     name: cargo test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -83,6 +84,7 @@ jobs:
   swift:
     name: swift build (macOS)
     runs-on: macos-15
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: macos
@@ -130,6 +132,7 @@ jobs:
   node:
     name: extension tests and tool parity
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
