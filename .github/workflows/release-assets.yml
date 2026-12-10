@@ -1,8 +1,10 @@
 name: Release assets (all platforms)
 
-# Builds every asset in build-release.yml (macOS universal, Windows x64,
-# Linux x64/arm64, Chrome extension, Mozilla-signed Zen add-on and its
-# zen-updates.json) and uploads them to an existing release.
+# Recovery for a release whose assets are missing or broken. Builds every asset
+# in build-release.yml (macOS universal, Windows x64, Linux x64/arm64, Chrome
+# extension, the signed Zen add-on and its zen-updates.json) from the commit the
+# tag v<version> points at, never from main, and uploads them to that release,
+# replacing assets with the same name.
 # Names the npm launcher downloads:
 #   deskhand-macos-universal.zip
 #   deskhand-windows-x64.zip
@@ -12,33 +14,74 @@ name: Release assets (all platforms)
 #   deskhand-zen-<version>.xpi   (signed; committed in firefox-extension/signed/)
 #   zen-updates.json
 #
-# Run it against the DRAFT release before publishing it (a draft has no tag,
-# so nothing else fires):  gh workflow run release-assets.yml -f version=0.5.0
-# It rewrites SHA256SUMS.txt over every asset on the release.
+# The tag must exist, so this works on a published release (a draft has no
+# tag; the Release workflow builds drafts):
+#   gh workflow run release-assets.yml -f version=0.12.0
+# It rewrites SHA256SUMS.txt over every deskhand-* asset on the release.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without the v (the release must exist, draft is fine)"
+        description: "Release version without the v (its tag v<version> must exist)"
         required: true
 
 permissions:
   contents: read
 
 jobs:
+  resolve:
+    name: Resolve v${{ inputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+    env:
+      # Inputs go through env, never straight into a script.
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the version is a plain x.y.z
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' is not a version like 0.12.0"
+            exit 1
+          fi
+      - name: Find the commit the tag points at
+        id: tag
+        run: |
+          set -eu
+          # git/ref/ matches the ref exactly (git/refs/ would match prefixes).
+          if ! obj=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq '.object.type + " " + .object.sha' 2>/dev/null) \
+            || [ -z "$obj" ]; then
+            echo "::error::Tag v$VERSION does not exist. This workflow rebuilds a published release from its tag; use the Release workflow for a draft."
+            exit 1
+          fi
+          type=${obj%% *}
+          sha=${obj#* }
+          # An annotated tag points at a tag object; peel it to the commit.
+          if [ "$type" = "tag" ]; then
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha)
+          fi
+          echo "Building refs/tags/v$VERSION at $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: [resolve]
     permissions:
       contents: read
     uses: ./.github/workflows/build-release.yml
     with:
       version: ${{ inputs.version }}
-      ref: ${{ github.sha }}
+      ref: ${{ needs.resolve.outputs.sha }}
 
   upload:
     permissions:
       contents: write
     needs: [build]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: v${{ inputs.version }}
