@@ -43,7 +43,7 @@ const BUILDERS = [
 ];
 /** In-page helpers the expressions interpolate. */
 const PAGE_FUNCTIONS = [
-  "readPageInPage", "pageDomInPage", "formEngine", "isElementVisibleInPage", "ordinaryTextEntryGuard",
+  "readPageInPage", "pageDomInPage", "formEngine", "isElementVisibleInPage", "snapshotLabelInPage", "labelRefusalInPage", "ordinaryTextEntryGuard",
   "describeFieldsInPage", "fillFieldsInPage", "visibleSelectorInPage",
 ];
 /** The prompt page, copied beside the Zen background script. */

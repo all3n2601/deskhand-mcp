@@ -114,7 +114,7 @@ try {
   const clickDeclaration = source.slice(source.indexOf(`const ${clickName} =`), source.indexOf(clickEnd));
   // The shadow-root-aware lookups the page scripts share (none before #46).
   const domDeclaration = source.includes("function pageDomInPage(")
-    ? source.slice(source.indexOf("function pageDomInPage("), source.indexOf("\n/// A compact outline")) : "";
+    ? source.slice(source.indexOf(source.includes("function isElementVisibleInPage(") ? "function isElementVisibleInPage(" : "function pageDomInPage("), source.indexOf("\n/// A compact outline")) : "";
   const domArgument = domDeclaration ? `, (${vm.runInNewContext(domDeclaration + "; pageDomInPage").toString()})()` : "";
   const click = vm.runInNewContext(domDeclaration + clickDeclaration + `\n${clickName}`);
   const snapshot = (options = {}) => evaluate(expression.slice(0, -2) + `(${JSON.stringify(options)})`);
@@ -381,6 +381,45 @@ try {
     view = await chg();
     assert.equal(view.fullReason, FIRST);
     console.log("PASS reload falls back");
+
+    // expect_label: the lookups refuse, with nothing dispatched, when a number now names another control.
+    const lookups = vm.runInNewContext(
+      source.slice(source.indexOf("function isElementVisibleInPage("), source.indexOf("\n/// A compact outline")) + "\n" +
+      source.slice(source.indexOf("const CLICK_TARGET_JS ="), source.indexOf("\n/// What the click probe has seen")) +
+      "\n" + source.slice(source.indexOf("const SELECT_MAX_VALUES"), source.indexOf("async function selectOption")) +
+      "\n({ CLICK_TARGET_JS, SELECT_OPTION_JS })");
+    await set('<button id="b">  Save   draft </button><input id="pw" type="password" value="hunter2"><select id="s"><option>One</option></select>');
+    await evaluate("window.clicks = 0; document.getElementById('b').addEventListener('click', () => window.clicks++); window.moves = 0; addEventListener('mousemove', () => window.moves++, true); true");
+    view = await snapshot();
+    const bIndex = numberOf(view, "Save draft");
+    for (const expected of ["Save draft", "save   DRAFT", "Save"]) {
+      const found = await evaluate(lookups.CLICK_TARGET_JS(bIndex, expected));
+      assert.equal(found.ok, true, `${expected}: ${JSON.stringify(found)}`);
+    }
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex))).ok, true, "no expectation, no check");
+    const refused = await evaluate(lookups.CLICK_TARGET_JS(bIndex, "Delete"));
+    assert.deepEqual(refused, { ok: false, reason: `element [${bIndex}] now reads "Save draft", not "Delete" \u2014 read the change list or snapshot again` });
+    assert.deepEqual(await evaluate("[window.clicks, window.moves]"), [0, 0], "nothing dispatched");
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex, 'x"</script>`${1}\\'))).ok, false, "odd text is escaped, not run");
+    console.log("PASS click lookup honours expect_label");
+
+    const pwIndex = (await snapshot()).elements.find((el) => el.tag === "input[password]").i;
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(pwIndex, ""))).ok, true);
+    const pwRefused = await evaluate(lookups.CLICK_TARGET_JS(pwIndex, "x"));
+    assert.equal(pwRefused.ok, false);
+    assert.equal(pwRefused.reason, `element [${pwIndex}] now reads "", not "x" \u2014 read the change list or snapshot again`);
+    assert.ok(!pwRefused.reason.includes("hunter2"));
+    assert.equal((await evaluate(lookups.CLICK_TARGET_JS(bIndex, ""))).ok, false, "an empty expectation does not match a labelled control");
+    console.log("PASS expect_label never leaks or matches a secret value");
+
+    const sIndex = (await snapshot()).elements.find((el) => el.tag === "select").i;
+    const sLabel = await evaluate(`document.getElementById("s").getAttribute("data-cu-idx") && 1`);
+    assert.equal(sLabel, 1);
+    const selectRefused = await evaluate(lookups.SELECT_OPTION_JS(sIndex, ["One"], "Country"));
+    assert.equal(selectRefused.ok, false);
+    assert.match(selectRefused.reason, /^element \[\d+\] now reads "One", not "Country"/);
+    assert.equal((await evaluate(lookups.SELECT_OPTION_JS(sIndex, ["One"], "One"))).ok, true);
+    console.log("PASS select lookup honours expect_label");
   }
   if (suite === "all" || suite === "snapshot") {
     await set(`<main aria-hidden="true">${buttons(260)}</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><input aria-label="Domain"><button>Next</button><button>Verify</button></div>`);

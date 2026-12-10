@@ -1099,6 +1099,47 @@ function pageDomInPage() {
   return { queryAll, contains, stack, hit, byIndex, byId };
 }
 
+/// The label a snapshot row shows for an element. One copy, used by the
+/// snapshot and by the action lookups' expect_label check, so they cannot drift.
+/// `dom` is pageDomInPage's result and `visible` is isElementVisibleInPage.
+function snapshotLabelInPage(el, dom, visible) {
+  const fileInput = el.matches('input[type="file"]') && !el.disabled;
+  // A password field's value is the secret itself: never let it reach the
+  // model as a label (browser_request_credentials fills these instead).
+  const secret = (el.tagName === 'INPUT' && el.type === 'password') || (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/).some(token => ['current-password','new-password','one-time-code','cc-csc'].includes(token));
+  // A control drawn only as a picture has no text. Name it from an image alt,
+  // an SVG title, or a label inside it, so a logo-only choice is not blank.
+  const pictureName = () => {
+    let looked = 0;
+    for (const inner of dom.queryAll(el, 'img[alt],svg title,[aria-label],[title]')) {
+      if (++looked > 20) break;
+      const shown = inner.localName === 'title' ? inner.closest('svg') : inner;
+      if (!shown || !visible(shown)) continue;
+      const name = (inner.localName === 'title' ? inner.textContent
+        : inner.getAttribute('aria-label') || inner.getAttribute('alt') || inner.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      if (name) return name;
+    }
+    return '';
+  };
+  return (el.getAttribute('aria-label') || (fileInput ? Array.from(el.labels || [], l => l.innerText).join(' ') : '') || (secret ? '' : el.innerText) || (secret || fileInput ? '' : el.value) ||
+          el.getAttribute('title') || el.getAttribute('placeholder') || pictureName() || '')
+    .replace(/\s+/g, ' ').trim().slice(0, 90);
+}
+
+/// Whether an element still reads what the caller last saw. Returns null when
+/// it does (or no label was expected), else the refusal. Case and spacing are
+/// ignored and a prefix matches, since a snapshot label is cut at 90 characters.
+/// An empty label matches only an empty expectation.
+function labelRefusalInPage(index, current, expected) {
+  if (typeof expected !== 'string') return null;
+  const norm = (text) => text.replace(/\s+/g, ' ').trim();
+  const want = norm(expected).slice(0, 90);
+  const now = current.toLowerCase();
+  const wanted = want.toLowerCase();
+  const matches = now === '' || wanted === '' ? now === wanted : now === wanted || now.startsWith(wanted);
+  return matches ? null : 'element [' + index + '] now reads "' + current + '", not "' + want + '" — read the change list or snapshot again';
+}
+
 /// A compact outline of the interactive elements on the page, with ids the
 /// agent can click. Mirrors the accessibility-tree tools on the desktop side.
 const SNAPSHOT_JS = `((options = {}) => {
@@ -1141,20 +1182,7 @@ const SNAPSHOT_JS = `((options = {}) => {
     drawn.set(dialog, at);
     return at;
   };
-  // A control drawn only as a picture has no text. Name it from an image alt,
-  // an SVG title, or a label inside it, so a logo-only choice is not blank.
-  const pictureName = (el) => {
-    let looked = 0;
-    for (const inner of dom.queryAll(el, 'img[alt],svg title,[aria-label],[title]')) {
-      if (++looked > 20) break;
-      const shown = inner.localName === 'title' ? inner.closest('svg') : inner;
-      if (!shown || !visible(shown)) continue;
-      const name = (inner.localName === 'title' ? inner.textContent
-        : inner.getAttribute('aria-label') || inner.getAttribute('alt') || inner.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
-      if (name) return name;
-    }
-    return '';
-  };
+  const snapshotLabel = (el) => (${snapshotLabelInPage.toString()})(el, dom, visible);
   // Native modal dialogs live in Chrome's top layer, above ordinary z-indexes.
   // For custom dialogs, use paint order at their visible centre, not DOM order
   // or raw z-index (which is only meaningful inside a stacking context).
@@ -1256,12 +1284,7 @@ const SNAPSHOT_JS = `((options = {}) => {
     if (fileInput) uploadNodes.set(index, el);
     if (!changesOnly && (at < offset || at >= offset + limit)) continue;
     const r = el.getBoundingClientRect();
-    // A password field's value is the secret itself: never let it reach the
-    // model as a label (browser_request_credentials fills these instead).
-    const secret = (el.tagName === 'INPUT' && el.type === 'password') || (el.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/).some(token => ['current-password','new-password','one-time-code','cc-csc'].includes(token));
-    const label = (el.getAttribute('aria-label') || (fileInput ? Array.from(el.labels || [], l => l.innerText).join(' ') : '') || (secret ? '' : el.innerText) || (secret || fileInput ? '' : el.value) ||
-                   el.getAttribute('title') || el.getAttribute('placeholder') || pictureName(el) || '')
-                  .replace(/\\s+/g, ' ').trim().slice(0, 90);
+    const label = snapshotLabel(el);
     const kind = el.tagName === 'INPUT' && el.type && el.type !== 'text' ? '[' + el.type + ']' : '';
     const row = {
       i: index,
@@ -1626,10 +1649,13 @@ async function hideCursor(tabId) {
 /// when the element itself is what a press at its centre would hit. When it
 /// can, a probe records which trusted events land on it, so the click can
 /// check its hover reached the element before pressing anything.
-const CLICK_TARGET_JS = (index) => `(() => {
+const CLICK_TARGET_JS = (index, expectLabel = null) => `(() => {
   const dom = (${pageDomInPage.toString()})();
   const el = dom.byIndex(${index});
   if (!el) return { ok: false, reason: 'element ${index} is no longer on the page' };
+  // Refuse before scrolling or any event: the number may now be another control.
+  const refusal = (${labelRefusalInPage.toString()})(${index}, (${snapshotLabelInPage.toString()})(el, dom, ${isElementVisibleInPage.toString()}), ${JSON.stringify(typeof expectLabel === "string" ? expectLabel : null)});
+  if (refusal) return { ok: false, reason: refusal };
   // Instant, so a page with smooth scrolling is not measured mid-flight.
   el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
   const r = el.getBoundingClientRect();
@@ -1820,13 +1846,13 @@ async function uploadFileToInput(tabId, index, files, expectedFiles, identity, b
 /// works whether or not the tab is rendered, the whole point of working in a
 /// tab the user is not looking at. `route` says which one ran, and `target`
 /// which element it was, so an ignored click can be told from a stale index.
-async function clickElement(tabId, index) {
+async function clickElement(tabId, index, expectLabel) {
   // The index is spliced into the scripts that run in the page, so only a
   // plain snapshot index may reach them: anything else would run as page script.
   if (!Number.isInteger(index) || index < 0) {
     throw new Error("index must be an element index from browser_snapshot");
   }
-  const found = await evaluateValue(tabId, CLICK_TARGET_JS(index), "click failed");
+  const found = await evaluateValue(tabId, CLICK_TARGET_JS(index, expectLabel), "click failed");
   if (!found.ok) throw new Error(found.reason || "click failed");
   const { x, y } = found;
   let route = "page-events";
@@ -1886,11 +1912,11 @@ const HOVER_EVENTS_JS = (index) => `(() => {
   return { ok: true };
 })()`;
 
-async function hoverElement(tabId, index) {
+async function hoverElement(tabId, index, expectLabel) {
   if (!Number.isInteger(index) || index < 0) {
     throw new Error("index must be an element index from browser_snapshot");
   }
-  const found = await evaluateValue(tabId, CLICK_TARGET_JS(index), "hover failed");
+  const found = await evaluateValue(tabId, CLICK_TARGET_JS(index, expectLabel), "hover failed");
   if (!found.ok) throw new Error(found.reason || "hover failed");
   if (found.why === "another element covers it") {
     await evaluateValue(tabId, CLICK_PROBE_JS(true), "hover failed").catch(() => {});
@@ -1925,10 +1951,12 @@ async function hoverElement(tabId, index) {
 const SELECT_MAX_VALUES = 100;
 /// Choose a native select by value or visible label. Chrome draws the popup
 /// outside the page, so a snapshot and a click cannot reach the option.
-const SELECT_OPTION_JS = (index, wanted) => `(() => {
+const SELECT_OPTION_JS = (index, wanted, expectLabel = null) => `(() => {
   const dom = (${pageDomInPage.toString()})();
   const el = dom.byIndex(${index});
   if (!el) return { ok: false, reason: 'element ${index} is no longer on the page — call browser_snapshot again' };
+  const refusal = (${labelRefusalInPage.toString()})(${index}, (${snapshotLabelInPage.toString()})(el, dom, ${isElementVisibleInPage.toString()}), ${JSON.stringify(typeof expectLabel === "string" ? expectLabel : null)});
+  if (refusal) return { ok: false, reason: refusal };
   const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
   if (el.tagName !== 'SELECT') {
     const role = el.getAttribute('role');
@@ -1967,7 +1995,7 @@ const SELECT_OPTION_JS = (index, wanted) => `(() => {
   return { ok: true, tag: 'select', label: name, changed, selected: [...el.selectedOptions].map(label) };
 })()`;
 
-async function selectOption(tabId, index, values) {
+async function selectOption(tabId, index, values, expectLabel) {
   if (!Number.isInteger(index) || index < 0) {
     throw new Error("index must be an element index from browser_snapshot");
   }
@@ -1976,7 +2004,7 @@ async function selectOption(tabId, index, values) {
       !wanted.every((value) => typeof value === "string")) {
     throw new Error(`values must list 1 to ${SELECT_MAX_VALUES} option values or labels, as strings`);
   }
-  const result = await evaluateValue(tabId, SELECT_OPTION_JS(index, wanted), "select failed");
+  const result = await evaluateValue(tabId, SELECT_OPTION_JS(index, wanted, expectLabel), "select failed");
   if (!result.ok && result.missing) {
     const options = (result.options || [])
       .map((option) => `"${option.label}"${option.value !== option.label ? ` (value "${option.value}")` : ""}${option.disabled ? " disabled" : ""}`)
