@@ -28,6 +28,7 @@ Exact strings (both servers and both extensions):
 - Change header: `changes since your last snapshot of this page (scope: {scope}; {a} added, {c} changed, {r} removed, {u} unchanged)`
 - Rows: `  + [{i}] {tag} "{label}"`, returning rows append ` (back)`; changed: `  ~ [{i}] {tag} "{label}"`; removed: `  − gone: [31], [32], [40]` (then `, and {n} more`). Label quoting and the file-input and off-screen suffixes are the same as for full rows.
 - Nothing changed: `no changes since your last snapshot of this page ({total} elements)`
+- Never-shown rows (change mode, only when `unlisted` > 0): `  {n} more elements you have not listed yet — page through them with browser_snapshot offset and limit`
 - Fallback line, after the header line of a full snapshot: `full snapshot: {reason}`. The reasons are `first snapshot of this page for this caller`, `most of the page changed` and `too many changes`.
 - After actions, `page after the action (earlier indices are no longer valid):` becomes `page after the action (a number stays valid until it is reported gone):`
 - Truncation hint: `(same tab_id/session_id; unchanged UI keeps indices)` becomes `(same tab_id/session_id; numbers stay valid until reported gone)`
@@ -77,7 +78,7 @@ Exact strings (both servers and both extensions):
 **Interfaces:**
 - Consumes: Task 1 state.
 - Produces: `SNAPSHOT_JS` options `{ offset, limit, changesOnly: boolean, caller: string }`. Without `caller`, nothing is recorded and `changesOnly` returns a full list with the first-snapshot reason.
-- Produces, change mode: `{ title, url, scope, mode: "changes", added: Row[], changed: Row[], removed: number[], unchanged: number, total, frames }`. An added row has `back: true` when its number is in the caller's `seen` set.
+- Produces, change mode: `{ title, url, scope, mode: "changes", added: Row[], changed: Row[], removed: number[], unchanged: number, unlisted: number, total, frames }`. `added` holds only rows new since the caller's last snapshot (number ≥ the caller's recorded `next`) or coming back (`back`); rows that existed but were never shown to the caller count in `unlisted` and not toward the thresholds. An added row has `back: true` when its number is in the caller's `seen` set.
 - Produces, a fallback in change mode: today's full payload (offset 0, limit 250) plus `fullReason: string` (one of the three reasons in Global Constraints).
 
 - [ ] **Step 1: Write the failing tests.** Caller `"k1"` unless stated:
