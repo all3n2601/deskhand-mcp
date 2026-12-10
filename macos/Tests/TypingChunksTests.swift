@@ -163,13 +163,40 @@ private func controlStarts(_ chunks: [String]) -> [String] {
     #expect(typedTextWarning(typed: "hello", before: "", after: "hello") == nil)
     #expect(typedTextWarning(typed: "hello", before: "say ", after: "say hello!") == nil)
     #expect(typedTextWarning(typed: "a\nb", before: "", after: "a\nb") == nil)
-    // A field may store a typed newline as a carriage return.
-    #expect(typedTextWarning(typed: "a\nb", before: "", after: "a\rb") == nil)
-    #expect(typedTextWarning(typed: "a\nnd", before: "", after: "a\nNd") != nil)
+    #expect(typedTextWarning(typed: "hello", before: "", after: "hellp") != nil)
     // Unreadable before or after: no claim either way.
     #expect(typedTextWarning(typed: "hello", before: nil, after: "x") == nil)
     #expect(typedTextWarning(typed: "hello", before: "", after: nil) == nil)
     // Nothing changed at all is worth a warning too.
     #expect(typedTextWarning(typed: "hello", before: "", after: "") != nil)
     #expect(typedTextWarning(typed: "", before: "", after: "") == nil)
+}
+
+@Test func typedTextCheckComparesOnlyTheTextBeforeTheFirstBreak() {
+    // A single-line field may drop or convert what follows a line break or
+    // tab, so only the first line is held to account.
+    #expect(typedTextWarning(typed: "user\tpass", before: "", after: "user") == nil)
+    #expect(typedTextWarning(typed: "line one\nline two", before: "", after: "line one line two") == nil)
+    #expect(typedTextWarning(typed: "line one\r\nline two", before: "", after: "line one") == nil)
+    #expect(typedTextWarning(typed: "line one\nline two", before: "", after: "line on") != nil)
+}
+
+@Test func typedTextCheckRequiresTheValueToChange() {
+    // The typed text was already there: finding it proves nothing.
+    #expect(typedTextWarning(typed: "hello", before: "hello", after: "hello") != nil)
+    // Typing only a line break: the value must still have changed.
+    #expect(typedTextWarning(typed: "\n", before: "abc", after: "abc") != nil)
+    #expect(typedTextWarning(typed: "\n", before: "abc", after: "abc\n") == nil)
+}
+
+@Test func typedTextWarningDoesNotSuggestRetypingBlindly() {
+    for warning in [
+        typedTextWarning(typed: "hello", before: "", after: ""),
+        typedTextWarning(typed: "hello", before: "", after: "x"),
+    ] {
+        let text = warning ?? ""
+        #expect(text.hasPrefix("warning:"))
+        #expect(text.contains("read_text"))
+        #expect(text.contains("before typing again"))
+    }
 }

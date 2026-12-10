@@ -398,15 +398,24 @@ func synthesizeTypedText(_ text: String, deliver: (CGEvent?) -> Void) {
 }
 
 /// A warning for `type_text` when a field that was readable before and after
-/// typing does not hold what was typed. Line breaks are compared loosely, as
-/// fields store a typed Return as "\n" or "\r". Nil when nothing can be said.
+/// typing does not show what was typed: its value did not change, or it lacks
+/// the typed text up to the first line break or tab (a single-line field may
+/// drop or convert what follows one). Nil when nothing can be said. The
+/// warning says to read the field first: the keys may have arrived in part,
+/// and typing the same text again could duplicate it.
 func typedTextWarning(typed: String, before: String?, after: String?) -> String? {
-    guard !typed.isEmpty, before != nil, let after else { return nil }
-    func lines(_ s: String) -> String {
-        s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    guard !typed.isEmpty, let before, let after else { return nil }
+    let readFirst = "read it with read_text or get_app_state before typing again, "
+        + "since retyping the same text could duplicate whatever did arrive"
+    if after == before {
+        return "warning: the field's value did not change after typing, so the keys may not have reached it; " + readFirst
     }
-    if lines(after).contains(lines(typed)) { return nil }
-    return "warning: the field's text doesn't contain what was typed; check it with get_app_state"
+    let firstLine = String(typed.prefix { !["\n", "\r", "\r\n", "\t"].contains($0) })
+    if !firstLine.isEmpty, !after.contains(firstLine) {
+        return "warning: the field's text doesn't contain what was typed (autocorrect, a formatter or a dropped "
+            + "key can cause this); " + readFirst
+    }
+    return nil
 }
 
 /// Keys posted to a process reach its key window, which it only has while it

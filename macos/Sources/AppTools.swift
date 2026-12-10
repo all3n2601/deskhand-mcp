@@ -564,7 +564,12 @@ func toolTypeText(_ args: [String: Any]) -> String {
     // A field that exposes its value (and is not a password field) can be
     // read back cheaply; a mismatch is reported, not failed, since autocorrect
     // and formatters legitimately change what arrives.
-    let readable = element.flatMap { axString($0, kAXRoleAttribute as String) == "AXSecureTextField" ? nil : $0 }
+    let readable = element.flatMap { el -> AXUIElement? in
+        guard let role = axString(el, kAXRoleAttribute as String),
+              !isSecureField(role: role, subrole: axString(el, kAXSubroleAttribute as String))
+        else { return nil }
+        return el
+    }
     let before = readable.flatMap(fieldText)
     withKeyboardFocus(pid: pid, window: element.flatMap { axElement($0, kAXWindowAttribute as String) },
                       keys: text.count) {
