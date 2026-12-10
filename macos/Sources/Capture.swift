@@ -265,7 +265,7 @@ func captureWindow(pid: pid_t, maxWidth: Int, encoding: ImageEncoding) -> Captur
     let timeout = 15
     guard let ticket = CaptureGate.shared.enter() else {
         return fallbackWindowCapture(
-            pid: pid, window: nil, maxWidth: maxWidth, encoding: encoding, why: captureBusyReason)
+            pid: pid, window: nil, maxWidth: maxWidth, encoding: encoding, why: CaptureGate.shared.busyReason())
     }
     let semaphore = DispatchSemaphore(value: 0)
     let box = CaptureBox()

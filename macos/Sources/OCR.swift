@@ -226,7 +226,7 @@ func captureWindowImage(windowID: UInt32) -> Result<(CGImage, CGRect), String> {
             return .success((scaled, frame))
         }
     }
-    guard let ticket = CaptureGate.shared.enter() else { return fallback(captureBusyReason) }
+    guard let ticket = CaptureGate.shared.enter() else { return fallback(CaptureGate.shared.busyReason()) }
     let semaphore = DispatchSemaphore(value: 0)
     final class Box: @unchecked Sendable {
         let lock = NSLock()

@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 
 @testable import deskhand
@@ -56,6 +57,64 @@ import Testing
     #expect(gate.enter() == nil)
     gate.finish(b)
     #expect(gate.enter() != nil)
+}
+
+// MARK: - probing a stuck ScreenCaptureKit
+
+/// A clock the test moves by hand.
+private final class TestClock: @unchecked Sendable {
+    var now = Date(timeIntervalSinceReferenceDate: 1_000_000)
+    func advance(_ seconds: TimeInterval) { now += seconds }
+}
+
+@Test func captureGateLetsOneProbeThroughAfterSixtySeconds() {
+    let clock = TestClock()
+    let gate = CaptureGate(probeAfter: 60, now: { clock.now })
+    let stuck = gate.enter()!
+    gate.abandon(stuck)
+    clock.advance(59)
+    #expect(gate.enter() == nil)
+    clock.advance(1)
+    let probe = gate.enter()
+    #expect(probe != nil)
+    // Exactly one probe at a time.
+    #expect(gate.enter() == nil)
+    // It answered: ScreenCaptureKit works again, so the gate opens, though
+    // the first stuck request never answered.
+    gate.finish(probe!)
+    #expect(gate.state == .open)
+    #expect(gate.enter() != nil)
+}
+
+@Test func captureGateRestartsTheClockWhenTheProbeTimesOut() {
+    let clock = TestClock()
+    let gate = CaptureGate(probeAfter: 60, now: { clock.now })
+    gate.abandon(gate.enter()!)
+    clock.advance(60)
+    let probe = gate.enter()!
+    clock.advance(15)
+    gate.abandon(probe)
+    let restarted = clock.now
+    #expect(gate.state == .waiting(since: restarted, probing: false))
+    clock.advance(59)
+    #expect(gate.enter() == nil)
+    clock.advance(1)
+    #expect(gate.enter() != nil)
+}
+
+@Test func captureGateReportsWhatItIsWaitingOn() {
+    let clock = TestClock()
+    let gate = CaptureGate(probeAfter: 60, now: { clock.now })
+    #expect(gate.state == .open)
+    let start = clock.now
+    gate.abandon(gate.enter()!)
+    #expect(gate.state == .waiting(since: start, probing: false))
+    clock.advance(12)
+    #expect(gate.busyReason().hasPrefix(captureBusyReason))
+    #expect(gate.busyReason().contains("for 12 s"))
+    clock.advance(48)
+    _ = gate.enter()
+    #expect(gate.state == .waiting(since: start, probing: true))
 }
 
 // MARK: - screencapture fallback

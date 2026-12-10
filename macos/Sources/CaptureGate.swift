@@ -12,26 +12,55 @@ import ImageIO
 /// inside ScreenCaptureKit, and each new request would queue behind it and
 /// hold the tool queue for another full timeout. The gate remembers abandoned
 /// requests: while one is outstanding, `enter` returns nil and the caller
-/// skips ScreenCaptureKit. Captures that have not timed out may overlap.
+/// skips ScreenCaptureKit (window and OCR captures fall back to
+/// `screencapture`; display and region captures fail fast). Captures that
+/// have not timed out may overlap.
+///
+/// A request that never answers would keep the gate shut for the life of the
+/// process, so once the gate has been closed for `probeAfter` seconds one
+/// probe request at a time is let through. If ScreenCaptureKit answers it,
+/// the gate opens; if it times out too, the gate stays closed and the clock
+/// starts again.
 final class CaptureGate: @unchecked Sendable {
     struct Ticket: Hashable {
         fileprivate let id: Int
     }
 
+    /// Open, or closed since a time, with or without a probe out.
+    enum State: Equatable {
+        case open
+        case waiting(since: Date, probing: Bool)
+    }
+
     static let shared = CaptureGate()
 
     private let lock = NSLock()
+    private let probeAfter: TimeInterval
+    private let now: () -> Date
     private var nextID = 0
     private var active: Set<Int> = []
     private var abandoned: Set<Int> = []
+    /// When the gate closed, or when the last probe timed out.
+    private var closedSince: Date?
+    private var probe: Int?
+
+    init(probeAfter: TimeInterval = 60, now: @escaping () -> Date = Date.init) {
+        self.probeAfter = probeAfter
+        self.now = now
+    }
 
     /// A ticket for a new ScreenCaptureKit request, or nil while an abandoned
-    /// one has not answered yet.
+    /// one has not answered yet (except for one probe after `probeAfter`).
     func enter() -> Ticket? {
         lock.withLock {
-            guard abandoned.isEmpty else { return nil }
+            if !abandoned.isEmpty {
+                guard probe == nil, let since = closedSince,
+                      now().timeIntervalSince(since) >= probeAfter
+                else { return nil }
+            }
             nextID += 1
             active.insert(nextID)
+            if !abandoned.isEmpty { probe = nextID }
             return Ticket(id: nextID)
         }
     }
@@ -40,16 +69,46 @@ final class CaptureGate: @unchecked Sendable {
     /// ScreenCaptureKit answers. A no-op when it already answered.
     func abandon(_ ticket: Ticket) {
         lock.withLock {
-            if active.contains(ticket.id) { abandoned.insert(ticket.id) }
+            guard active.contains(ticket.id) else { return }
+            abandoned.insert(ticket.id)
+            if ticket.id == probe {
+                probe = nil
+                closedSince = now()
+            } else if closedSince == nil {
+                closedSince = now()
+            }
         }
     }
 
-    /// ScreenCaptureKit answered (with an image or an error).
+    /// ScreenCaptureKit answered (with an image or an error). A probe that
+    /// answers shows ScreenCaptureKit works again: the requests still stuck
+    /// are forgotten and the gate opens.
     func finish(_ ticket: Ticket) {
         lock.withLock {
             active.remove(ticket.id)
             abandoned.remove(ticket.id)
+            if ticket.id == probe {
+                probe = nil
+                abandoned.removeAll()
+            }
+            if abandoned.isEmpty { closedSince = nil }
         }
+    }
+
+    var state: State {
+        lock.withLock {
+            guard !abandoned.isEmpty, let closedSince else { return .open }
+            return .waiting(since: closedSince, probing: probe != nil)
+        }
+    }
+
+    /// The busy error, with how long the gate has been waiting.
+    func busyReason() -> String {
+        guard case .waiting(let since, let probing) = state else { return captureBusyReason }
+        let seconds = max(0, Int(now().timeIntervalSince(since)))
+        return captureBusyReason + " (it has been waiting for \(seconds) s; "
+            + (probing ? "a new request is checking whether it recovered)"
+                : "a new request is let through to check after \(Int(probeAfter)) s)")
     }
 }
 
