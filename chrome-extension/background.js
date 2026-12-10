@@ -1286,8 +1286,9 @@ const SNAPSHOT_JS = `((options = {}) => {
   const record = (rows) => {
     if (!caller) return;
     let base = state.baselines.get(caller);
-    if (!base) { base = { rows: new Map(), seen: new Set() }; state.baselines.set(caller, base); }
+    if (!base) { base = { rows: new Map(), seen: new Set(), nextAt: 0 }; state.baselines.set(caller, base); }
     for (const row of rows) { base.rows.set(row.i, fingerprint(row)); base.seen.add(row.i); }
+    base.nextAt = state.next;
   };
   const full = (fullReason) => {
     const rows = changesOnly ? built.slice(0, 250) : built;
@@ -1306,10 +1307,16 @@ const SNAPSHOT_JS = `((options = {}) => {
   if (!base) return full('first snapshot of this page for this caller');
   const now = new Set(built.map((row) => row.i));
   const added = [], changed = [];
+  // A row the caller was never shown, that already existed when it last looked,
+  // is unlisted: not new, and not something it has seen to compare against.
+  let unlisted = 0;
   for (const row of built) {
     const before = base.rows.get(row.i);
-    if (before === undefined) added.push(base.seen.has(row.i) ? { ...row, back: true } : row);
-    else if (before !== fingerprint(row)) changed.push(row);
+    if (before === undefined) {
+      if (base.seen.has(row.i)) added.push({ ...row, back: true });
+      else if (row.i >= (base.nextAt ?? 0)) added.push(row);
+      else unlisted++;
+    } else if (before !== fingerprint(row)) changed.push(row);
   }
   if (added.length + changed.length > position * 0.6) return full('most of the page changed');
   if (added.length + changed.length > 250) return full('too many changes');
@@ -1317,7 +1324,7 @@ const SNAPSHOT_JS = `((options = {}) => {
   for (const i of removed) base.rows.delete(i);
   record(added.concat(changed));
   return { title: document.title, url: location.href, scope: modal ? 'modal' : 'page', mode: 'changes',
-    added, changed, removed, unchanged: position - added.length - changed.length, total: position, frames };
+    added, changed, removed, unchanged: position - added.length - changed.length - unlisted, unlisted, total: position, frames };
 })()`;
 
 async function snapshot(tabId, { offset = 0, limit = 250 } = {}) {

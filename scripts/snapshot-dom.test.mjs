@@ -350,6 +350,31 @@ try {
     assert.deepEqual(view.added, []);
     console.log("PASS paged baseline accumulates");
 
+    await set(buttons(1000, "L"));
+    view = await chg();
+    assert.equal(view.fullReason, FIRST);
+    assert.equal(view.elements.length, 250);
+    const target = await evaluate("document.querySelectorAll('button')[10].getAttribute('data-cu-idx')");
+    await evaluate("document.querySelectorAll('button')[10].textContent = 'L ten'; true");
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.equal(view.fullReason, undefined);
+    assert.deepEqual(nums(view.changed), [Number(target)]);
+    assert.deepEqual([view.added, view.removed], [[], []]);
+    assert.equal(view.unlisted, 750);
+    assert.equal(view.unchanged, 249);
+    await evaluate("document.body.append(Object.assign(document.createElement('button'), { textContent: 'Tail' })); true");
+    view = await chg();
+    assert.deepEqual(view.added.map((r) => r.label), ["Tail"]);
+    assert.ok(!view.added[0].back);
+    assert.equal(view.unlisted, 750);
+    for (let from = 250; from < 1001; from += 250) await snapshot({ caller: "k1", offset: from, limit: 250 });
+    view = await chg();
+    assert.equal(view.mode, "changes");
+    assert.equal(view.unlisted, 0);
+    assert.deepEqual([view.added, view.changed, view.removed], [[], [], []]);
+    console.log("PASS unlisted rows on a long page");
+
     await set(buttons(3, "H"));
     await chg();
     await evaluate("delete document.__deskhandSnapshot; true");
