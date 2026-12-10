@@ -45,7 +45,7 @@ use serde_json::{Value, json};
 use platform::outline::OcrMode;
 use platform::{Desktop, DesktopError, Point, ScrollDirection, StateOptions};
 
-const SERVER_NAME: &str = "mt-desktop";
+const SERVER_NAME: &str = "deskhand";
 const SERVER_TITLE: &str = "Deskhand";
 const SERVER_WEBSITE: &str = "https://github.com/all3n2601/deskhand-mcp";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1986,7 +1986,7 @@ mod tests {
         .ok()
         .expect("initialize succeeds");
         assert_eq!(result["protocolVersion"], json!("2025-06-18"));
-        assert_eq!(result["serverInfo"]["name"], json!("mt-desktop"));
+        assert_eq!(result["serverInfo"]["name"], json!("deskhand"));
         assert_eq!(result["serverInfo"]["title"], json!("Deskhand"));
         assert!(
             result["instructions"]

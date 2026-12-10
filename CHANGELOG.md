@@ -6,6 +6,10 @@ Versions before 0.11.0 were released by the upstream project, [Munim Computer Us
 
 ## [Unreleased]
 
+### Changed
+
+- The MCP server now reports its name as `deskhand` (it was `mt-desktop`, from the upstream project), so clients such as T3 Code label its tools "deskhand".
+
 ### Fixed
 
 - **Zen pages read and filled slowly.** Firefox runs extension scripts at `document_idle` by default, which holds each one about a second on any page still loading an image, ad or long poll. A form fill makes dozens of these calls. The Zen add-on now runs them at `document_end`; a form snapshot on such a page went from about 1000 ms to under 10 ms.
