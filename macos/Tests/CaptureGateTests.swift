@@ -117,6 +117,44 @@ private final class TestClock: @unchecked Sendable {
     #expect(gate.state == .waiting(since: start, probing: true))
 }
 
+// MARK: - captures that fail fast while the gate is busy
+
+/// A gate with a request stuck in it.
+private func busyGate() -> CaptureGate {
+    let gate = CaptureGate()
+    gate.abandon(gate.enter()!)
+    return gate
+}
+
+@Test func displayCaptureFailsFastWhileTheGateIsBusy() {
+    // No ScreenCaptureKit request is made: the busy gate answers first.
+    let gate = busyGate()
+    let started = Date()
+    #expect(captureDisplay(index: 0, maxWidth: 100, encoding: .png, gate: gate) == nil)
+    #expect(Date().timeIntervalSince(started) < 1)
+    let failure = lastCaptureFailure()
+    #expect(failure?.reason.hasPrefix(captureBusyReason) == true, "\(failure?.reason ?? "nil")")
+    // Not a permission problem: no Screen Recording hint.
+    #expect(failure?.system == false)
+}
+
+@Test func regionCaptureFailsFastWhileTheGateIsBusy() {
+    let gate = busyGate()
+    let started = Date()
+    #expect(captureRegion(rect: CGRect(x: 0, y: 0, width: 50, height: 50), maxWidth: 100, encoding: .png, gate: gate) == nil)
+    #expect(Date().timeIntervalSince(started) < 1)
+    #expect(lastCaptureFailure()?.reason.hasPrefix(captureBusyReason) == true)
+}
+
+@Test func settleThumbnailsNeverFallBackToScreencapture() {
+    // A pid with no windows: a fallback would fail with its own reason.
+    let gate = busyGate()
+    #expect(captureWindow(pid: 999_999, maxWidth: 96, encoding: .png, fallback: false, gate: gate) == nil)
+    let reason = lastCaptureFailure()?.reason ?? ""
+    #expect(reason.hasPrefix(captureBusyReason), "\(reason)")
+    #expect(!reason.contains("screencapture"), "\(reason)")
+}
+
 // MARK: - screencapture fallback
 
 @Test func screencaptureCapturesOneWindowSilentlyWithoutItsShadow() {

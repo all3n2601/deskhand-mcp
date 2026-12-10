@@ -265,8 +265,10 @@ final class WindowLook {
         last = thumbnail()
     }
 
+    /// Never through the `screencapture` fallback (a process per look), and
+    /// nothing while a ScreenCaptureKit request is stuck.
     private func thumbnail() -> Data? {
-        captureWindow(pid: pid, maxWidth: 96, encoding: .png)?.data
+        captureWindow(pid: pid, maxWidth: 96, encoding: .png, fallback: false)?.data
     }
 
     func changed() -> Bool {

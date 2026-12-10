@@ -260,12 +260,19 @@ func backingScale(for display: SCDisplay) -> CGFloat {
 /// executor and blocks the JSON-RPC loop until it lands, with a timeout so a
 /// wedged capture can never hang the server. While an earlier request is stuck
 /// in ScreenCaptureKit, or when this one times out, the window is captured with
-/// `screencapture` instead (see CaptureGate).
-func captureWindow(pid: pid_t, maxWidth: Int, encoding: ImageEncoding) -> CaptureShot? {
+/// `screencapture` instead (see CaptureGate). With `fallback` false (settle
+/// thumbnails, which are only a hint) it returns nil in those cases instead.
+func captureWindow(
+    pid: pid_t, maxWidth: Int, encoding: ImageEncoding, fallback: Bool = true, gate: CaptureGate = .shared
+) -> CaptureShot? {
     let timeout = 15
-    guard let ticket = CaptureGate.shared.enter() else {
+    guard let ticket = gate.enter() else {
+        guard fallback else {
+            recordCaptureFailure((gate.busyReason(), false))
+            return nil
+        }
         return fallbackWindowCapture(
-            pid: pid, window: nil, maxWidth: maxWidth, encoding: encoding, why: CaptureGate.shared.busyReason())
+            pid: pid, window: nil, maxWidth: maxWidth, encoding: encoding, why: gate.busyReason())
     }
     let semaphore = DispatchSemaphore(value: 0)
     let box = CaptureBox()
@@ -273,7 +280,7 @@ func captureWindow(pid: pid_t, maxWidth: Int, encoding: ImageEncoding) -> Captur
     Task.detached {
         // ScreenCaptureKit answered, however late: free the gate.
         defer {
-            CaptureGate.shared.finish(ticket)
+            gate.finish(ticket)
             semaphore.signal()
         }
         do {
@@ -320,8 +327,12 @@ func captureWindow(pid: pid_t, maxWidth: Int, encoding: ImageEncoding) -> Captur
     if semaphore.wait(timeout: .now() + .seconds(timeout)) == .timedOut {
         // The request stays pending inside ScreenCaptureKit; keep later
         // captures off it until it answers, and try another way now.
-        CaptureGate.shared.abandon(ticket)
+        gate.abandon(ticket)
         let progress = box.progress()
+        guard fallback else {
+            recordCaptureFailure((captureTimeoutReason(stage: progress.stage, seconds: timeout), true))
+            return nil
+        }
         return fallbackWindowCapture(
             pid: pid, window: progress.window, maxWidth: maxWidth, encoding: encoding,
             why: captureTimeoutReason(stage: progress.stage, seconds: timeout))
@@ -359,11 +370,20 @@ private func fallbackWindowCapture(
 
 /// Capture a whole display. Window capture covers one app; this is for seeing
 /// the desktop as a whole, including every monitor the user has attached.
-func captureDisplay(index: Int, maxWidth: Int, encoding: ImageEncoding) -> CaptureShot? {
+/// While an earlier ScreenCaptureKit request is stuck it fails at once with
+/// the busy error: there is no other way to capture a display.
+func captureDisplay(index: Int, maxWidth: Int, encoding: ImageEncoding, gate: CaptureGate = .shared) -> CaptureShot? {
+    guard let ticket = gate.enter() else {
+        recordCaptureFailure((gate.busyReason(), false))
+        return nil
+    }
     let semaphore = DispatchSemaphore(value: 0)
     let box = CaptureBox()
     let task = Task.detached {
-        defer { semaphore.signal() }
+        defer {
+            gate.finish(ticket)
+            semaphore.signal()
+        }
         // The cached display list first; if that display is gone or the
         // capture fails, once more with a fresh list.
         for fresh in [false, true] {
@@ -403,6 +423,7 @@ func captureDisplay(index: Int, maxWidth: Int, encoding: ImageEncoding) -> Captu
     }
     if semaphore.wait(timeout: .now() + 20) == .timedOut {
         task.cancel()
+        gate.abandon(ticket)
         // Do not read `box` after cancel — the task may still be writing.
         return finishCapture(box, timedOut: true, after: 20)
     }
@@ -411,12 +432,20 @@ func captureDisplay(index: Int, maxWidth: Int, encoding: ImageEncoding) -> Captu
 
 /// Capture one region of the screen at full physical resolution. `rect` is in
 /// global screen points, the same space click/hover take, so a model can zoom
-/// straight from the coordinates it already knows.
-func captureRegion(rect: CGRect, maxWidth: Int, encoding: ImageEncoding) -> CaptureShot? {
+/// straight from the coordinates it already knows. Fails fast with the busy
+/// error while an earlier ScreenCaptureKit request is stuck, like a display.
+func captureRegion(rect: CGRect, maxWidth: Int, encoding: ImageEncoding, gate: CaptureGate = .shared) -> CaptureShot? {
+    guard let ticket = gate.enter() else {
+        recordCaptureFailure((gate.busyReason(), false))
+        return nil
+    }
     let semaphore = DispatchSemaphore(value: 0)
     let box = CaptureBox()
     let task = Task.detached {
-        defer { semaphore.signal() }
+        defer {
+            gate.finish(ticket)
+            semaphore.signal()
+        }
         for fresh in [false, true] {
             do {
                 let displays = try await DisplayCache.shared.current(fresh: fresh)
@@ -468,6 +497,7 @@ func captureRegion(rect: CGRect, maxWidth: Int, encoding: ImageEncoding) -> Capt
     }
     if semaphore.wait(timeout: .now() + 15) == .timedOut {
         task.cancel()
+        gate.abandon(ticket)
         return finishCapture(box, timedOut: true, after: 15)
     }
     return finishCapture(box, timedOut: false, after: 15)
