@@ -105,6 +105,7 @@ with one agent cursor moving to what it acts on.
 
 ## Left to the builder
 
-- Exact typing and step pacing. The replay may run faster than real time, and
-  says so. The real durations are shown on each row.
+- Exact typing and step pacing. The real calls take milliseconds, so the replay
+  runs slower than real time (at least 650 ms between steps, the note typed
+  before the close), and says so. The real durations are shown on each row.
 - Where the transcript lives: `docs/site/replay.json`, linked from the hero.

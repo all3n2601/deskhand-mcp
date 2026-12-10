@@ -23,7 +23,7 @@ const MAX_BYTES = 400_000;
 const SECTION_IDS = ['top', 'how', 'live', 'why', 'tools', 'measurements', 'install', 'faq', 'limits', 'try', 'credits'];
 const HOOK_IDS = ['hero-shots', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'feature-tabs', 'theme-toggle'];
 // The hero replay: its caption, word for word, and how a step's real duration is shown.
-const REPLAY_CAPTION = "Replay of a real session, 10 December 2026. Three agents, recorded in T3 Code; the window frame is drawn by this page, and the cursor's path is illustrative. Replayed faster than real time; each step shows its real duration.";
+const REPLAY_CAPTION = "Replay of a real session, 10 December 2026. Three agents, recorded in T3 Code; the window frame is drawn by this page, and the cursor's path is illustrative. Replayed slower than real time so each step can be followed; each step shows its real duration.";
 const replayDuration = (s) => `${((s.endMs - s.startMs) / 1000).toFixed(3)} s`;
 const TERMINAL_LINES = [
   'get_app_state',

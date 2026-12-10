@@ -800,8 +800,9 @@ function initReplay(root) {
   let elapsed = 0;
   let restart = false;
   let t0 = 0;
-  const CHAR_MS = 22;
-  const HOLD_MS = 3000;
+  const CHAR_MS = 35; // typing speed for the note
+  const AFTER_TYPING_MS = 450; // pause between the last character and the next step
+  const HOLD_MS = 3000; // the finished frame stays this long before the loop restarts
 
   function finished() {
     rows.forEach((r) => r && r.classList.remove('is-pending'));
@@ -846,13 +847,24 @@ function initReplay(root) {
   }
 
   function build() {
-    queue = timeline.map((t) => ({ at: t.atMs, run: () => reveal(t.index) }));
+    queue = [];
+    const times = timeline.map((t) => ({ index: t.index, at: t.atMs }));
     if (note && typeAt >= 0) {
-      const start = timeline.find((t) => t.index === typeAt).atMs;
+      const k = times.findIndex((t) => t.index === typeAt);
+      const start = times[k].at;
       for (let n = 1; n <= fullNote.length; n++) {
         queue.push({ at: start + n * CHAR_MS, run: () => { note.textContent = fullNote.slice(0, n); } });
       }
+      // The steps after set_value (the writer's read-back, the close click and its
+      // final check, and so the cursor's move to the close button) wait until the
+      // note is typed; they shift together and keep their order and spacing.
+      const later = times.slice(k + 1);
+      if (later.length) {
+        const shift = Math.max(0, start + fullNote.length * CHAR_MS + AFTER_TYPING_MS - later[0].at);
+        later.forEach((t) => { t.at += shift; });
+      }
     }
+    times.forEach((t) => queue.push({ at: t.at, run: () => reveal(t.index) }));
     queue.sort((a, b) => a.at - b.at);
     const end = queue.length ? queue[queue.length - 1].at : 0;
     queue.push({ at: end + HOLD_MS, run: () => { restart = true; } });

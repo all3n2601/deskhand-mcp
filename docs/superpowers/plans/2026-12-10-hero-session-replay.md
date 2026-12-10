@@ -25,7 +25,7 @@
   - agent-2: `https://modelcontextprotocol.io/introduction`
   - agent-3: `https://www.npmjs.com/package/deskhand-mcp`
 - Exact copy on the page:
-  - Caption: `Replay of a real session, 10 December 2026. Three agents, recorded in T3 Code; the window frame is drawn by this page, and the cursor's path is illustrative. Replayed faster than real time; each step shows its real duration.`
+  - Caption: `Replay of a real session, 10 December 2026. Three agents, recorded in T3 Code; the window frame is drawn by this page, and the cursor's path is illustrative. Replayed slower than real time so each step can be followed; each step shows its real duration.`
   - Link text: `Full transcript`
 - `replay.json` schema: `{ "recorded": "2026-12-10", "client": "T3 Code", "prompt": string, "agents": [{ "id": "agent-1", "page": url }...], "steps": [{ "agent": "agent-1"|"agent-2"|"agent-3"|"writer", "tool": string, "args": object, "startMs": number, "endMs": number, "output": string }] }`. `startMs`/`endMs` are relative to the first call, and `output` is at most 400 characters.
 - The hero container keeps `id="hero-shots"`; the feature-tab recordings stay; `docs/site` stays under 400 KB.
@@ -90,13 +90,14 @@
 
 **Interfaces:**
 - Consumes: the inline `<script type="application/json" id="replay-data">` holding `replay.json` (Task 3 puts it in the page; this task's test uses a fixture).
-- Produces: `export function schedule(steps, { maxGapMs = 1500, speed = 4 })`, exported from a block that both Node and the browser can load. Put it in `docs/site/replay-timing.js` and load it with a classic `<script>` before `site.js`. It returns `[{ index, atMs }]`, where `atMs` is when step `index` is revealed.
+- Produces: `export function schedule(steps, { maxGapMs = 1500, speed = 1, minStepMs = 650 })` (revised 10 December: was `speed = 4` without `minStepMs`; each reveal now comes at least `minStepMs` after the previous one), exported from a block that both Node and the browser can load. Put it in `docs/site/replay-timing.js` and load it with a classic `<script>` before `site.js`. It returns `[{ index, atMs }]`, where `atMs` is when step `index` is revealed.
 
 - [ ] **Step 1: Write the failing tests:**
   - with `speed` 1 and no gaps, `atMs` equals `startMs`;
   - a 10 s idle gap becomes 1.5 s;
   - overlapping steps keep their order by `startMs`;
-  - `speed` 4 divides the timings by 4.
+  - `speed` 4 divides the timings by 4;
+  - with `minStepMs` 650, 22 steps spanning 3.3 s take at least 21 × 650 ms, in order (the cases above use `minStepMs` 0).
 - [ ] **Step 2: Run** `node scripts/replay-timing.test.mjs` → FAIL.
 - [ ] **Step 3: Implement** `schedule` and the player.
   - The player reveals pre-rendered step rows (`[data-step]`), marks the agent's tab chip active and done, moves the cursor element to the step's target element (`data-target` on the TextEdit frame), and types the note's text into the TextEdit frame character by character.
