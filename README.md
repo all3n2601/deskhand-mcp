@@ -29,9 +29,11 @@ It is an [MCP](https://modelcontextprotocol.io) server for coding agents (Claude
 </p>
 
 <p align="center">
-  <img alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." src=".github/resources/capture-textedit.png" width="720">
+  <video src="docs/site/img/hero-take.mp4" poster="docs/site/img/hero-take.webp" width="720" controls muted loop playsinline>
+    <a href="docs/site/img/hero-take.mp4">Watch the 44 second film</a>
+  </video>
   <br>
-  <sub>A real capture, not an illustration: a TextEdit window Deskhand wrote into while it was in the background.</sub>
+  <sub>A real recording, not an illustration: a Claude session in T3 Code calling Deskhand tools while a background browser tab and a TextEdit window update on the right.</sub>
 </p>
 
 ```sh
