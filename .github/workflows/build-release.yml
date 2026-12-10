@@ -1,0 +1,192 @@
+name: Build release assets
+
+# Builds every release asset for one commit: the macOS universal, Windows x64
+# and Linux x64/arm64 binaries, the Chrome extension, the Mozilla-signed Zen
+# add-on and its update manifest. Each is uploaded as a one-day artifact
+# (macos-universal, windows-x64, linux-x64, linux-arm64, chrome-extension,
+# zen-addon, zen-updates); the caller publishes them.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Release version without the v; every binary must report it"
+        type: string
+        required: true
+      ref:
+        description: "The commit to build"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: linux-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    defaults:
+      run:
+        working-directory: windows-linux
+    steps:
+      # A draft release has no tag yet: build the given commit and check the
+      # version it reports instead.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev \
+            libpipewire-0.3-dev libspa-0.2-dev \
+            libdrm-dev libgbm-dev libegl-dev libwayland-dev \
+            libxcb1-dev libxcb-randr0-dev
+      - name: Install the pinned Rust toolchain
+        # Version and components come from rust-toolchain.toml.
+        run: rustup toolchain install --profile minimal
+      - run: cargo build --release --locked
+      - name: Check the version it reports
+        run: |
+          reported=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            | ./target/release/deskhand | head -1 | grep -o '"version":"[^"]*"' | head -1)
+          echo "reported $reported"
+          test "$reported" = '"version":"${{ inputs.version }}"'
+      - name: Package
+        run: tar -czf "deskhand-linux-${{ matrix.arch }}.tar.gz" -C target/release deskhand
+      - uses: actions/upload-artifact@v5
+        with:
+          retention-days: 1
+          name: linux-${{ matrix.arch }}
+          path: windows-linux/deskhand-linux-${{ matrix.arch }}.tar.gz
+
+  windows:
+    name: windows-x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: windows-linux
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --profile minimal
+      - run: cargo build --release --locked
+      - name: Check the version it reports
+        run: |
+          reported=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            | ./target/release/deskhand.exe | head -1 | grep -o '"version":"[^"]*"' | head -1)
+          echo "reported $reported"
+          test "$reported" = '"version":"${{ inputs.version }}"'
+      - name: Package (deskhand.exe at the zip root)
+        # tar.exe is bsdtar on Windows 10+, the same tool the launcher extracts with.
+        run: tar -a -c -f deskhand-windows-x64.zip -C target/release deskhand.exe
+      - uses: actions/upload-artifact@v5
+        with:
+          retention-days: 1
+          name: windows-x64
+          path: windows-linux/deskhand-windows-x64.zip
+
+  zen:
+    name: zen add-on (signed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Check the signed add-on is this version of the source
+        run: node scripts/zen-signed.test.mjs
+      - name: Collect the signed add-on
+        run: cp firefox-extension/signed/deskhand-zen-*.xpi .
+      - uses: actions/upload-artifact@v5
+        with:
+          retention-days: 1
+          name: zen-addon
+          path: deskhand-zen-*.xpi
+
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Build and zip (manifest.json at the zip root)
+        run: |
+          node scripts/build-extension.mjs --out dist/chrome-extension
+          (cd dist/chrome-extension && zip -qr ../../deskhand-chrome-extension.zip .)
+      - uses: actions/upload-artifact@v5
+        with:
+          retention-days: 1
+          name: chrome-extension
+          path: deskhand-chrome-extension.zip
+
+  macos:
+    name: macos-universal
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Build the universal binary
+        run: swift build -c release --arch arm64 --arch x86_64
+      - name: Collect and ad-hoc sign
+        run: |
+          # The universal output dir differs between toolchains; ask SwiftPM.
+          bin=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)
+          cp "$bin/deskhand" deskhand
+          codesign --force --sign - deskhand
+      - name: Check it holds both architectures
+        run: |
+          archs=$(lipo -archs deskhand)
+          echo "archs: $archs"
+          case " $archs " in *" x86_64 "*) ;; *) echo "missing x86_64"; exit 1 ;; esac
+          case " $archs " in *" arm64 "*) ;; *) echo "missing arm64"; exit 1 ;; esac
+      - name: Check the version it reports
+        run: |
+          reported=$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            | ./deskhand | head -1 | grep -o '"version":"[^"]*"' | head -1)
+          echo "reported $reported"
+          test "$reported" = '"version":"${{ inputs.version }}"'
+      - name: Package (deskhand at the zip root)
+        run: zip deskhand-macos-universal.zip deskhand
+      - uses: actions/upload-artifact@v5
+        with:
+          retention-days: 1
+          name: macos-universal
+          path: macos/deskhand-macos-universal.zip
+
+  zen-updates:
+    needs: [zen]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Write the Zen update manifest
+        run: node scripts/zen-updates.mjs "${{ inputs.version }}" "firefox-extension/signed/deskhand-zen-${{ inputs.version }}.xpi" > zen-updates.json
+      - uses: actions/upload-artifact@v5
+        with:
+          retention-days: 1
+          name: zen-updates
+          path: zen-updates.json
