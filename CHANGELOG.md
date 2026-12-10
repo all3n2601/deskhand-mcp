@@ -24,6 +24,7 @@ Versions before 0.11.0 were released by the upstream project, [Munim Computer Us
 
 ### Added
 
+- **Release workflows.** `prepare-release.yml` opens the version PR and signs the Zen add-on; `release.yml` builds every binary on GitHub's runners, publishes the release, then npm and the MCP Registry. The Zen add-on updates itself from 0.12.0.
 - **`read_text`**, a read-only tool that reads the full text of a text field, text area or document by element id, a page at a time (`offset`, `max_chars`), so an agent can verify what it typed. It leaves element ids valid and always refuses password fields. On macOS, offsets count UTF-16 units, like `select_text`'s, whose default length now counts the same unit.
 - **Stable snapshot numbers, change lists and `expect_label`.** An element keeps its `browser_snapshot` number until it is reported gone. `changes_only` on `browser_snapshot`, and on actions that take `return_state`, returns only what was added, changed or removed since the caller's last snapshot of the page, falling back to a full snapshot when most of it changed. `browser_click`, `browser_hover` and `browser_select_option` take `expect_label` and refuse, doing nothing, when the element's label has changed. Chrome and Zen.
 - **Zen:** comboboxes in `browser_fill`; `browser_screenshot` of any tab, background ones included; `browser_hover`; `browser_select_option`; `browser_close_all_tabs`; `return_state` and `wait_for_selector` on actions; loading unloaded tabs the agent owns or was handed. Without an update the add-on says it is older than the server.

@@ -19,7 +19,7 @@ The README covers what Deskhand does and how to install it. These pages go deepe
 | Page | What it covers |
 | ---- | -------------- |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Build, test, and send a change. |
-| [releasing.md](releasing.md) | How a version reaches npm, the MCP Registry and the releases page. |
+| [releasing.md](releasing.md) | How a version reaches npm, the MCP Registry and the releases page, with two workflows. |
 | [../CHANGELOG.md](../CHANGELOG.md) | What changed in each version. |
 | [../SECURITY.md](../SECURITY.md) | Reporting a vulnerability privately. |
 | [../CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | How we expect people to treat each other. |
