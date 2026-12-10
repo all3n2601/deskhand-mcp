@@ -16,6 +16,7 @@ Versions before 0.11.0 were released by the upstream project, [Munim Computer Us
 - **"Zen does not let extensions read this page" right after a navigation.** `browser_navigate` and `browser_open_tab` returned before the new document existed, and a read in that gap got no answer from Firefox, which was reported as a protected page. They now return once the document is there (bounded at 10 s), and a reader waits up to 5 s for a loading tab. Firefox's own `NS_BINDING_ABORTED` before a commit is not reported as a failed load.
 - **A link the agent clicked in Zen took over the user's screen.** A `target=_blank` tab opened in front and was not the agent's, so it could not be read or closed. It is now the agent's tab, and the user's selected tab is put back.
 - **Calls failed during the seconds after the MCP server restarted.** While Zen is running, the server now waits up to 5 s for the add-on to reconnect after it starts or after a drop; the add-on retries at least every 4 s.
+- **`type_text` lost text after a line break or tab (macOS).** Text was sent as 16-character key events, and AppKit turns an event that starts with a control character into a command (`insertNewline:`, `insertTab:`) and drops the rest of its characters, so "\nnpm: the deskha" arrived as a bare newline. Line breaks and tabs are now real Return and Tab presses; `edit_text` and remote-control typing share the fix. When the target field's value can be read back, `type_text` now warns if it does not contain what was typed.
 
 ### Added
 

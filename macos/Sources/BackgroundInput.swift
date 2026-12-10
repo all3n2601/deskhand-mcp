@@ -304,23 +304,88 @@ func postClick(at point: CGPoint, clickCount: Int = 1, pid: pid_t) {
     }
 }
 
+/// A key that `type_text` presses rather than sends as text.
+enum TypingKey: Equatable {
+    case `return`, tab
+
+    /// The name `synthesizeKeyPress` resolves (virtual key 36 and 48).
+    var keyName: String {
+        switch self {
+        case .return: return "return"
+        case .tab: return "tab"
+        }
+    }
+}
+
+/// One keystroke of typed text: a run of characters sent as a single unicode
+/// key event, or a real key press.
+enum TypingChunk: Equatable {
+    case text(String)
+    case key(TypingKey)
+}
+
+/// Split `text` into the keystrokes that type it. Ordinary runs are sent in
+/// chunks of at most `size` characters, since keyboardSetUnicodeString has a
+/// length cap. Line breaks ("\n", "\r", "\r\n") and tabs are real Return and
+/// Tab presses of their own: AppKit turns a unicode event that starts with a
+/// control character into a command (insertNewline:, insertTab:) and drops
+/// the rest of its characters.
+func typingChunks(_ text: String, size: Int = 16) -> [TypingChunk] {
+    var chunks: [TypingChunk] = []
+    var run: [Character] = []
+    func flush() {
+        chunks += run.chunked(into: max(1, size)).map { .text(String($0)) }
+        run.removeAll()
+    }
+    // "\r\n" is one Character, so it yields one Return.
+    for character in text {
+        switch character {
+        case "\n", "\r", "\r\n":
+            flush()
+            chunks.append(.key(.return))
+        case "\t":
+            flush()
+            chunks.append(.key(.tab))
+        default:
+            run.append(character)
+        }
+    }
+    flush()
+    return chunks
+}
+
 /// Build the keystrokes for `text` and hand each one to `deliver`, which
 /// decides where it goes: a single process (the agent) or the global HID tap
 /// (remote control).
 func synthesizeTypedText(_ text: String, deliver: (CGEvent?) -> Void) {
     let src = agentEventSource()
-    // Send in small UTF-16 chunks: keyboardSetUnicodeString has a length cap,
-    // and per-chunk events keep long strings from being dropped.
-    for chunk in Array(text).chunked(into: 16) {
-        var utf16 = Array(String(chunk).utf16)
-        guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
-              let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else { continue }
-        down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-        up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-        deliver(down)
-        deliver(up)
+    for chunk in typingChunks(text) {
+        switch chunk {
+        case .key(let key):
+            _ = synthesizeKeyPress(key.keyName, modifiers: [], deliver: deliver)
+        case .text(let run):
+            var utf16 = Array(run.utf16)
+            guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else { continue }
+            down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
+            up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
+            deliver(down)
+            deliver(up)
+        }
         usleep(8_000)
     }
+}
+
+/// A warning for `type_text` when a field that was readable before and after
+/// typing does not hold what was typed. Line breaks are compared loosely, as
+/// fields store a typed Return as "\n" or "\r". Nil when nothing can be said.
+func typedTextWarning(typed: String, before: String?, after: String?) -> String? {
+    guard !typed.isEmpty, before != nil, let after else { return nil }
+    func lines(_ s: String) -> String {
+        s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+    if lines(after).contains(lines(typed)) { return nil }
+    return "warning: the field's text doesn't contain what was typed; check it with get_app_state"
 }
 
 /// Keys posted to a process reach its key window, which it only has while it

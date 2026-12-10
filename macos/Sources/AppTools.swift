@@ -561,11 +561,23 @@ func toolTypeText(_ args: [String: Any]) -> String {
     {
         return "error: cannot type: \(refusal)"
     }
+    // A field that exposes its value (and is not a password field) can be
+    // read back cheaply; a mismatch is reported, not failed, since autocorrect
+    // and formatters legitimately change what arrives.
+    let readable = element.flatMap { axString($0, kAXRoleAttribute as String) == "AXSecureTextField" ? nil : $0 }
+    let before = readable.flatMap(fieldText)
     withKeyboardFocus(pid: pid, window: element.flatMap { axElement($0, kAXWindowAttribute as String) },
                       keys: text.count) {
         typeText(text, pid: pid)
     }
-    return "typed \(text.count) characters"
+    var result = "typed \(text.count) characters"
+    if let readable, before != nil {
+        usleep(80_000)
+        if let warning = typedTextWarning(typed: text, before: before, after: fieldText(readable)) {
+            result += "\n\(warning)"
+        }
+    }
+    return result
 }
 
 func toolPressKey(_ args: [String: Any]) -> String {
