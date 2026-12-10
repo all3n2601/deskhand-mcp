@@ -596,3 +596,9 @@ func excerpt(_ text: String, around query: String?, limit: Int) -> String {
 func isSecureField(role: String, subrole: String?) -> Bool {
     role == "AXSecureTextField" || subrole == "AXSecureTextField"
 }
+
+/// Whether type_text, set_value and edit_text must hand a field to the user
+/// instead of writing into it. `allowed` is COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1.
+func refusesSecureInput(role: String, subrole: String?, allowed: Bool) -> Bool {
+    !allowed && isSecureField(role: role, subrole: subrole)
+}

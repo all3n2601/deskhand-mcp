@@ -600,3 +600,16 @@ private func facts(_ role: String, subrole: String? = nil, description: String? 
         #expect(!outlineBody(bare, query: "hunter").contains("hunter"))
     }
 }
+
+// MARK: - password fields refuse input
+
+@Test func refusesInputIntoBothKindsOfPasswordField() {
+    // NSSecureTextField reports AXTextField with the subrole AXSecureTextField
+    // (checked live against an AppKit window); only the role was checked before.
+    #expect(refusesSecureInput(role: "AXTextField", subrole: "AXSecureTextField", allowed: false))
+    #expect(refusesSecureInput(role: "AXSecureTextField", subrole: nil, allowed: false))
+    #expect(!refusesSecureInput(role: "AXTextField", subrole: nil, allowed: false))
+    #expect(!refusesSecureInput(role: "AXTextArea", subrole: nil, allowed: false))
+    // COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1 lets the agent type throwaway credentials.
+    #expect(!refusesSecureInput(role: "AXTextField", subrole: "AXSecureTextField", allowed: true))
+}

@@ -241,7 +241,8 @@ func toolDrag(_ args: [String: Any]) -> String {
 
 /// Refuse to write into a macOS password field unless explicitly allowed.
 ///
-/// `AXSecureTextField` is the role AppKit gives password inputs. Driving one
+/// A password input reports the role `AXSecureTextField`, or (NSSecureTextField
+/// itself, and web password inputs) `AXTextField` with that subrole. Driving one
 /// from an agent means a credential is being produced by a model and typed
 /// somewhere the user cannot see it echoed, and the transcript may keep it —
 /// so the default is to stop and let the human type it. Operator-style agents
@@ -249,10 +250,11 @@ func toolDrag(_ args: [String: Any]) -> String {
 ///
 /// Set `COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1` to opt out.
 func refuseSecureFieldInput(_ element: AXUIElement, _ id: String) -> String? {
-    if Identity.current.tunable("ALLOW_SECURE_FIELD_INPUT") == "1" {
-        return nil
-    }
-    guard axString(element, kAXRoleAttribute as String) == "AXSecureTextField" else { return nil }
+    guard refusesSecureInput(
+        role: axString(element, kAXRoleAttribute as String) ?? "",
+        subrole: axString(element, kAXSubroleAttribute as String),
+        allowed: Identity.current.tunable("ALLOW_SECURE_FIELD_INPUT") == "1")
+    else { return nil }
 
     // Hand back rather than just refusing. Operator-class agents solve password
     // prompts by pausing and giving the human the keyboard — the credential is
