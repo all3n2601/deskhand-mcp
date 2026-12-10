@@ -23,16 +23,20 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    permissions:
+      contents: read
     uses: ./.github/workflows/build-release.yml
     with:
       version: ${{ inputs.version }}
       ref: ${{ github.sha }}
 
   upload:
+    permissions:
+      contents: write
     needs: [build]
     runs-on: ubuntu-latest
     env:

@@ -17,11 +17,10 @@ on:
         type: string
         required: true
 
-permissions:
-  contents: read
-
 jobs:
   linux:
+    permissions:
+      contents: read
     name: linux-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -68,6 +67,8 @@ jobs:
           path: windows-linux/deskhand-linux-${{ matrix.arch }}.tar.gz
 
   windows:
+    permissions:
+      contents: read
     name: windows-x64
     runs-on: windows-latest
     defaults:
@@ -97,6 +98,8 @@ jobs:
           path: windows-linux/deskhand-windows-x64.zip
 
   zen:
+    permissions:
+      contents: read
     name: zen add-on (signed)
     runs-on: ubuntu-latest
     steps:
@@ -117,6 +120,8 @@ jobs:
           path: deskhand-zen-*.xpi
 
   extension:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -136,6 +141,8 @@ jobs:
           path: deskhand-chrome-extension.zip
 
   macos:
+    permissions:
+      contents: read
     name: macos-universal
     runs-on: macos-15
     defaults:
@@ -174,6 +181,8 @@ jobs:
           path: macos/deskhand-macos-universal.zip
 
   zen-updates:
+    permissions:
+      contents: read
     needs: [zen]
     runs-on: ubuntu-latest
     steps:
