@@ -23,27 +23,28 @@ export const ZEN_PAGE_SCRIPTS_PATH = path.resolve(here, "../firefox-extension/pa
 const FUNCTIONS = [
   "siteRule", "focusText", "readPage", "snapshot", "formSnapshot",
   "fillValueAllowed", "matchingOptions", "trustedClick", "pressEscape", "dismissCombobox", "applyCombobox", "fillFormFields", "evaluateValue", "describeTarget",
+  "validateReadiness", "testsValueAttribute", "selectOption",
 ];
 /**
  * The credential prompt, copied with chrome.* rewritten to browser.*: in a
  * Firefox background script chrome.* takes callbacks and returns no promise.
  */
-const BROWSER_FUNCTIONS = ["originOf", "finishPrompt", "askUser", "requestCredentials"];
+const BROWSER_FUNCTIONS = ["callerKey", "originOf", "finishPrompt", "askUser", "requestCredentials"];
 /** Values copied as literals: in-page expressions, limits and prompt settings. */
 const VALUES = [
-  "SNAPSHOT_JS", "READ_DEFAULT_CHARS", "READ_MAX_CHARS",
+  "SNAPSHOT_JS", "READ_DEFAULT_CHARS", "READ_MAX_CHARS", "SELECT_MAX_VALUES",
   "PROMPT_PAGE", "PROMPT_TIMEOUT_MS", "CREDENTIAL_KINDS", "CREDENTIAL_TIMEOUT_MS", "CREDENTIAL_MAX_TIMEOUT_MS",
 ];
 /** Expression builders kept as functions: they interpolate their page helpers per call. */
 const BUILDERS = [
   "FORM_SNAPSHOT_JS", "FORM_VALIDATE_JS", "FORM_APPLY_JS", "FORM_KIND_JS",
   "FORM_COMBO_PREPARE_JS", "FORM_COMBO_SCAN_JS", "FORM_COMBO_READ_JS", "FORM_COMBO_FOCUS_JS",
-  "CLICK_TARGET_JS", "CLICK_EVENTS_JS", "CLICK_PROBE_JS", "UPLOAD_OBJECT_JS",
+  "CLICK_TARGET_JS", "CLICK_EVENTS_JS", "CLICK_PROBE_JS", "UPLOAD_OBJECT_JS", "HOVER_EVENTS_JS", "SELECT_OPTION_JS",
 ];
 /** In-page helpers the expressions interpolate. */
 const PAGE_FUNCTIONS = [
-  "readPageInPage", "pageDomInPage", "formEngine", "isElementVisibleInPage", "ordinaryTextEntryGuard",
-  "describeFieldsInPage", "fillFieldsInPage",
+  "readPageInPage", "pageDomInPage", "formEngine", "isElementVisibleInPage", "snapshotLabelInPage", "labelRefusalInPage", "ordinaryTextEntryGuard",
+  "describeFieldsInPage", "fillFieldsInPage", "visibleSelectorInPage",
 ];
 /** The prompt page, copied beside the Zen background script. */
 const PROMPT_SOURCES = ["prompt.html", "prompt.js"];

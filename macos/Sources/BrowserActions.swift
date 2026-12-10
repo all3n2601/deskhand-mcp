@@ -8,7 +8,9 @@ import ScreenCaptureKit
 func toolBrowserType(_ args: [String: Any]) -> String {
     guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
     guard let text = args["text"] as? String else { return "error: missing required argument 'text'" }
-    if let zen = zenBrowserTool(args, "type", ["tabId": tabId, "text": text], { _ in "typed \(text.count) characters into tab \(tabId)" }) {
+    if let zen = zenBrowserTool(args, "type", ["tabId": tabId, "text": text], { payload in
+        withPageAfter("typed \(text.count) characters into tab \(tabId)", payload)
+    }) {
         return zen
     }
     return bridgeText(browserSessionCall("type", withReturnState(["tabId": tabId, "text": text], args), args: args)) { payload in
@@ -24,7 +26,7 @@ func toolBrowserUploadFile(_ args: [String: Any]) -> String {
     case .failure(let message):
         return "error: \(message)"
     case .success(let validated):
-        if args["browser"] as? String == "zen" { return zenUploadFiles(tabId: tabId, index: index ?? -1, paths: validated) }
+        if args["browser"] as? String == "zen" { return zenUploadFiles(tabId: tabId, index: index ?? -1, paths: validated, args: args) }
         if let invalid = zenBrowserTool(args, "upload_file", [:], { _ in "" }) { return invalid }
         var params: [String: Any] = ["tabId": tabId, "index": index as Any, "files": validated]
         var metadata: [[String: Any]] = []
@@ -43,7 +45,7 @@ func toolBrowserUploadFile(_ args: [String: Any]) -> String {
 /// Zen has no DevTools file API, so the bytes travel to its extension in
 /// base64 chunks small enough for native messaging (about 1 MB a message).
 /// The chunk size is a multiple of 3, so the chunks join into valid base64.
-func zenUploadFiles(tabId: Int, index: Int, paths: [String]) -> String {
+func zenUploadFiles(tabId: Int, index: Int, paths: [String], args: [String: Any] = [:]) -> String {
     let chunkBytes = 384 * 1024
     let maxBytes = 25 * 1024 * 1024
     var files: [[String: Any]] = []
@@ -66,8 +68,10 @@ func zenUploadFiles(tabId: Int, index: Int, paths: [String]) -> String {
         } while offset < data.count
         files.append(["name": URL(fileURLWithPath: path).lastPathComponent, "size": data.count, "uploadId": uploadId])
     }
-    return bridgeText(zenBrowserCall("upload_file", ["tabId": tabId, "index": index, "files": files])) { payload in
-        describeUpload(payload, tabId: tabId)
+    let params = withReturnState(["tabId": tabId, "index": index, "files": files], args)
+    let waits = params["returnState"] != nil || params["waitForSelector"] != nil
+    return bridgeText(zenBrowserCall("upload_file", params, timeout: waits ? 55 : 40)) { payload in
+        withPageAfter(describeUpload(payload, tabId: tabId), payload)
     }
 }
 
@@ -92,13 +96,15 @@ func describeCloseAllTabs(_ payload: [String: Any]) -> String {
     let closed = payload["closed"] as? Int ?? 0
     let released = payload["released"] as? Int ?? 0
     var parts: [String] = []
-    if closed > 0 { parts.append("closed \(closed) agent tab\(closed == 1 ? "" : "s") and removed the tab group") }
+    let group = payload["browser"] as? String == "zen" ? "" : " and removed the tab group"
+    if closed > 0 { parts.append("closed \(closed) agent tab\(closed == 1 ? "" : "s")\(group)") }
     if released > 0 { parts.append("released or retained \(released) tab\(released == 1 ? "" : "s") without closing") }
     parts.append(contentsOf: (payload["warnings"] as? [String] ?? []).map { "warning: " + $0 })
     return parts.isEmpty ? "nothing to clean up — the agent had no tabs open" : parts.joined(separator: ", ")
 }
 
 func toolBrowserCloseAllTabs(_ args: [String: Any]) -> String {
+    if let zen = zenBrowserTool(args, "close_all_tabs", [:], describeCloseAllTabs) { return zen }
     guard BrowserBridge.shared.isConnected else {
         return "error: the Deskhand Chrome extension is not connected"
     }
@@ -108,7 +114,9 @@ func toolBrowserCloseAllTabs(_ args: [String: Any]) -> String {
 func toolBrowserNavigate(_ args: [String: Any]) -> String {
     guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
     guard let url = args["url"] as? String else { return "error: missing required argument 'url'" }
-    if let zen = zenBrowserTool(args, "navigate", ["tabId": tabId, "url": url], { _ in "navigated tab \(tabId) to \(url)" }) {
+    if let zen = zenBrowserTool(args, "navigate", ["tabId": tabId, "url": url], { payload in
+        withPageAfter("navigated tab \(tabId) to \(url)" + describeZenNavigation(payload), payload)
+    }) {
         return zen
     }
     return bridgeText(browserSessionCall("navigate", withReturnState(["tabId": tabId, "url": url], args), args: args)) { payload in
@@ -156,7 +164,8 @@ func toolBrowserUseTab(_ args: [String: Any]) -> String {
         if !adopted {
             return "tab \(tabId) was already the agent's — nothing to take over"
         }
-        return "now driving the user's tab \(tabId) — \(title)  [\(url)]. It stayed where it was; "
+        let woken = payload["woken"] as? Bool == true ? " Zen had unloaded it, so it was loaded again in the background." : ""
+        return "now driving the user's tab \(tabId) — \(title)  [\(url)]. It stayed where it was;\(woken) "
             + "call browser_release_tab when done, and never browser_close_tab it."
     }
     if let zen = zenBrowserTool(args, "use_tab", ["tabId": tabId], describe) { return zen }

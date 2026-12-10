@@ -1304,6 +1304,8 @@ fn normalise(_command: &str, args: &Value) -> Value {
         ("max_chars", "maxChars"),
         ("include_links", "includeLinks"),
         ("return_state", "returnState"),
+        ("changes_only", "changesOnly"),
+        ("expect_label", "expectLabel"),
         ("wait_for_selector", "waitForSelector"),
         ("wait_timeout_ms", "waitTimeoutMs"),
         ("bring_to_front", "bringToFront"),
@@ -1846,7 +1848,7 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
             );
             if let Some(snapshot) = result.get("snapshot") {
                 line.push_str(&format!(
-                    "\n\npage after the action (earlier indices are no longer valid):\n{}",
+                    "\n\npage after the action (a number stays valid until it is reported gone):\n{}",
                     describe_snapshot(snapshot)
                 ));
             }
@@ -1857,7 +1859,7 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
             let line = describe_form_fill(result, tab);
             match result.get("snapshot") {
                 Some(snapshot) => format!(
-                    "{line}\n\n{}page after the action (earlier indices are no longer valid):\n{}",
+                    "{line}\n\n{}page after the action (a number stays valid until it is reported gone):\n{}",
                     describe_readiness(result),
                     describe_snapshot(snapshot)
                 ),
@@ -2044,7 +2046,7 @@ fn describe(command: &str, result: &Value, args: &Value) -> String {
             // return_state: the page as it stands after the action.
             match result.get("snapshot") {
                 Some(snapshot) => format!(
-                    "{line}\n\n{}page after the action (earlier indices are no longer valid):\n{}",
+                    "{line}\n\n{}page after the action (a number stays valid until it is reported gone):\n{}",
                     describe_readiness(result),
                     describe_snapshot(snapshot)
                 ),
@@ -2387,6 +2389,12 @@ fn describe_snapshot(result: &Value) -> String {
         result.get("title").and_then(Value::as_str).unwrap_or("?"),
         result.get("url").and_then(Value::as_str).unwrap_or("")
     )];
+    if result.get("mode").and_then(Value::as_str) == Some("changes") {
+        return describe_changes(result, lines.remove(0));
+    }
+    if let Some(reason) = result.get("fullReason").and_then(Value::as_str) {
+        lines.push(format!("full snapshot: {reason}"));
+    }
     if let Some(total) = result.get("total").and_then(Value::as_u64) {
         let offset = result.get("offset").and_then(Value::as_u64).unwrap_or(0);
         let limit = result.get("limit").and_then(Value::as_u64).unwrap_or(250);
@@ -2400,7 +2408,7 @@ fn describe_snapshot(result: &Value) -> String {
         if result.get("truncated").and_then(Value::as_bool) == Some(true)
             && let Some(next) = result.get("nextOffset").and_then(Value::as_u64)
         {
-            lines.push(format!("truncated — continue with browser_snapshot offset={next}, limit={limit} (same tab_id/session_id; unchanged UI keeps indices)"));
+            lines.push(format!("truncated — continue with browser_snapshot offset={next}, limit={limit} (same tab_id/session_id; numbers stay valid until reported gone)"));
         }
         if let Some(frames) = result
             .get("frames")
@@ -2416,23 +2424,99 @@ fn describe_snapshot(result: &Value) -> String {
         .cloned()
         .unwrap_or_default()
     {
-        let label = element.get("label").and_then(Value::as_str).unwrap_or("");
+        lines.push(snapshot_row(&element, ""));
+    }
+    lines.join("\n")
+}
+
+/// One element line, the same for full rows and for change-list rows.
+fn snapshot_row(element: &Value, marker: &str) -> String {
+    let label = element.get("label").and_then(Value::as_str).unwrap_or("");
+    let back = if !marker.is_empty() && element.get("back").and_then(Value::as_bool) == Some(true) {
+        " (back)"
+    } else {
+        ""
+    };
+    let prefix = if marker.is_empty() {
+        "  ".to_string()
+    } else {
+        format!("  {marker} ")
+    };
+    format!(
+        "{prefix}[{}] {}{}{}{}{back}",
+        element.get("i").and_then(Value::as_i64).unwrap_or(-1),
+        element.get("tag").and_then(Value::as_str).unwrap_or("?"),
+        if label.is_empty() {
+            String::new()
+        } else {
+            format!(" \"{label}\"")
+        },
+        format_file_input_snapshot_suffix(element),
+        if element.get("inView").and_then(Value::as_bool) == Some(false) {
+            "  (scrolled out of view)"
+        } else {
+            ""
+        }
+    )
+}
+
+/// A snapshot taken with changes_only: what was added, changed or removed
+/// since the caller last saw this page.
+fn describe_changes(result: &Value, header: String) -> String {
+    let list = |key: &str| {
+        result
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (added, changed, removed) = (list("added"), list("changed"), list("removed"));
+    let count = |key: &str| result.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let mut lines = vec![header];
+    if added.is_empty() && changed.is_empty() && removed.is_empty() {
         lines.push(format!(
-            "  [{}] {}{}{}{}",
-            element.get("i").and_then(Value::as_i64).unwrap_or(-1),
-            element.get("tag").and_then(Value::as_str).unwrap_or("?"),
-            if label.is_empty() {
-                String::new()
-            } else {
-                format!(" \"{label}\"")
-            },
-            format_file_input_snapshot_suffix(&element),
-            if element.get("inView").and_then(Value::as_bool) == Some(false) {
-                "  (scrolled out of view)"
-            } else {
-                ""
-            }
+            "no changes since your last snapshot of this page ({} elements)",
+            count("total")
         ));
+    } else {
+        let scope = result
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or("page");
+        lines.push(format!(
+            "changes since your last snapshot of this page (scope: {scope}; {} added, {} changed, {} removed, {} unchanged)",
+            added.len(),
+            changed.len(),
+            removed.len(),
+            count("unchanged")
+        ));
+        lines.extend(added.iter().map(|e| snapshot_row(e, "+")));
+        lines.extend(changed.iter().map(|e| snapshot_row(e, "~")));
+        if !removed.is_empty() {
+            let mut gone = removed
+                .iter()
+                .take(40)
+                .map(|n| format!("[{}]", n.as_i64().unwrap_or(-1)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if removed.len() > 40 {
+                gone.push_str(&format!(", and {} more", removed.len() - 40));
+            }
+            lines.push(format!("  − gone: {gone}"));
+        }
+    }
+    let unlisted = count("unlisted");
+    if unlisted > 0 {
+        lines.push(format!(
+            "  {unlisted} more elements you have not listed yet — page through them with browser_snapshot offset and limit"
+        ));
+    }
+    if let Some(frames) = result
+        .get("frames")
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+    {
+        lines.push(frames_note(frames));
     }
     lines.join("\n")
 }
@@ -3407,6 +3491,108 @@ mod tests {
             ""
         );
         assert!(!last.contains("continue with"));
+    }
+
+    fn change_payload(
+        removed: Vec<i64>,
+        added: Option<serde_json::Value>,
+        changed: Option<serde_json::Value>,
+        unlisted: u64,
+    ) -> serde_json::Value {
+        json!({
+            "title": "Apply", "url": "https://x.test/a", "scope": "page", "mode": "changes",
+            "added": added.unwrap_or_else(|| json!([
+                {"i": 50, "tag": "button", "label": "Next", "inView": true},
+                {"i": 12, "tag": "input[file]", "label": "Resume", "inView": false, "back": true,
+                 "fileInput": true, "multiple": true},
+            ])),
+            "changed": changed.unwrap_or_else(|| json!([
+                {"i": 7, "tag": "input[text]", "label": "Ada", "inView": true},
+            ])),
+            "removed": removed, "unchanged": 90, "unlisted": unlisted, "total": 95, "frames": 0,
+        })
+    }
+
+    #[test]
+    fn change_payload_renders_header_rows_back_and_gone_lines() {
+        let text = describe_snapshot(&change_payload(vec![31, 32, 40], None, None, 0));
+        let expected = [
+            "Apply  [https://x.test/a]",
+            "changes since your last snapshot of this page (scope: page; 2 added, 1 changed, 3 removed, 90 unchanged)",
+            "  + [50] button \"Next\"",
+            "  + [12] input[file] \"Resume\" (multiple)  (scrolled out of view) (back)",
+            "  ~ [7] input[text] \"Ada\"",
+            "  − gone: [31], [32], [40]",
+        ]
+        .join("\n");
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn many_removed_numbers_are_capped_at_forty() {
+        let text = describe_snapshot(&change_payload(
+            (1..=45).collect(),
+            Some(json!([])),
+            Some(json!([])),
+            0,
+        ));
+        let list = (1..=40)
+            .map(|n| format!("[{n}]"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(
+            text.contains(&format!("  − gone: {list}, and 5 more")),
+            "{text}"
+        );
+        assert!(!text.contains("[41]"), "{text}");
+    }
+
+    #[test]
+    fn empty_change_list_says_nothing_changed() {
+        let text = describe_snapshot(&change_payload(vec![], Some(json!([])), Some(json!([])), 0));
+        assert!(
+            text.ends_with("no changes since your last snapshot of this page (95 elements)"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("changes since your last snapshot of this page (scope"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn unlisted_elements_get_a_paging_line() {
+        let text = describe_snapshot(&change_payload(vec![31, 32, 40], None, None, 12));
+        assert!(
+            text.ends_with("  12 more elements you have not listed yet — page through them with browser_snapshot offset and limit"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn full_snapshot_with_reason_shows_full_snapshot_line() {
+        let text = describe_snapshot(&json!({
+            "title": "T", "url": "u", "scope": "page", "total": 1, "offset": 0, "limit": 250,
+            "elements": [{"i": 1, "tag": "a", "label": "Home", "inView": true}],
+            "fullReason": "most of the page changed",
+        }));
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines[0], "T  [u]");
+        assert_eq!(lines[1], "full snapshot: most of the page changed");
+        assert!(lines.contains(&"  [1] a \"Home\""), "{text}");
+    }
+
+    #[test]
+    fn changes_only_and_expect_label_are_forwarded() {
+        let params = normalise(
+            "click",
+            &json!({"tab_id": 1, "return_state": true, "changes_only": true, "expect_label": "Next"}),
+        );
+        assert_eq!(params["changesOnly"], true);
+        assert_eq!(params["expectLabel"], "Next");
+        let plain = normalise("click", &json!({"tab_id": 1}));
+        assert!(plain.get("changesOnly").is_none());
+        assert!(plain.get("expectLabel").is_none());
     }
 
     #[test]

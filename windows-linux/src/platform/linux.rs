@@ -25,7 +25,9 @@ use xcap::Window;
 
 use super::agent_cursor::AgentCursor;
 use super::outline::{self, Bounds, Fingerprint, OcrMode, truncate};
-use super::{Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, format_app_list};
+use super::{
+    Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, TextPage, format_app_list,
+};
 use crate::apps;
 use crate::keys::{Key, Named};
 
@@ -51,8 +53,9 @@ struct ElementRef {
 pub struct LinuxDesktop {
     accessibility: Option<AccessibilityConnection>,
     x11: Option<(RustConnection, usize)>,
-    /// Elements from the latest `get_app_state`, with what each was when listed.
-    registry: HashMap<u32, (ElementRef, Fingerprint)>,
+    /// Elements from the latest `get_app_state`, with what each was when
+    /// listed and whether it is a password field or inside one.
+    registry: HashMap<u32, (ElementRef, Fingerprint, bool)>,
 }
 
 /// What visiting one node of the tree came to.
@@ -65,13 +68,24 @@ enum Visit {
     Nothing,
 }
 
+/// The most characters of one element's text a `get_app_state` with a
+/// `query` reads while walking: enough for any field, bounded for a huge
+/// document. read_text reads past it.
+const WALK_TEXT_LIMIT: i32 = 200_000;
+
 /// Running totals of one `get_app_state` walk.
 struct Walk {
     options: StateOptions,
+    /// get_app_state's `query`: the text of entries and text views is read
+    /// too, and long text is printed around its match.
+    query: Option<String>,
     next_id: u32,
     /// Nodes inspected, which is what `max_elements` caps: every one costs
     /// D-Bus round trips whether or not it prints.
     visited: usize,
+    /// Elements whose own text was read for `query`, which
+    /// `outline::WALK_TEXT_READS` caps.
+    text_reads: usize,
     rows: Vec<String>,
     /// Subtree roots left out as off screen.
     skipped: usize,
@@ -86,11 +100,13 @@ struct Walk {
 }
 
 impl Walk {
-    fn new(options: StateOptions, find_dialogs: bool) -> Self {
+    fn new(options: StateOptions, query: Option<&str>, find_dialogs: bool) -> Self {
         Self {
             options,
+            query: query.map(str::to_string),
             next_id: 0,
             visited: 0,
+            text_reads: 0,
             rows: Vec::new(),
             skipped: 0,
             find_dialogs,
@@ -173,7 +189,7 @@ impl LinuxDesktop {
     /// Resolve an id, rechecking that the element is still what was listed:
     /// acting on whatever now sits at a stale path is worse than failing.
     fn element(&self, id: u32) -> Result<ElementRef> {
-        let (reference, recorded) = self.registry.get(&id).cloned().ok_or_else(|| {
+        let (reference, recorded, _) = self.registry.get(&id).cloned().ok_or_else(|| {
             DesktopError::new(format!(
                 "element e{id} is not in the current snapshot — call get_app_state again, ids are per-snapshot"
             ))
@@ -296,6 +312,16 @@ impl LinuxDesktop {
         let text = self.text_proxy(element)?;
         block_on(text.character_count())
             .map_err(|error| DesktopError::new(format!("could not read character count: {error}")))
+    }
+
+    /// An element's text through AT-SPI Text, at most `limit` characters.
+    /// `None` when it exposes none.
+    fn text_of(&self, element: &ElementRef, limit: i32) -> Option<String> {
+        let text = self.text_proxy(element).ok()?;
+        let count = block_on(text.character_count()).ok()?.clamp(0, limit);
+        block_on(text.get_text(0, count))
+            .ok()
+            .filter(|text| !text.is_empty())
     }
 
     /// A password field the agent must not write into (AT-SPI role
@@ -705,6 +731,8 @@ impl LinuxDesktop {
     /// around `element`, in window coordinates (which native Wayland clients
     /// report too). Off-screen nodes are skipped with their subtrees unless
     /// `offscreen` asked for everything; nothing in a minimized window is.
+    /// `inside_password` is set below a `PasswordText` node, whose
+    /// descendants' text is never read.
     fn walk(
         &mut self,
         walk: &mut Walk,
@@ -712,6 +740,7 @@ impl LinuxDesktop {
         depth: usize,
         clip: Option<Bounds>,
         iconified: bool,
+        inside_password: bool,
     ) -> Visit {
         let limits = walk.options;
         // Count every node we inspect — unnamed non-interactive parents still
@@ -842,7 +871,28 @@ impl LinuxDesktop {
         // table cells with no row object, so a named cell is how a model
         // picks a row; see `click`, which selects it rather than activating.
 
-        if !name.is_empty() || interactive {
+        // The outline prints names only. With a query, an entry's or text
+        // view's own text is read too, so the filter can find what was typed
+        // there; never a password field's or anything inside one, not when
+        // the name already matches, and for at most WALK_TEXT_READS elements.
+        let secret = inside_password || role == Role::PasswordText;
+        let value = if outline::walk_reads_text(
+            matches!(
+                role,
+                Role::Entry | Role::Text | Role::Paragraph | Role::DocumentText
+            ),
+            secret,
+            &name,
+            walk.query.as_deref(),
+            walk.text_reads,
+        ) {
+            walk.text_reads += 1;
+            self.text_of(element, WALK_TEXT_LIMIT)
+        } else {
+            None
+        };
+
+        if !name.is_empty() || interactive || value.is_some() {
             let mut row = "  ".repeat(depth);
             if interactive {
                 walk.next_id += 1;
@@ -852,12 +902,15 @@ impl LinuxDesktop {
                     name: name.clone(),
                 };
                 self.registry
-                    .insert(walk.next_id, (element.clone(), fingerprint));
+                    .insert(walk.next_id, (element.clone(), fingerprint, secret));
             }
             row.push_str(&format!("{role:?}"));
-            if !name.is_empty() {
-                row.push_str(&format!(" \"{}\"", truncate(&name, 120)));
-            }
+            row.push_str(&outline::name_and_value(
+                &name,
+                value.as_deref(),
+                role == Role::PasswordText,
+                walk.query.as_deref(),
+            ));
             // Screen bounds let a model fall back to coordinates when an element
             // has no usable action, and make a wrong-looking click diagnosable.
             if interactive
@@ -891,7 +944,10 @@ impl LinuxDesktop {
                         walk.rows[*line] = row;
                     }
                 } else {
-                    walk.rows[*line].push_str(&format!(", \"{}\"", truncate(&name, 120)));
+                    walk.rows[*line].push_str(&format!(
+                        ", \"{}\"",
+                        outline::excerpt(&name, walk.query.as_deref(), 120)
+                    ));
                     names.push(name.clone());
                 }
             } else {
@@ -955,7 +1011,7 @@ impl LinuxDesktop {
                     .unwrap_or_default(),
                 path: child.path().to_string(),
             };
-            match self.walk(walk, &reference, depth + 1, clip, iconified) {
+            match self.walk(walk, &reference, depth + 1, clip, iconified, secret) {
                 Visit::Skipped if ordered && seen_visible => {
                     walk.skipped += total - index - 1;
                     break;
@@ -1326,14 +1382,19 @@ impl Desktop for LinuxDesktop {
         }
     }
 
-    fn get_app_state(&mut self, app: &str, options: &StateOptions) -> Result<String> {
+    fn get_app_state(
+        &mut self,
+        app: &str,
+        options: &StateOptions,
+        query: Option<&str>,
+    ) -> Result<String> {
         // Invalidate prior snapshot IDs even if this refresh fails to find `app`.
         self.registry.clear();
         let applications = self.applications()?;
         let (reference, name, _) = match_application(&applications, app)?;
 
-        let mut walk = Walk::new(*options, true);
-        self.walk(&mut walk, &reference, 0, None, false);
+        let mut walk = Walk::new(*options, query, true);
+        self.walk(&mut walk, &reference, 0, None, false, false);
         // A modal dialog blocks the window behind it: list only the dialog,
         // since nothing else takes input until it is dismissed.
         let dialogs = walk.blocking_dialogs();
@@ -1342,7 +1403,7 @@ impl Desktop for LinuxDesktop {
         let mut blockers = Vec::new();
         if scoped {
             self.registry.clear();
-            walk = Walk::new(*options, false);
+            walk = Walk::new(*options, query, false);
             for dialog in dialogs {
                 if let Ok(proxy) = self.proxy(&dialog) {
                     let title = block_on(proxy.name()).unwrap_or_default();
@@ -1351,7 +1412,7 @@ impl Desktop for LinuxDesktop {
                         .unwrap_or_else(|_| "Dialog".into());
                     blockers.push(outline::dialog_label(&role, &title, None));
                 }
-                self.walk(&mut walk, &dialog, 0, None, false);
+                self.walk(&mut walk, &dialog, 0, None, false, false);
             }
         }
 
@@ -1491,7 +1552,7 @@ impl Desktop for LinuxDesktop {
             let cell = self
                 .registry
                 .get(&id)
-                .is_some_and(|(_, recorded)| recorded.role == "TableCell");
+                .is_some_and(|(_, recorded, _)| recorded.role == "TableCell");
             if click_count <= 1 && !cell {
                 // Wait for the agent pointer to land before invoking, matching Win/Mac.
                 // Skip native Wayland — AT-SPI bounds are window-relative and would mis-fly.
@@ -1808,6 +1869,57 @@ impl Desktop for LinuxDesktop {
             Ok(value) => Ok(Some(value)),
             Err(_) => Ok(None),
         }
+    }
+
+    fn read_text(&mut self, element: u32, offset: usize, max: usize) -> Result<TextPage> {
+        self.ensure_accessibility();
+        let reference = self.element(element)?;
+        let read_role = self
+            .proxy(&reference)
+            .ok()
+            .and_then(|proxy| block_on(proxy.get_role()).ok())
+            .filter(|role| *role != Role::Invalid);
+        let inside_password = self
+            .registry
+            .get(&element)
+            .is_some_and(|(_, _, secret)| *secret);
+        // Refused always, whatever COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says:
+        // that flag is about typing. So is text inside a password field, and
+        // an element whose role cannot be read.
+        if let Some(refusal) = outline::read_text_secure_refusal(
+            element,
+            read_role.map(|role| role == Role::PasswordText),
+            inside_password,
+        ) {
+            return Err(refusal);
+        }
+        let role = read_role.unwrap_or(Role::Invalid);
+        let text = self.text_proxy(&reference).map_err(|_| {
+            DesktopError::new(format!(
+                "unsupported: e{element} ({role:?}) exposes no text to read"
+            ))
+        })?;
+        let total = block_on(text.character_count())
+            .map_err(|error| {
+                DesktopError::new(format!(
+                    "could not read character count for e{element}: {error}"
+                ))
+            })?
+            .max(0);
+        // AT-SPI offsets count characters, as select_text's do.
+        let start = i32::try_from(offset).unwrap_or(i32::MAX).min(total);
+        let end = i32::try_from(max).map_or(total, |max| start.saturating_add(max).min(total));
+        let page = if start < end {
+            block_on(text.get_text(start, end))
+                .map_err(|error| DesktopError::new(format!("could not read e{element}: {error}")))?
+        } else {
+            String::new()
+        };
+        Ok(TextPage {
+            role: format!("{role:?}"),
+            total: total as usize,
+            text: page,
+        })
     }
 
     fn select_text(&mut self, element: u32, start: usize, length: Option<usize>) -> Result<String> {

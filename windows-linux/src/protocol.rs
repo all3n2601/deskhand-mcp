@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn modern_results_carry_result_type_and_server_info() {
-        let info = json!({ "name": "mt-desktop", "version": "1" });
+        let info = json!({ "name": "deskhand", "version": "1" });
         let result = complete_modern_result(json!({ "content": [], "isError": false }), &info);
         assert_eq!(result["resultType"], json!("complete"));
         assert_eq!(result["_meta"][META_SERVER_INFO], info);

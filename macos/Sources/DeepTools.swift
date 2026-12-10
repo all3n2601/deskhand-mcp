@@ -68,6 +68,68 @@ func toolWaitForState(_ args: [String: Any]) -> String {
         + "\(plan.timeoutMs) ms (\(reads) read\(reads == 1 ? "" : "s")); last read:\n" + last
 }
 
+// MARK: - read_text
+
+/// One range of an element's text, by AXStringForRange.
+private func axStringForRange(_ el: AXUIElement, location: Int, length: Int) -> String? {
+    var range = CFRange(location: location, length: length)
+    guard let axRange = AXValueCreate(.cfRange, &range) else { return nil }
+    var value: AnyObject?
+    let err = AXUIElementCopyParameterizedAttributeValue(
+        el, kAXStringForRangeParameterizedAttribute as CFString, axRange, &value)
+    return err == .success ? value as? String : nil
+}
+
+/// The full text of a field, text area or document, a page at a time. It
+/// reads only: the element registry (and so every id) is left as it was.
+func toolReadText(_ args: [String: Any]) -> String {
+    let plan: ReadTextPlan
+    switch planReadText(args) {
+    case .failure(let message): return message
+    case .success(let p): plan = p
+    }
+    let id = plan.id
+    if Registry.text(id) != nil {
+        return "error: unsupported: \(id) is text read by OCR, not an accessibility element; zoom into its area to read it"
+    }
+    let el: AXUIElement
+    switch Registry.fresh(id) {
+    case .failure(let message): return message
+    case .success(let fresh): el = fresh
+    }
+    let readRole = axString(el, kAXRoleAttribute as String)
+    if let refusal = readTextRefusal(
+        id: id, role: readRole, subrole: axString(el, kAXSubroleAttribute as String),
+        listedSecure: Registry.listedSecure(id))
+    {
+        return refusal
+    }
+    let role = readRole ?? "AXUnknown"
+
+    // A page through AXStringForRange, so a long document is not copied whole.
+    if let total = axCopy(el, kAXNumberOfCharactersAttribute as String) as? Int, total >= 0 {
+        let start = min(plan.offset, total)
+        let end = min(total, start + plan.maxChars)
+        if start == end {
+            return readTextReport(id: id, role: role, total: total, offset: plan.offset, page: "", end: end)
+        }
+        if let first = axStringForRange(el, location: start, length: end - start),
+           let read = readTextRangePage(
+               start: start, maxChars: plan.maxChars, total: total, returned: Array(first.utf16),
+               refetch: { length in axStringForRange(el, location: start, length: length).map { Array($0.utf16) } })
+        {
+            return readTextReport(id: id, role: role, total: total, offset: plan.offset, page: read.page, end: read.end)
+        }
+    }
+    if let value = fieldText(el) {
+        return readTextFromValue(id: id, role: role, value: value, plan)
+    }
+    if role == "AXWebArea" || isInWebContent(el) {
+        return "error: unsupported: \(id) is web content that exposes no text value; read the page with browser_read"
+    }
+    return "error: unsupported: \(id) (\(role.replacingOccurrences(of: "AX", with: ""))) exposes no text to read"
+}
+
 // MARK: - edit_text
 
 /// A field's text, keeping an empty value apart from one the field does not expose.
@@ -94,6 +156,10 @@ func toolEditText(_ args: [String: Any]) -> String {
     }
     if let refusal = refuseSecureFieldInput(el, id) { return refusal }
     let role = axString(el, kAXRoleAttribute as String) ?? "AXUnknown"
+    // Only reachable with COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1; its value is still never echoed.
+    let secure = Registry.listedSecure(id)
+        || isSecureField(role: role, subrole: axString(el, kAXSubroleAttribute as String))
+    let shown = { (value: String) in editTextShownValue(value, secure: secure) }
     var settable: DarwinBoolean = false
     AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable)
     guard textRoles.contains(role) || settable.boolValue else {
@@ -102,7 +168,7 @@ func toolEditText(_ args: [String: Any]) -> String {
     let current = fieldText(el) ?? ""
     let expected = editTarget(plan.mode, current: current, text: plan.text)
     if plan.mode == .append, plan.text.isEmpty {
-        return "appended nothing to \(id): text was empty; value is \"\(truncate(current, 80))\""
+        return "appended nothing to \(id): text was empty; value is \(shown(current))"
     }
 
     func finish(_ route: String) -> String? {
@@ -116,7 +182,7 @@ func toolEditText(_ args: [String: Any]) -> String {
             if actual == expected { break }
         }
         guard let actual else { return head + "; not verified: the field does not expose its value" }
-        if actual == expected { return head + "; verified: value is now \"\(truncate(actual, 80))\"" }
+        if actual == expected { return head + "; verified: value is now \(shown(actual))" }
         return nil
     }
 
@@ -161,7 +227,7 @@ func toolEditText(_ args: [String: Any]) -> String {
     let actual = fieldText(el) ?? ""
     return fail(
         .verificationFailed,
-        "\(id) holds \"\(truncate(actual, 80))\" after writing via \(route), expected \"\(truncate(expected, 80))\"",
+        "\(id) holds \(shown(actual)) after writing via \(route), expected \(shown(expected))",
         target: id,
         route: route,
         recoveryHint: "Re-read the field before trying again.")

@@ -69,7 +69,7 @@ function start() {
   assert.equal(d.supportedVersions[0], MODERN);
   assert.ok(d.supportedVersions.includes("2025-11-25"), "legacy revisions stay listed for dual-era clients");
   assert.deepEqual(d.capabilities.tools, { listChanged: false });
-  assert.equal(d._meta["io.modelcontextprotocol/serverInfo"].name, "mt-desktop");
+  assert.equal(d._meta["io.modelcontextprotocol/serverInfo"].name, "deskhand");
   assert.match(d._meta["io.modelcontextprotocol/serverInfo"].version, /^\d+\.\d+\.\d+/);
   assert.ok(d.instructions.includes("get_app_state"));
   assert.ok(Number.isInteger(d.ttlMs) && d.ttlMs > 0);
@@ -80,7 +80,7 @@ function start() {
   assert.ok(listed.tools.some((tool) => tool.name === "get_app_state"));
   assert.ok(!listed.tools.some((tool) => tool.name.startsWith("browser_")), "browser tools follow the setting");
   assert.ok(Number.isInteger(listed.ttlMs) && listed.ttlMs > 0);
-  assert.equal(listed._meta["io.modelcontextprotocol/serverInfo"].name, "mt-desktop");
+  assert.equal(listed._meta["io.modelcontextprotocol/serverInfo"].name, "deskhand");
   const again = (await request("tools/list", meta())).result;
   assert.deepEqual(again.tools.map((tool) => tool.name), listed.tools.map((tool) => tool.name), "deterministic order");
 
@@ -117,7 +117,7 @@ function start() {
   const { server, request, notify, unsolicited } = start();
   const init = (await request("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "legacy", version: "0" } })).result;
   assert.equal(init.protocolVersion, "2025-11-25");
-  assert.equal(init.serverInfo.name, "mt-desktop");
+  assert.equal(init.serverInfo.name, "deskhand");
   assert.deepEqual(init.capabilities, { tools: { listChanged: false } });
   // A legacy client asking for a revision only the modern era has gets the oldest legacy one.
   const asked = (await request("initialize", { protocolVersion: MODERN, capabilities: {} })).result;

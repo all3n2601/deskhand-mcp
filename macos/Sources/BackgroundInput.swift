@@ -304,15 +304,89 @@ func postClick(at point: CGPoint, clickCount: Int = 1, pid: pid_t) {
     }
 }
 
+/// The most UTF-16 units one unicode key event carries:
+/// CGEventKeyboardSetUnicodeString documents a limit of 20.
+let typingEventUnits = 20
+
+/// A Unicode control (Cc) or format (Cf) character: "\n", "\r", "\t", ESC,
+/// backspace, DEL, form feed, zero-width space and the like.
+func isTypingControl(_ character: Character) -> Bool {
+    guard let first = character.unicodeScalars.first else { return false }
+    switch first.properties.generalCategory {
+    case .control, .format: return true
+    default: return false
+    }
+}
+
+/// Split `text` into the unicode key events that type it. Everything is sent
+/// as literal text: a line break or tab is inserted as a character, never
+/// pressed as Return or Tab, which would send a chat message, submit a form
+/// or move focus into the next (possibly password) field.
+///
+/// AppKit turns an event that BEGINS with a control character into a command
+/// (insertNewline:, insertTab:) and drops the rest of its characters, while a
+/// control character inside an event is inserted as is. So no event starts
+/// with one: a control character that would start a chunk ends the previous
+/// chunk instead, which may then run past `size` characters but never past
+/// `maxUnits` UTF-16 units; when it would, the chunk is cut before its last
+/// ordinary character, which carries the controls into the next one. Only
+/// control characters with no ordinary character before them (at the very
+/// start of the text, or a run too long to carry) go one per event, where a
+/// leading newline may act like Return in some apps.
+///
+/// Chunks hold at most `size` ordinary characters and `maxUnits` UTF-16
+/// units and never split a Character; a single Character longer than
+/// `maxUnits` goes alone.
+func typingChunks(_ text: String, size: Int = 16, maxUnits: Int = typingEventUnits) -> [String] {
+    let size = max(1, size)
+    var chunks: [String] = []
+    var current: [Character] = []
+    var units = 0
+    func flush() {
+        if !current.isEmpty { chunks.append(String(current)) }
+        current.removeAll()
+        units = 0
+    }
+    for character in text {
+        let length = character.utf16.count
+        if isTypingControl(character) {
+            if !current.isEmpty, units + length <= maxUnits {
+                current.append(character)
+                units += length
+                continue
+            }
+            // Cut before the last ordinary character, which carries the
+            // controls after it and this one into a chunk of their own.
+            if let cut = current.lastIndex(where: { !isTypingControl($0) }), cut > 0 {
+                let tail = Array(current[cut...])
+                let tailUnits = tail.reduce(0) { $0 + $1.utf16.count }
+                if tailUnits + length <= maxUnits {
+                    current.removeSubrange(cut...)
+                    flush()
+                    current = tail + [character]
+                    units = tailUnits + length
+                    continue
+                }
+            }
+            flush()
+            chunks.append(String(character))
+            continue
+        }
+        if !current.isEmpty, current.count >= size || units + length > maxUnits { flush() }
+        current.append(character)
+        units += length
+    }
+    flush()
+    return chunks
+}
+
 /// Build the keystrokes for `text` and hand each one to `deliver`, which
 /// decides where it goes: a single process (the agent) or the global HID tap
 /// (remote control).
 func synthesizeTypedText(_ text: String, deliver: (CGEvent?) -> Void) {
     let src = agentEventSource()
-    // Send in small UTF-16 chunks: keyboardSetUnicodeString has a length cap,
-    // and per-chunk events keep long strings from being dropped.
-    for chunk in Array(text).chunked(into: 16) {
-        var utf16 = Array(String(chunk).utf16)
+    for chunk in typingChunks(text) {
+        var utf16 = Array(chunk.utf16)
         guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) else { continue }
         down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
@@ -321,6 +395,27 @@ func synthesizeTypedText(_ text: String, deliver: (CGEvent?) -> Void) {
         deliver(up)
         usleep(8_000)
     }
+}
+
+/// A warning for `type_text` when a field that was readable before and after
+/// typing does not show what was typed: its value did not change, or it lacks
+/// the typed text up to the first line break or tab (a single-line field may
+/// drop or convert what follows one). Nil when nothing can be said. The
+/// warning says to read the field first: the keys may have arrived in part,
+/// and typing the same text again could duplicate it.
+func typedTextWarning(typed: String, before: String?, after: String?) -> String? {
+    guard !typed.isEmpty, let before, let after else { return nil }
+    let readFirst = "read it with read_text or get_app_state before typing again, "
+        + "since retyping the same text could duplicate whatever did arrive"
+    if after == before {
+        return "warning: the field's value did not change after typing, so the keys may not have reached it; " + readFirst
+    }
+    let firstLine = String(typed.prefix { !["\n", "\r", "\r\n", "\t"].contains($0) })
+    if !firstLine.isEmpty, !after.contains(firstLine) {
+        return "warning: the field's text doesn't contain what was typed (autocorrect, a formatter or a dropped "
+            + "key can cause this); " + readFirst
+    }
+    return nil
 }
 
 /// Keys posted to a process reach its key window, which it only has while it
@@ -344,10 +439,4 @@ func withKeyboardFocus(pid: pid_t, window: AXUIElement?, keys: Int, _ body: () -
 
 func typeText(_ text: String, pid: pid_t) {
     synthesizeTypedText(text) { post($0, to: pid) }
-}
-
-extension Array {
-    func chunked(into size: Int) -> [[Element]] {
-        stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
-    }
 }

@@ -33,7 +33,8 @@ struct OCRText {
 }
 
 enum Registered {
-    case element(AXUIElement, Fingerprint?)
+    /// `secure`: the snapshot that listed it saw a password field.
+    case element(AXUIElement, Fingerprint?, secure: Bool)
     case text(OCRText)
 }
 
@@ -57,8 +58,16 @@ final class Registry {
 
     static func add(_ el: AXUIElement, _ facts: AXFacts? = nil) -> String {
         let id = next()
-        map[id] = .element(el, facts.map { Fingerprint(role: $0.role, name: $0.title ?? $0.description) })
+        map[id] = .element(
+            el, facts.map { Fingerprint(role: $0.role, name: $0.title ?? $0.description) },
+            secure: facts?.isSecure ?? false)
         return id
+    }
+
+    /// Whether the snapshot that handed out `id` listed a password field.
+    static func listedSecure(_ id: String) -> Bool {
+        if case .element(_, _, let secure) = map[id] { return secure }
+        return false
     }
 
     static func add(_ text: OCRText) -> String {
@@ -69,7 +78,7 @@ final class Registry {
 
     /// The element behind an id, without rechecking it.
     static func get(_ id: String) -> AXUIElement? {
-        if case .element(let el, _) = map[id] { return el }
+        if case .element(let el, _, _) = map[id] { return el }
         return nil
     }
 
@@ -84,7 +93,7 @@ final class Registry {
                 recoveryHint: "Call get_app_state again."))
         case .text:
             return .failure("error: \(id) is text read by OCR — click it, then use type_text")
-        case .element(let el, let listed):
+        case .element(let el, let listed, _):
             var role: AnyObject?
             let err = AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role)
             if err == .invalidUIElement {

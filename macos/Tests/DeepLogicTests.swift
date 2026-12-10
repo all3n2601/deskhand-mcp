@@ -506,3 +506,254 @@ func refusesURLsABrowserCouldReadAsAnotherHost(raw: String) {
         Issue.record("two processes of one app are that app")
     }
 }
+
+// MARK: - get_app_state query: full text, shown as an excerpt around the match
+
+/// 307 characters with "native Deskhand binary" starting at character 196.
+private let longDocument: String =
+    String(repeating: "Lorem ipsum dolor sit amet. ", count: 7) + "native Deskhand binary"
+    + String(repeating: " filler", count: 12) + "tail."
+
+private func facts(_ role: String, subrole: String? = nil, description: String? = nil, value: String?) -> AXFacts {
+    AXFacts(role: role, subrole: subrole, title: nil, description: description, value: value, enabled: true,
+            focused: nil, modal: false, frame: nil, children: [])
+}
+
+@Test func excerptCentresOnAMatchPastTheLimit() {
+    #expect(longDocument.count == 307)
+    let shown = excerpt(longDocument, around: "native Deskhand binary", limit: 120)
+    #expect(shown.contains("native Deskhand binary"), "\(shown)")
+    #expect(shown.hasPrefix("…"), "\(shown)")
+    #expect(shown.hasSuffix("…"), "\(shown)")
+    #expect(shown.count <= 122, "\(shown.count)")
+    // The match sits near the middle, not at an edge.
+    if let native = shown.range(of: "native") {
+        let at = shown.distance(from: shown.startIndex, to: native.lowerBound)
+        #expect(at > 30 && at < 90, "\(at)")
+    }
+}
+
+@Test func excerptWithoutQueryEqualsTruncate() {
+    #expect(excerpt(longDocument, around: nil, limit: 120) == truncate(longDocument, 120))
+    #expect(excerpt(longDocument, around: "", limit: 120) == truncate(longDocument, 120))
+    #expect(excerpt(longDocument, around: "not in there", limit: 120) == truncate(longDocument, 120))
+    // A match inside the first `limit` characters changes nothing either.
+    #expect(excerpt(longDocument, around: "lorem", limit: 120) == truncate(longDocument, 120))
+    #expect(excerpt("short\ntext", around: "text", limit: 120) == "short text")
+}
+
+@Test func excerptMatchesAcrossNewlines() {
+    let text = String(repeating: "padding words ", count: 20) + "the native Deskhand\nbinary runs"
+        + String(repeating: " more padding", count: 10)
+    #expect(textMatches(text, "deskhand binary"))
+    let shown = excerpt(text, around: "deskhand binary", limit: 80)
+    #expect(shown.contains("Deskhand binary"), "\(shown)")
+    #expect(shown.hasPrefix("…") && shown.hasSuffix("…"), "\(shown)")
+}
+
+@Test func excerptSurvivesCaseFoldingThatChangesLength() {
+    // "İ" lowercases to two scalars and "ß" folds to "ss": an index taken from
+    // a folded copy would land far from the match in the original.
+    let text = String(repeating: "İ", count: 150) + " Straße nach Hause " + String(repeating: "ß", count: 150)
+    let shown = excerpt(text, around: "NACH HAUSE", limit: 40)
+    #expect(shown.contains("nach Hause"), "\(shown)")
+    #expect(shown.count <= 42, "\(shown.count)")
+    #expect(excerpt(text, around: "i̇i̇ straße", limit: 40).contains("Straße"))
+}
+
+@Test func filterAppStateFindsTextPastTheDisplayLimit() {
+    let document = facts("AXTextArea", value: longDocument)
+    let query = "native Deskhand binary"
+    let lines = ["── window 0: \"Untitled\"", "  [e3] " + outlineBody(document, query: query), "  [e4] Button \"OK\""]
+    let out = filterAppState(lines, query: query, limit: 800, incomplete: false, skippedOffscreen: false)
+    #expect(filteredMatchCount(out) == 1, "\(out)")
+    #expect(out.contains("[e3] TextArea \"…"), "\(out)")
+    #expect(out.contains(query), "\(out)")
+    // The same rule matches across a line break in the text.
+    let wrapped = facts("AXTextArea", value: longDocument.replacingOccurrences(of: "Deskhand binary", with: "Deskhand\nbinary"))
+    let across = filterAppState(["  [e3] " + outlineBody(wrapped, query: "deskhand binary")], query: "deskhand binary",
+                                limit: 800, incomplete: false, skippedOffscreen: false)
+    #expect(filteredMatchCount(across) == 1, "\(across)")
+    // Without a query the line is what it always was.
+    #expect(outlineBody(document, query: nil) == "TextArea \"\(truncate(longDocument, 120))\"")
+    // A long value under a separate label is excerpted the same way.
+    let field = facts("AXTextField", description: "Notes", value: longDocument)
+    #expect(outlineBody(field, query: query).contains(query))
+    #expect(outlineBody(field, query: nil) == "TextField \"Notes\" value=\"\(truncate(longDocument, 80))\"")
+}
+
+@Test func secureFieldBodyShowsNoValue() {
+    #expect(isSecureField(role: "AXSecureTextField", subrole: nil))
+    #expect(isSecureField(role: "AXTextField", subrole: "AXSecureTextField"))
+    #expect(!isSecureField(role: "AXTextField", subrole: nil))
+    #expect(!isSecureField(role: "AXTextField", subrole: "AXSearchField"))
+    for (role, subrole) in [("AXSecureTextField", nil), ("AXTextField", "AXSecureTextField")] as [(String, String?)] {
+        let labelled = facts(role, subrole: subrole, description: "Password", value: "hunter2")
+        for query in [nil, "hunter", "password"] as [String?] {
+            let body = outlineBody(labelled, query: query)
+            #expect(!body.contains("hunter"), "\(body)")
+            #expect(body.contains("\"Password\""), "\(body)")
+        }
+        // With no title or description the value must not stand in as the label.
+        let bare = facts(role, subrole: subrole, value: "hunter2")
+        #expect(bare.label == nil)
+        #expect(!outlineBody(bare, query: "hunter").contains("hunter"))
+    }
+}
+
+// MARK: - password fields refuse input
+
+@Test func refusesInputIntoBothKindsOfPasswordField() {
+    // NSSecureTextField reports AXTextField with the subrole AXSecureTextField
+    // (checked live against an AppKit window); only the role was checked before.
+    #expect(secureInputDecision(role: "AXTextField", subrole: "AXSecureTextField", listedSecure: false, allowed: false) == .handBack)
+    #expect(secureInputDecision(role: "AXSecureTextField", subrole: nil, listedSecure: false, allowed: false) == .handBack)
+    #expect(secureInputDecision(role: "AXTextField", subrole: nil, listedSecure: false, allowed: false) == .allow)
+    #expect(secureInputDecision(role: "AXTextArea", subrole: nil, listedSecure: false, allowed: false) == .allow)
+    // COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT=1 lets the agent type throwaway credentials.
+    #expect(secureInputDecision(role: "AXTextField", subrole: "AXSecureTextField", listedSecure: false, allowed: true) == .allow)
+}
+
+@Test func refusesInputWhenTheRoleCannotBeRead() {
+    // A role that could not be read says nothing about a password field: fail closed.
+    for role in [nil, "", "AXUnknown"] as [String?] {
+        #expect(secureInputDecision(role: role, subrole: nil, listedSecure: false, allowed: false) == .refuseUnconfirmed)
+        // The opt-in covers password fields, so it covers not knowing too.
+        #expect(secureInputDecision(role: role, subrole: nil, listedSecure: false, allowed: true) == .allow)
+    }
+    // A readable subrole that says password is still a password field.
+    #expect(secureInputDecision(role: nil, subrole: "AXSecureTextField", listedSecure: false, allowed: false) == .handBack)
+    let message = unconfirmedSecureFieldRefusal("e7")
+    #expect(message.hasPrefix("error: "))
+    #expect(message.contains("could not confirm that e7 is not a password field"))
+    #expect(message.contains("try again"))
+}
+
+@Test func refusesInputIntoAFieldTheSnapshotListedAsAPassword() {
+    // The last get_app_state saw a password field; now it reads as plain text.
+    #expect(secureInputDecision(role: "AXTextField", subrole: nil, listedSecure: true, allowed: false) == .handBack)
+    #expect(secureInputDecision(role: "AXTextField", subrole: nil, listedSecure: true, allowed: true) == .allow)
+}
+
+@Test func typingChecksTheFieldThatActuallyHasFocus() {
+    // No focused element reported: nothing to judge, the keys go to the app.
+    #expect(focusedFieldDecision(focused: nil, allowed: false) == .allow)
+    #expect(focusedFieldDecision(focused: (role: "AXTextArea", subrole: nil), allowed: false) == .allow)
+    #expect(focusedFieldDecision(focused: (role: "AXTextField", subrole: "AXSecureTextField"), allowed: false) == .handBack)
+    #expect(focusedFieldDecision(focused: (role: "AXSecureTextField", subrole: nil), allowed: true) == .allow)
+    // A focused element whose role cannot be read is not assumed safe.
+    #expect(focusedFieldDecision(focused: (role: nil, subrole: nil), allowed: false) == .refuseUnconfirmed)
+}
+
+// MARK: - read_text
+
+@Test func readTextPaging() throws {
+    let text = String(repeating: "abcdefghij", count: 2500)
+    let first = readTextFromValue(id: "e3", role: "AXTextArea", value: text, try planReadText(["element_id": "e3"]).get())
+    #expect(first.hasPrefix("e3 TextArea: 25000 characters\n\n" + String(repeating: "abcdefghij", count: 2000) + "\n\n"))
+    #expect(first.hasSuffix("\n\n… truncated: showing characters 0–20000 of 25000; continue with offset=20000"), "\(first.suffix(120))")
+    let rest = readTextFromValue(id: "e3", role: "AXTextArea", value: text,
+                                 try planReadText(["element_id": "e3", "offset": 20000]).get())
+    #expect(rest == "e3 TextArea: 25000 characters\n\n" + String(repeating: "abcdefghij", count: 500))
+    let middle = readTextFromValue(id: "e3", role: "AXTextArea", value: text,
+                                   try planReadText(["element_id": "e3", "offset": 5, "max_chars": 10]).get())
+    #expect(middle == "e3 TextArea: 25000 characters\n\nfghijabcde\n\n… truncated: showing characters 5–15 of 25000; continue with offset=15")
+    let past = readTextFromValue(id: "e3", role: "AXTextArea", value: text, try planReadText(["element_id": "e3", "offset": 30000]).get())
+    #expect(past == "e3 TextArea: 25000 characters\n\n(offset 30000 is past the end of the text)")
+    #expect(readTextFromValue(id: "e2", role: "AXTextField", value: "", try planReadText(["element_id": "e2"]).get())
+        == "e2 TextField: 0 characters")
+    #expect(readTextFromValue(id: "e2", role: "AXTextField", value: "a\nb", try planReadText(["element_id": "e2"]).get())
+        == "e2 TextField: 3 characters\n\na\nb")
+    // Offsets count UTF-16 units, as select_text's do; a page never ends
+    // inside a surrogate pair.
+    let emoji = String(repeating: "a", count: 9) + "😀" + "bc"
+    let cut = readTextFromValue(id: "e1", role: "AXTextArea", value: emoji, try planReadText(["element_id": "e1", "max_chars": 10]).get())
+    #expect(cut == "e1 TextArea: 13 characters\n\naaaaaaaaa\n\n… truncated: showing characters 0–9 of 13; continue with offset=9")
+    let next = readTextFromValue(id: "e1", role: "AXTextArea", value: emoji, try planReadText(["element_id": "e1", "offset": 9, "max_chars": 1]).get())
+    #expect(next.hasPrefix("e1 TextArea: 13 characters\n\n😀\n\n… truncated: showing characters 9–11 of 13"), "\(next)")
+}
+
+@Test(arguments: [
+    ([:] as [String: Any], "missing required argument 'element_id'"),
+    (["element_id": ""], "missing required argument 'element_id'"),
+    (["element_id": "e3", "offset": -1], "invalid_arguments: offset must be an integer of 0 or more"),
+    (["element_id": "e3", "offset": "10"], "invalid_arguments: offset must be an integer of 0 or more"),
+    (["element_id": "e3", "max_chars": 0], "invalid_arguments: max_chars must be an integer from 1 to 200000"),
+    (["element_id": "e3", "max_chars": 200_001], "invalid_arguments: max_chars must be an integer from 1 to 200000"),
+])
+func readTextRefusesBadArguments(args: [String: Any], message: String) {
+    guard case .failure(let error) = planReadText(args) else { Issue.record("expected failure"); return }
+    #expect(error.contains(message), "\(error)")
+    #expect(errorCode(error) == "invalid_arguments")
+}
+
+@Test func readTextRefusesPasswordFields() {
+    for (role, subrole) in [("AXSecureTextField", nil), ("AXTextField", "AXSecureTextField")] as [(String, String?)] {
+        let refusal = readTextRefusal(id: "e4", role: role, subrole: subrole, listedSecure: false)
+        #expect(refusal?.contains("e4 is a password field") == true, "\(refusal ?? "nil")")
+        #expect(refusal.map(errorCode) == "unsupported")
+    }
+    #expect(readTextRefusal(id: "e4", role: "AXTextArea", subrole: nil, listedSecure: false) == nil)
+    // Listed as a password field by the last snapshot: refused even if it now reads otherwise.
+    #expect(readTextRefusal(id: "e4", role: "AXTextField", subrole: nil, listedSecure: true)?
+        .contains("e4 is a password field") == true)
+}
+
+@Test func readTextRefusesWhenTheRoleCannotBeRead() {
+    for role in [nil, "", "AXUnknown"] as [String?] {
+        let refusal = readTextRefusal(id: "e4", role: role, subrole: nil, listedSecure: false)
+        #expect(refusal?.contains("could not confirm that e4 is not a password field") == true, "\(refusal ?? "nil")")
+    }
+}
+
+@Test func readTextRangePageEndsWhereAShortReadEnds() {
+    // AXStringForRange answered 30 of the 50 units asked for: the page ends
+    // there, so continuing from its end skips nothing.
+    let short = Array(String(repeating: "a", count: 30).utf16)
+    let page = readTextRangePage(start: 10, maxChars: 50, total: 100, returned: short) { _ in nil }
+    #expect(page?.end == 40)
+    #expect(page?.page == String(repeating: "a", count: 30))
+    // A short read never ends between the halves of a surrogate pair.
+    let split = Array(("abc" + "😀").utf16.dropLast())
+    let trimmed = readTextRangePage(start: 0, maxChars: 50, total: 100, returned: split) { _ in nil }
+    #expect(trimmed?.page == "abc")
+    #expect(trimmed?.end == 3)
+    // Nothing came back: no page from this route.
+    #expect(readTextRangePage(start: 0, maxChars: 50, total: 100, returned: []) { _ in nil } == nil)
+}
+
+@Test func readTextRangePageKeepsAFullReadAndItsSurrogateRule() {
+    let full = Array(String(repeating: "b", count: 50).utf16)
+    let page = readTextRangePage(start: 0, maxChars: 50, total: 100, returned: full) { _ in nil }
+    #expect(page?.end == 50 && page?.page.count == 50)
+    // The page would end inside a pair: it stops before it.
+    let pair = Array((String(repeating: "x", count: 9) + "😀").utf16)
+    let cut = readTextRangePage(start: 0, maxChars: 10, total: 20, returned: pair) { _ in nil }
+    #expect(cut?.page == String(repeating: "x", count: 9))
+    #expect(cut?.end == 9)
+    // One unit asked for at a pair: the whole pair is read again.
+    let lead = Array("😀".utf16.prefix(1))
+    let whole = readTextRangePage(start: 0, maxChars: 1, total: 5, returned: lead) { length in
+        length == 2 ? Array("😀".utf16) : nil
+    }
+    #expect(whole?.page == "😀")
+    #expect(whole?.end == 2)
+}
+
+// MARK: - password values stay out of results and history
+
+@Test func editTextNeverEchoesAPasswordFieldsValue() {
+    #expect(editTextShownValue("hello", secure: false) == "\"hello\"")
+    let hidden = editTextShownValue("hunter2", secure: true)
+    #expect(!hidden.contains("hunter2"))
+    #expect(hidden.contains("password field"))
+}
+
+@Test func historyRecordsNoValueOfAPasswordField() {
+    #expect(historyRecordsFieldValue(role: "AXTextArea", subrole: nil))
+    #expect(!historyRecordsFieldValue(role: "AXTextField", subrole: "AXSecureTextField"))
+    #expect(!historyRecordsFieldValue(role: "AXSecureTextField", subrole: nil))
+    // A role that could not be read is not assumed safe.
+    #expect(!historyRecordsFieldValue(role: nil, subrole: nil))
+    #expect(!historyRecordsFieldValue(role: "AXUnknown", subrole: nil))
+}

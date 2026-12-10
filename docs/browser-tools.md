@@ -4,7 +4,7 @@ How the `browser_*` tools wait for page UI, scope snapshots, and recover safely.
 
 ## Tab screenshot
 
-`browser_screenshot` returns an image of one agent tab as Chrome renders that tab, including its frames, while the tab stays in the background. It does not select the tab, raise the window, or capture the screen. The text gives the page size in CSS pixels. `browser_click` x and y use that same space. Zen returns `unsupported`.
+`browser_screenshot` returns an image of one agent tab as Chrome renders that tab, including its frames, while the tab stays in the background. It does not select the tab, raise the window, or capture the screen. The text gives the page size in CSS pixels. `browser_click` x and y use that same space. In Zen (`browser: "zen"`) it captures any tab, background ones included, through `tabs.captureTab`; Zen clicks still take a snapshot index, not coordinates.
 
 ## JavaScript dialogs and page errors
 
@@ -12,13 +12,28 @@ How the `browser_*` tools wait for page UI, scope snapshots, and recover safely.
 
 ## Hover
 
-`browser_hover` rests on a `browser_snapshot` index and presses nothing. A visible tab gets a real mouse move, so CSS `:hover` applies. A background tab gets page events, so hover listeners run and CSS `:hover` does not. A covered target is refused. Zen returns `unsupported`.
+`browser_hover` rests on a `browser_snapshot` index and presses nothing. A visible tab gets a real mouse move, so CSS `:hover` applies. A background tab gets page events, so hover listeners run and CSS `:hover` does not. A covered target is refused. Zen has no real mouse input, so there it is always page events.
 
 ## Native selects
 
-`browser_select_option` chooses a native `<select>` by its `browser_snapshot` index and an option value or visible label. Chrome draws that popup outside the page, so clicking it does not reach the option. The page receives `input` and `change` only when the choice actually changes. A missing or disabled option changes nothing. Several values require `multiple`. Custom dropdowns stay on `browser_click`. Zen returns `unsupported`.
+`browser_select_option` chooses a native `<select>` by its `browser_snapshot` index and an option value or visible label. Chrome draws that popup outside the page, so clicking it does not reach the option. The page receives `input` and `change` only when the choice actually changes. A missing or disabled option changes nothing. Several values require `multiple`. Custom dropdowns stay on `browser_click`. Zen supports it too.
 
 A snapshot names a control that is only a picture from the image `alt`, an SVG `<title>`, or a label inside it. A dialog whose own box is empty is scoped by the first descendant that has a size.
+
+## Stable numbers, change lists and `expect_label`
+
+A `browser_snapshot` index keeps its number for as long as the element stays on the page, so a number from an earlier snapshot is still good until a change list reports it gone or the tab navigates to a different page. `browser_snapshot` accepts `changes_only: true`, and so do `browser_click`, `browser_type`, `browser_fill`, `browser_upload_file`, `browser_press_key` and `browser_navigate` together with `return_state: true`. The result starts with:
+
+```
+changes since your last snapshot of this page (scope: page; 0 added, 1 changed, 0 removed, 5 unchanged)
+  ~ [3] button "New label"
+```
+
+`+ [n] …` rows are added elements (with a `(back)` suffix when a removed element returned under its old number), `~ [n] …` rows changed, and `  − gone: [..]` lists numbers that left the page. `  {n} more elements you have not listed yet — page through them with browser_snapshot offset and limit` counts elements that were never listed to you.
+
+When a change list would not be shorter than the page, a full snapshot is printed instead, with `full snapshot: <reason>` after the first line. The reasons are `first snapshot of this page for this caller`, `most of the page changed` and `too many changes`.
+
+`browser_click`, `browser_hover` and `browser_select_option` take `expect_label`, the label you saw for that number; pass it whenever you reuse a number from an earlier snapshot. It needs an index (a click at x/y refuses it: `expect_label needs an index from browser_snapshot`). The label must equal the expectation, ignoring case and spacing, so `Delete` does not match `Delete account`; only an expectation of 90 or more characters, the length a snapshot cuts labels at, is compared by prefix. If the element now reads something else the action is refused before anything happens: `element [3] now reads "Submit order", not "Save draft" — read the change list or snapshot again`. A text field with no other name is labelled by its value, so filling it changes its label.
 
 ## Readiness and safe re-observation
 

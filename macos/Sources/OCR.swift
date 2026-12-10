@@ -23,8 +23,10 @@ enum ScreenText {
         // somewhere; background control parks it on an invisible display.
         if let refusal = WindowParking.shared.reach(pid: pid, window: window) { return .failure(refusal) }
         guard let wid = SkyLight.windowID(window) else { return .failure("the window has no window number") }
-        guard let (image, frame) = captureWindowImage(windowID: wid) else {
-            return .failure("the window could not be captured")
+        let image: CGImage, frame: CGRect
+        switch captureWindowImage(windowID: wid) {
+        case .failure(let reason): return .failure(reason)
+        case .success(let captured): (image, frame) = captured
         }
         let found: [Recognized]
         switch recognize(image, in: frame, timeout: 5) {
@@ -196,23 +198,55 @@ func ocrWindowTarget(_ text: OCRText) -> WindowTarget? {
     windowFrame(text.windowID).map { WindowTarget(pid: text.pid, wid: text.windowID, frame: $0) }
 }
 
+/// The size OCR reads a window at: Retina detail for small windows; a large
+/// one at about 2000 px wide, which keeps UI text legible and Vision's time
+/// bounded.
+private func ocrCaptureSize(_ frame: CGRect) -> CGSize {
+    let scale = min(2.0, 2000 / max(1.0, frame.width))
+    return CGSize(width: Int(frame.width * scale), height: Int(frame.height * scale))
+}
+
 /// Capture one window at full resolution for OCR, wherever it is: behind other
-/// windows, or parked on the invisible display.
-func captureWindowImage(windowID: UInt32) -> (CGImage, CGRect)? {
+/// windows, or parked on the invisible display. Shares the window capture's
+/// gate: while a ScreenCaptureKit request is stuck, or when this one times
+/// out, the window is captured with `screencapture` instead.
+func captureWindowImage(windowID: UInt32) -> Result<(CGImage, CGRect), String> {
+    let timeout = 10
+    func fallback(_ why: String) -> Result<(CGImage, CGRect), String> {
+        guard let frame = windowFrame(windowID) else {
+            return .failure("\(why); the window is gone")
+        }
+        switch screencaptureWindow(windowID) {
+        case .failure(let reason):
+            return .failure("\(why); the screencapture fallback failed too: \(reason)")
+        case .success(let image):
+            guard let scaled = scaledImage(image, to: ocrCaptureSize(frame)) else {
+                return .failure("\(why); the screencapture fallback image could not be scaled")
+            }
+            return .success((scaled, frame))
+        }
+    }
+    guard let ticket = CaptureGate.shared.enter() else { return fallback(CaptureGate.shared.busyReason()) }
     let semaphore = DispatchSemaphore(value: 0)
-    final class Box: @unchecked Sendable { var value: (CGImage, CGRect)? }
+    final class Box: @unchecked Sendable {
+        let lock = NSLock()
+        var value: (CGImage, CGRect)?
+        var stage = CaptureStage.windowList
+    }
     let box = Box()
-    let task = Task.detached {
-        defer { semaphore.signal() }
+    Task.detached {
+        defer {
+            CaptureGate.shared.finish(ticket)
+            semaphore.signal()
+        }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
               let window = content.windows.first(where: { $0.windowID == windowID })
         else { return }
+        box.lock.withLock { box.stage = .imageCapture(windowID: windowID) }
         let config = SCStreamConfiguration()
-        // Retina detail for small windows; a large one is read at about 2000 px
-        // wide, which keeps UI text legible and Vision's time bounded.
-        let scale = min(2.0, 2000 / max(1.0, window.frame.width))
-        config.width = Int(window.frame.width * scale)
-        config.height = Int(window.frame.height * scale)
+        let size = ocrCaptureSize(window.frame)
+        config.width = Int(size.width)
+        config.height = Int(size.height)
         // On a 1x display the window has fewer pixels than asked for, and
         // without this it fills only a corner of the image, which puts every
         // piece of text at the wrong place.
@@ -221,11 +255,14 @@ func captureWindowImage(windowID: UInt32) -> (CGImage, CGRect)? {
         guard let image = try? await SCScreenshotManager.captureImage(
             contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config)
         else { return }
-        box.value = (image, window.frame)
+        box.lock.withLock { box.value = (image, window.frame) }
     }
-    if semaphore.wait(timeout: .now() + 10) == .timedOut {
-        task.cancel()
-        return nil
+    if semaphore.wait(timeout: .now() + .seconds(timeout)) == .timedOut {
+        CaptureGate.shared.abandon(ticket)
+        return fallback(captureTimeoutReason(stage: box.lock.withLock { box.stage }, seconds: timeout))
     }
-    return box.value
+    guard let value = box.lock.withLock({ box.value }) else {
+        return .failure("the window could not be captured")
+    }
+    return .success(value)
 }

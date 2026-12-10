@@ -209,7 +209,7 @@ while let line = readLine(strippingNewline: true) {
         era = classified
     }
     let serverInfo: [String: Any] = [
-        "name": "mt-desktop",
+        "name": "deskhand",
         "title": "Deskhand",
         "version": serverVersion,
         "websiteUrl": "https://github.com/all3n2601/deskhand-mcp",

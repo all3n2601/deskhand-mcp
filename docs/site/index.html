@@ -6,7 +6,9 @@
   <meta name="color-scheme" content="dark light">
   <title>Deskhand MCP</title>
   <meta name="description" content="Deskhand MCP is an MCP server that lets an AI agent use your computer while you keep using it. Run it with npx -y deskhand-mcp, or build from source. Version 0.11.0 is on npm, the MCP Registry and GitHub Releases.">
+  <meta name="theme-color" content="#0c1124">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preload" href="fonts/display.woff2" as="font" type="font/woff2" crossorigin>
   <script>
     (() => {
       const root = document.documentElement;
@@ -22,11 +24,12 @@
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
+  <div class="sky" aria-hidden="true"><div class="sky-far"></div><div class="sky-near"></div></div>
 
   <header class="site-header">
     <div class="nav-pill">
       <a class="brand" href="#top">
-        <svg class="brand-mark" viewBox="0 0 128 128" width="22" height="22" aria-hidden="true" focusable="false"><defs><linearGradient id="bm" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#7c3aed"/></linearGradient></defs><rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bm)"/><path d="M47 24 L47 82 L60 70 L69 90 L78 86 L69 66 L86 66 Z" fill="#fff"/><rect x="30" y="96" width="68" height="9" rx="4.5" fill="#fff" fill-opacity="0.9"/></svg>
+        <svg class="brand-mark" viewBox="0 0 128 128" width="26" height="26" aria-hidden="true" focusable="false"><rect x="6" y="6" width="116" height="116" rx="30" fill="#141b36"/><rect x="6.5" y="6.5" width="115" height="115" rx="29.5" fill="none" stroke="#fff" stroke-opacity=".1"/><rect x="44" y="24" width="60" height="50" rx="10" fill="#ffb547"/><rect x="24" y="48" width="62" height="54" rx="10" fill="#141b36" stroke="#e9ecf7" stroke-width="8"/><path d="M28 66h54" stroke="#e9ecf7" stroke-width="6"/></svg>
         <span>Deskhand</span>
       </a>
       <nav aria-label="Sections">
@@ -48,69 +51,391 @@
 
   <main id="main">
 
-    <!-- Hero -->
-    <section id="top" class="hero reveal" aria-labelledby="hero-title">
-      <div class="hero-glow" aria-hidden="true"></div>
-      <div class="hero-copy">
-        <a class="status-pill" href="#install"><span class="status-dot" aria-hidden="true"></span><span class="status-tag">Status</span> v0.11.0 is on npm, the MCP Registry and GitHub Releases.</a>
-        <h1 id="hero-title"><span class="h1-line">Your agent uses the computer.</span> <span class="h1-line">You keep using it.</span></h1>
-        <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server that reads accessibility trees and acts by element id.</p>
-        <ul class="keys" aria-label="At a glance">
-          <li><kbd>stdio</kbd> MCP</li>
-          <li><kbd>macOS</kbd> pointer stays yours</li>
-          <li><kbd>Chrome</kbd><kbd>Firefox</kbd></li>
-          <li><kbd>Apache-2.0</kbd></li>
-        </ul>
-        <div class="actions">
-          <a class="btn btn-primary" href="#install">Install</a>
-          <a class="btn btn-ghost" href="https://github.com/all3n2601/deskhand-mcp">View on GitHub</a>
+    <!-- Hero: the headline is the front of the desk; the agent's windows sit behind it -->
+    <section id="top" class="hero" aria-labelledby="hero-title">
+      <div class="hero-inner">
+        <div class="hero-copy" data-depth="-0.12">
+          <a class="status-pill" href="#install"><span class="status-dot" aria-hidden="true"></span>v0.11.0 is on npm, the MCP Registry and GitHub Releases.</a>
+          <h1 id="hero-title"><span class="h1-line">Your agent uses the computer.</span> <span class="h1-line">You keep using it.</span></h1>
         </div>
-        <div class="command command-hero">
-          <span class="cmd-sign" aria-hidden="true">$</span>
-          <pre id="hero-cmd"><code>claude mcp add deskhand -- npx -y deskhand-mcp</code></pre>
-          <button type="button" class="copy" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
-        </div>
-        <p class="fineprint">The first run downloads the release binary for your platform. Prefer to build it yourself? <a href="#install">Build from source</a>.</p>
-      </div>
 
-      <figure class="product" id="hero-shots">
-        <div class="window">
-          <div class="window-bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="window-title">desktop</span><span class="window-tag">background</span></div>
-          <div class="stage">
-            <div class="stage-shot stage-textedit">
-              <img src="img/capture-textedit.png" width="1172" height="420" alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." fetchpriority="high">
-              <span class="float-chip chip-ok" aria-hidden="true"><b>edit_text</b> verified</span>
+        <div class="hero-body">
+          <div class="hero-side" data-depth="-0.06">
+            <p class="lede">An <a href="https://modelcontextprotocol.io">MCP</a> server that reads accessibility trees and acts by element id, in windows you are not looking at.</p>
+            <div class="command command-hero">
+              <span class="cmd-sign" aria-hidden="true">$</span>
+              <pre id="hero-cmd" tabindex="0" role="group" aria-label="Command: Claude Code registration, scrollable"><code>claude mcp add deskhand -- <span class="nowrap">npx -y deskhand-mcp</span></code></pre>
+              <button type="button" class="copy" data-copy="#hero-cmd" aria-label="Copy the claude mcp add command">Copy</button>
             </div>
-            <div class="stage-shot stage-calc">
-              <img src="img/capture-calculator.png" width="460" height="816" alt="The macOS Calculator window with 12×34 on the last-expression line and 408 on the display." fetchpriority="high">
-              <span class="float-chip chip-act" aria-hidden="true"><b>click e23</b> AXPress</span>
+            <p class="fineprint">The first run downloads the release binary for your platform. Prefer to build it yourself? <a href="#install">Build from source</a>.</p>
+            <div class="actions">
+              <a class="btn btn-primary" href="#install">Install</a>
+              <a class="btn btn-ghost" href="https://github.com/all3n2601/deskhand-mcp">View on GitHub</a>
             </div>
           </div>
+
+          <!-- hero-film:start (generated by scripts/build-hero-replay.mjs from img/hero-take.json; do not edit) -->
+          <figure class="product film" id="hero-shots">
+            <div class="depth depth-film">
+              <div class="depth-layer depth-lattice" data-depth="0.32" data-tilt="4" aria-hidden="true"></div>
+              <div class="depth-layer depth-lamp" data-depth="0.26" data-tilt="6" aria-hidden="true"></div>
+              <div class="film-frame">
+                <video poster="img/hero-take.webp" width="1920" height="900" muted loop playsinline controls preload="none" aria-label="Film of a Claude session in T3 Code calling Deskhand tools: the chat on the left; on the right the agent's background browser tab above the TextEdit window. The tool calls are captioned along the bottom.">
+                  <source src="img/hero-take.webm" type="video/webm">
+                  <source src="img/hero-take.mp4" type="video/mp4">
+                </video>
+              </div>
+            </div>
+            <div class="film-foot">
+              <div class="vid-bar"><button type="button" class="vid-toggle" data-paused="false" data-name="the film" aria-label="Pause the film">Pause</button></div>
+              <p class="film-length">Real length: 44 s.</p>
+            </div>
+            <details class="evidence film-calls"><summary>What happens in the film</summary><ol>
+<li>00:06 browser_open_tab — agent-1 · github.com/all3n2601/deskhand-mcp</li>
+<li>00:06 browser_open_tab — agent-2 · modelcontextprotocol.io/introduction</li>
+<li>00:07 browser_open_tab — agent-3 · npmjs.com/package/deskhand-mcp</li>
+<li>00:09 browser_read — agent-1 · tab 1</li>
+<li>00:10 browser_read — agent-2 · tab 2</li>
+<li>00:10 browser_read — agent-3 · tab 3</li>
+<li>00:12 open_app — TextEdit, in the background</li>
+<li>00:13 list_windows — TextEdit · only the Open panel, no documents</li>
+<li>00:15 menu_action — File &gt; New</li>
+<li>00:16 get_app_state — find the text area</li>
+<li>00:19 type_text — three lines, one per page</li>
+<li>00:20 read_text — 263 characters, all three lines as typed</li>
+<li>00:24 menu_action — File &gt; Close · disabled in the background</li>
+<li>00:25 get_app_state — find the window's close button</li>
+<li>00:27 list_windows — macOS suggested a title; still the same document</li>
+<li>00:29 get_app_state — search the text · 1 match</li>
+<li>00:32 click — close button · save sheet opens</li>
+<li>00:34 click — Delete · document closed unsaved</li>
+<li>00:36 list_windows — TextEdit · no windows left</li>
+<li>00:36 browser_close_all_tabs — agent-1</li>
+<li>00:36 browser_close_all_tabs — agent-2</li>
+<li>00:37 browser_close_all_tabs — agent-3</li>
+            </ol></details>
+            <figcaption class="fig">A real Claude session in T3 Code driving Deskhand, filmed window by window on 10 December 2026. The browser is a throwaway profile; nothing on screen was staged.</figcaption>
+          </figure>
+          <!-- hero-film:end -->
         </div>
-        <figcaption class="fig"><span class="fig-n">fig. 1</span> Real captures, not illustrations, 29 November 2026.</figcaption>
+      </div>
+    </section>
+
+    <!-- Step by step: a separate recorded run, call by call -->
+    <section id="steps" class="section reveal" aria-labelledby="steps-title">
+      <div class="section-head">
+        <h2 id="steps-title">Step by step</h2>
+        <p class="sub">A separate scripted run, call by call: three clients read three pages in one browser at the same time, then a note went into TextEdit. Open any step for its arguments and output.</p>
+      </div>
+      <!-- step-by-step:start (generated by scripts/build-hero-replay.mjs from replay.json; do not edit) -->
+      <figure class="replay" id="transcript">
+        <div class="rp-window">
+          <div class="rp-bar"><span class="rp-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="rp-title">Three clients, one browser, then TextEdit</span><span class="rp-tag">transcript</span></div>
+          <p class="rp-task"><span class="rp-label">task</span> Read three pages in parallel, one agent each, then write down what each one found in TextEdit.</p>
+          <div class="rp-panes">
+            <div class="rp-agents">
+              <ol class="rp-lanes">
+                <li class="rp-lane rp-agent-1">
+                  <p class="rp-lane-head"><b>agent 1</b> <span>github.com/all3n2601/deskhand-mcp</span></p>
+                  <ol class="rp-steps">
+                      <li class="rp-step" data-step="0">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_open_tab</span><span class="rp-hint">github.com</span><span class="rp-dur">0.575 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","url":"https://github.com/all3n2601/deskhand-mcp"}</code><pre>opened https://github.com/all3n2601/deskhand-mcp in a new background Zen tab (tab_id=1)</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="3">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_read</span><span class="rp-hint">tab 1</span><span class="rp-dur">0.033 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","tab_id":1,"max_chars":1500}</code><pre>GitHub - all3n2601/deskhand-mcp: Deskhand: background computer-use MCP server for macOS, Windows and Linux, with Chrome and Firefox (Zen) browser control. · GitHub  [https://github.com/all3n2601/deskhand-mcp]
+
+Skip to content
+## Navigation Menu
+Products
+Developers
+Businesses
+### Resources
+Pricing
+Sign in
+Sign up
+all3n2601
+deskhand-mcp
+## Repository navigation
+Code
+Issues
+Pull requests
+2
+(2)
+Actio…</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="4">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_snapshot</span><span class="rp-hint">tab 1</span><span class="rp-dur">0.050 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","tab_id":1}</code><pre>GitHub - all3n2601/deskhand-mcp: Deskhand: background computer-use MCP server for macOS, Windows and Linux, with Chrome and Firefox (Zen) browser control. · GitHub  [https://github.com/all3n2601/deskhand-mcp]
+scope: page; offset=0, limit=250, total=167
+  [0] a "Homepage"
+  [1] button "Products"
+  [2] button "Developers"
+  [3] button "Businesses"
+  [4] button "Resources"
+  [5] a "Pricing"
+  [6] bu…</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="6">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_click</span><span class="rp-hint">tab 1</span><span class="rp-dur">1.901 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","tab_id":1,"index":0,"return_state":true}</code><pre>clicked in tab 1 — [0] a "Homepage", as page events (Zen extensions cannot send real mouse input)
+
+readiness: not_requested (document_load, 351 ms); only the stated condition was checked, not general app readiness. Re-observe with browser_snapshot before repeating a non-idempotent action.
+page after the action (earlier indices are no longer valid):
+GitHub · Change is constant. GitHub keeps you ah…</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="14">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_close_all_tabs</span><span class="rp-dur">0.016 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen"}</code><pre>closed 1 agent tab</pre></div>
+                        </details>
+                      </li>
+                  </ol>
+                </li>
+                <li class="rp-lane rp-agent-2">
+                  <p class="rp-lane-head"><b>agent 2</b> <span>modelcontextprotocol.io/introduction</span></p>
+                  <ol class="rp-steps">
+                      <li class="rp-step" data-step="1">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_open_tab</span><span class="rp-hint">modelcontextprotocol.io</span><span class="rp-dur">0.632 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","url":"https://modelcontextprotocol.io/introduction"}</code><pre>opened https://modelcontextprotocol.io/introduction in a new background Zen tab (tab_id=2)</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="5">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_read</span><span class="rp-hint">tab 2</span><span class="rp-dur">0.042 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","tab_id":2,"max_chars":1500}</code><pre>What is the Model Context Protocol (MCP)? - Model Context Protocol  [https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro]
+
+## Documentation Index
+
+Fetch the complete documentation index at: /llms.txt
+
+Use this file to discover all available pages before exploring further.
+
+Skip to main content
+Assistant
+Responses are generated using AI and may contain mistakes.
+
+Want to contribu…</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="8">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_snapshot</span><span class="rp-hint">tab 2</span><span class="rp-dur">0.014 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","tab_id":2}</code><pre>What is the Model Context Protocol (MCP)? - Model Context Protocol  [https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro]
+scope: page; offset=0, limit=250, total=52
+  [0] a "MCP Contributor Discord"
+  [1] button "Dismiss banner"
+  [2] button "Version 2026-07-28 (latest)"
+  [3] button "Search..."
+  [4] button "Ask Assistant"
+  [5] a "Blog"
+  [6] a "GitHub"
+  [7] a "Discord"
+  [8]…</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="10">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_click</span><span class="rp-hint">tab 2</span><span class="rp-dur">0.438 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","tab_id":2,"index":0,"return_state":true}</code><pre>clicked in tab 2 — [0] a "MCP Contributor Discord", as page events (Zen extensions cannot send real mouse input); it opened tab_id=4, now one of the agent's tabs
+
+readiness: not_requested (document_load, 351 ms); only the stated condition was checked, not general app readiness. Re-observe with browser_snapshot before repeating a non-idempotent action.
+page after the action (earlier indices are no…</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="13">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_close_all_tabs</span><span class="rp-dur">0.062 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen"}</code><pre>closed 2 agent tabs</pre></div>
+                        </details>
+                      </li>
+                  </ol>
+                </li>
+                <li class="rp-lane rp-agent-3">
+                  <p class="rp-lane-head"><b>agent 3</b> <span>npmjs.com/package/deskhand-mcp</span></p>
+                  <ol class="rp-steps">
+                      <li class="rp-step" data-step="2">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_open_tab</span><span class="rp-hint">npmjs.com</span><span class="rp-dur">0.660 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","url":"https://www.npmjs.com/package/deskhand-mcp"}</code><pre>opened https://www.npmjs.com/package/deskhand-mcp in a new background Zen tab (tab_id=3)</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="7">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_read</span><span class="rp-hint">tab 3</span><span class="rp-dur">0.017 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","tab_id":3,"max_chars":1500}</code><pre>deskhand-mcp - npm  [https://www.npmjs.com/package/deskhand-mcp]
+
+⚠️
+
+npm tokens that bypass 2FA are being restricted — account changes (Aug 2026) and direct publishing (Jan 2027). Learn how to prepare →
+
+×
+skip to:contentpackage searchsign in
+Pro
+Teams
+Pricing
+Documentation
+npm
+Search
+Sign Up
+Sign In
+# deskhand-mcp
+0.11.0 • Public • Published 7 days ago
+## Readme
+Code Beta
+0 Dependencies
+0 Depen…</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="9">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_snapshot</span><span class="rp-hint">tab 3</span><span class="rp-dur">0.011 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","tab_id":3}</code><pre>deskhand-mcp - npm  [https://www.npmjs.com/package/deskhand-mcp]
+scope: page; offset=0, limit=250, total=58
+  [0] a "Learn how to prepare for the npm bypass 2FA token deprecation"
+  [1] button "Close notification"
+  [2] a "skip to content"  (scrolled out of view)
+  [3] a "skip to package search"  (scrolled out of view)
+  [4] a "skip to sign in"  (scrolled out of view)
+  [5] button "Light mode — c…</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="11">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_click</span><span class="rp-hint">tab 3</span><span class="rp-dur">0.438 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen","tab_id":3,"index":0,"return_state":true}</code><pre>clicked in tab 3 — [0] a "Learn how to prepare for the npm bypass 2FA token deprecatio", as page events (Zen extensions cannot send real mouse input); it opened tab_id=5, now one of the agent's tabs
+
+readiness: not_requested (document_load, 351 ms); only the stated condition was checked, not general app readiness. Re-observe with browser_snapshot before repeating a non-idempotent action.
+page aft…</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="12">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">browser_close_all_tabs</span><span class="rp-dur">0.061 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"browser":"zen"}</code><pre>closed 2 agent tabs</pre></div>
+                        </details>
+                      </li>
+                  </ol>
+                </li>
+                <li class="rp-lane rp-writer">
+                  <p class="rp-lane-head"><b>writer</b> <span>TextEdit, in the background</span></p>
+                  <ol class="rp-steps">
+                      <li class="rp-step" data-step="15">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">open_app</span><span class="rp-hint">TextEdit</span><span class="rp-dur">0.512 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"app":"TextEdit","wait_for_window_ms":5000}</code><pre>opened TextEdit in the background (pid 26316)
+a window appeared</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="16">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">menu_action</span><span class="rp-hint">File &gt; New</span><span class="rp-dur">0.103 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"app":"TextEdit","path":"File &gt; New"}</code><pre>pressed File &gt; New in TextEdit</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="17">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">get_app_state</span><span class="rp-hint">"TextArea"</span><span class="rp-dur">0.027 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"app":"TextEdit","query":"TextArea"}</code><pre>TextEdit [com.apple.TextEdit] pid=26316 frontmost=false windows=1
+filter: "TextArea" — 1 matching element
+
+── window 0: "Untitled 2"
+      [e3] TextArea (focused)</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="18">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">set_value</span><span class="rp-hint">e3</span><span class="rp-dur">0.007 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"element_id":"e3","value":"agent-1: GitHub\nagent-2: What is the Model Context Protocol (MCP)?\nagent-3: deskhand-mcp"}</code><pre>set e3 to 88 characters</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="19">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">get_app_state</span><span class="rp-hint">"TextArea"</span><span class="rp-dur">0.021 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"app":"TextEdit","query":"TextArea"}</code><pre>TextEdit [com.apple.TextEdit] pid=26316 frontmost=false windows=1
+filter: "TextArea" — 1 matching element
+
+── window 0: "Untitled 2"
+      [e3] TextArea "agent-1: GitHub agent-2: What is the Model Context Protocol (MCP)? agent-3: deskhand-mcp" (focused)</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="20">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">click</span><span class="rp-hint">e36</span><span class="rp-dur">0.016 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"app":"TextEdit","element_id":"e36"}</code><pre>pressed e36 "e36" via AXPress</pre></div>
+                        </details>
+                      </li>
+                      <li class="rp-step" data-step="21">
+                        <details>
+                          <summary><span class="rp-ok" aria-hidden="true"></span><span class="rp-tool">get_app_state</span><span class="rp-dur">0.007 s</span></summary>
+                          <div class="rp-out"><code class="rp-args">{"app":"TextEdit"}</code><pre>TextEdit [com.apple.TextEdit] pid=26316 frontmost=false windows=0
+
+(this process has no accessibility windows — if you expected one, another instance of the same app may own it; check list_apps)</pre></div>
+                        </details>
+                      </li>
+                  </ol>
+                </li>
+              </ol>
+              <div class="rp-timeline" role="img" aria-label="Timeline of the real run: agent 1 from 0.000 s to 2.575 s, agent 2 from 0.000 s to 1.188 s, agent 3 from 0.000 s to 1.187 s, writer from 2.575 s to 3.276 s.">
+                <p class="rp-tl-head"><span>timeline</span><span>0 s</span><span>3.276 s</span></p>
+                <p class="rp-track rp-agent-1"><span class="rp-tl-name">agent 1</span><span class="rp-tl-bars"><i style="--s:0;--w:17.55"></i><i style="--s:17.55;--w:1.01"></i><i style="--s:18.56;--w:1.53"></i><i style="--s:20.09;--w:58.03"></i><i style="--s:78.11;--w:0.49"></i></span></p>
+                <p class="rp-track rp-agent-2"><span class="rp-tl-name">agent 2</span><span class="rp-tl-bars"><i style="--s:0;--w:19.29"></i><i style="--s:19.29;--w:1.28"></i><i style="--s:20.57;--w:0.43"></i><i style="--s:21;--w:13.37"></i><i style="--s:34.37;--w:1.89"></i></span></p>
+                <p class="rp-track rp-agent-3"><span class="rp-tl-name">agent 3</span><span class="rp-tl-bars"><i style="--s:0;--w:20.15"></i><i style="--s:20.15;--w:0.52"></i><i style="--s:20.67;--w:0.34"></i><i style="--s:21;--w:13.37"></i><i style="--s:34.37;--w:1.86"></i></span></p>
+                <p class="rp-track rp-writer"><span class="rp-tl-name">writer</span><span class="rp-tl-bars"><i style="--s:78.6;--w:15.63"></i><i style="--s:94.23;--w:3.14"></i><i style="--s:97.37;--w:0.82"></i><i style="--s:98.2;--w:0.21"></i><i style="--s:98.41;--w:0.64"></i><i style="--s:99.3;--w:0.49"></i><i style="--s:99.79;--w:0.21"></i></span></p>
+              </div>
+            </div>
+            <div class="rp-apps">
+              <p class="rp-label">background tabs</p>
+              <ul class="rp-tabs">
+                <li class="rp-chip rp-agent-1" data-chip="agent-1"><span class="rp-chip-dot" aria-hidden="true"></span><span class="rp-chip-name">github.com</span><span class="rp-chip-state">closed</span></li>
+                <li class="rp-chip rp-agent-2" data-chip="agent-2"><span class="rp-chip-dot" aria-hidden="true"></span><span class="rp-chip-name">modelcontextprotocol.io</span><span class="rp-chip-state">closed</span></li>
+                <li class="rp-chip rp-agent-3" data-chip="agent-3"><span class="rp-chip-dot" aria-hidden="true"></span><span class="rp-chip-name">npmjs.com</span><span class="rp-chip-state">closed</span></li>
+              </ul>
+              <p class="rp-label">TextEdit, in the background</p>
+              <div class="rp-doc">
+                <div class="rp-doc-bar"><span class="rp-doc-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="rp-doc-title">Untitled 2</span></div>
+                <div class="rp-doc-body"><div class="rp-note" data-note>agent-1: GitHub
+agent-2: What is the Model Context Protocol (MCP)?
+agent-3: deskhand-mcp</div></div>
+              </div>
+            </div>
+          </div>
+          <div class="rp-foot"><span class="rp-meta">22 tool calls, 3.276 s of real time</span><a class="rp-transcript" href="replay.json">Transcript (JSON, outputs trimmed)</a></div>
+        </div>
+        <figcaption class="fig">A separate recorded run, 10 December 2026: three Deskhand clients driven by scripts/record-hero-replay.mjs, one browser, then TextEdit. The window frame is drawn by this page; each step shows its real duration.</figcaption>
       </figure>
+      <!-- step-by-step:end -->
     </section>
 
     <!-- How it works -->
     <section id="how" class="section reveal" aria-labelledby="how-title">
       <div class="section-head">
-        <p class="label">How it works</p>
         <h2 id="how-title">Look. Act. Verify.</h2>
         <p class="sub">Every action, on macOS, without your pointer.</p>
       </div>
       <ol class="loop">
         <li>
-          <span class="loop-n">01 look</span>
+          <span class="loop-n"><b>01</b> look</span>
           <kbd class="tool-key">get_app_state</kbd>
           <p>Every control gets an id.</p>
         </li>
         <li>
-          <span class="loop-n">02 act</span>
+          <span class="loop-n"><b>02</b> act</span>
           <kbd class="tool-key">click e12</kbd>
           <p>Your pointer stays put.</p>
         </li>
         <li>
-          <span class="loop-n">03 verify</span>
+          <span class="loop-n"><b>03</b> verify</span>
           <kbd class="tool-key">edit_text</kbd>
           <p>Reads it back.</p>
         </li>
@@ -194,7 +519,6 @@
     <!-- Tool results -->
     <section id="live" class="section reveal" aria-labelledby="live-title">
       <div class="section-head">
-        <p class="label">Transcript</p>
         <h2 id="live-title">Tool results, quoted from the README</h2>
         <p class="sub">Built server, 28 November 2026. Prompts only name the tools.</p>
       </div>
@@ -212,7 +536,6 @@
     <!-- Why it is different -->
     <section id="why" class="section reveal" aria-labelledby="why-title">
       <div class="section-head">
-        <p class="label">Why Deskhand</p>
         <h2 id="why-title">What sets it apart</h2>
         <p class="sub">Checked on this Mac only. No head-to-head claims.</p>
       </div>
@@ -221,10 +544,9 @@
         <div class="ex-side">
           <div class="tab-list" data-label="Features" data-orientation="vertical">
             <button type="button" class="tab ex-tab" id="ftab-bg" data-panel="fpanel-bg"><span class="ex-title">Works in windows you aren't looking at <span class="tag">macOS</span></span></button>
-            <button type="button" class="tab ex-tab" id="ftab-id" data-panel="fpanel-id"><span class="ex-title">Acts by element id, not by pixel</span></button>
+            <button type="button" class="tab ex-tab" id="ftab-id" data-panel="fpanel-id"><span class="ex-title">Fills web forms, never submits</span></button>
             <button type="button" class="tab ex-tab" id="ftab-policy" data-panel="fpanel-policy"><span class="ex-title">Policy you control</span></button>
           </div>
-          <p class="ex-keys" aria-hidden="true"><kbd>&uarr;</kbd><kbd>&darr;</kbd> to switch</p>
         </div>
         <div class="ex-panels">
           <div class="tab-panel ex-panel" id="fpanel-bg">
@@ -233,33 +555,33 @@
             <figure class="ex-vis">
               <div class="ex-stage">
                 <div class="ex-shot ex-shot-wide">
-                  <img src="img/capture-textedit.png" width="1172" height="420" alt="The TextEdit window the agent wrote into, holding the appended line." loading="lazy">
-                  <span class="float-chip chip-ok" aria-hidden="true"><b>edit_text</b> verified</span>
+                  <div class="mac-window"><div class="mac-bar" aria-hidden="true"><span class="mac-dots"><i></i><i></i><i></i></span></div><video src="img/demo-pages.mp4" poster="img/demo-pages.webp" width="1200" height="616" muted loop playsinline controls preload="metadata" data-play-in-view aria-label="Screen recording of the Pages window the agent typed into while T3 Code stayed in front."></video></div>
                 </div>
               </div>
-                          </figure>
-            <details class="evidence">
-              <summary>Evidence</summary>
-              <p>Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
-              <p>Re-run on 29 November 2026: <code>edit_text</code> returned <code>appended to e3 via accessibility; verified: value is now "Deskhand wrote this line into a window you were not looking at."</code> and a list of running apps taken afterwards still showed T3 Code in front.</p>
-            </details>
-          </div>
-          <div class="tab-panel ex-panel" id="fpanel-id">
-            <h3 class="ex-panel-title">Acts by element id, not by pixel</h3>
-            <p class="ex-panel-desc"><code>get_app_state</code> gives every control an id; <code>run_steps</code> runs known actions in one call and stops at the first failure.</p>
-            <figure class="ex-vis">
-              <div class="ex-stage">
-                <div class="ex-shot ex-shot-tall">
-                  <img src="img/capture-calculator.png" width="460" height="816" alt="The Calculator window after the agent pressed its buttons: 12×34 above 408." loading="lazy">
-                  <span class="float-chip chip-act" aria-hidden="true"><b>click e23</b> AXPress</span>
-                  <span class="float-chip chip-ok chip-low" aria-hidden="true"><b>read back</b> 408</span>
-                </div>
-              </div>
-              <figcaption class="fig"><span class="fig-n">fig. 3</span> Calculator, opened and driven in the background.</figcaption>
+              <div class="vid-bar"><button type="button" class="vid-toggle" data-paused="false" aria-label="Pause the recordings">Pause</button></div>
+              <figcaption class="fig">Pages, recorded in real time behind the app in front. The window frame is drawn by this page.</figcaption>
             </figure>
             <details class="evidence">
               <summary>Evidence</summary>
-              <p>Calculator, 29 November 2026: seven steps, pressed by id with <code>AXPress</code> (<code>AC</code>, <code>1</code>, <code>2</code>, <code>×</code>, <code>3</code>, <code>4</code>, <code>=</code>). The display read back <code>408</code>.</p>
+              <p>Checked live: while the agent clicked an element and appended text in a background TextEdit window, the mouse position and the frontmost app were identical before and after.</p>
+              <p>Recorded on 10 December 2026: the summary was read from the deskhand-mcp GitHub page with <code>browser_read</code> in a background Zen tab, then entered into a new Pages document with two <code>type_text</code> calls (<code>typed 31 characters</code>, <code>typed 295 characters</code>). <code>list_apps</code> afterwards still showed T3 Code in front. The document was deleted afterwards without being saved.</p>
+            </details>
+          </div>
+          <div class="tab-panel ex-panel" id="fpanel-id">
+            <h3 class="ex-panel-title">Fills web forms, never submits</h3>
+            <p class="ex-panel-desc"><code>browser_form_snapshot</code> reads a form's fields; <code>browser_fill</code> sets them in a background tab, reads them back and never presses submit.</p>
+            <figure class="ex-vis">
+              <div class="ex-stage">
+                <div class="ex-shot ex-shot-form">
+                  <div class="mac-window"><div class="mac-bar" aria-hidden="true"><span class="mac-dots"><i></i><i></i><i></i></span></div><video src="img/demo-form.mp4" poster="img/demo-form.webp" width="1040" height="786" muted loop playsinline controls preload="metadata" data-play-in-view aria-label="Frames of a background Chrome tab, one after each browser_fill call, as a demo order form fills in."></video></div>
+                </div>
+              </div>
+              <div class="vid-bar"><button type="button" class="vid-toggle" data-paused="false" aria-label="Pause the recordings">Pause</button></div>
+              <figcaption class="fig">One <code>browser_screenshot</code> frame after each <code>browser_fill</code> call. The window frame is drawn by this page.</figcaption>
+            </figure>
+            <details class="evidence">
+              <summary>Evidence</summary>
+              <p>Recorded on 10 December 2026 against the public demo form at httpbin.org/forms/post, in an agent tab of Chrome that was never raised. <code>browser_form_snapshot</code> listed 13 fields and marked the submit button <code>unsupported=submit control</code>. Four <code>browser_fill</code> calls each returned <code>values retained; no validation errors; form was not submitted</code>. The details typed in are made up.</p>
             </details>
           </div>
           <div class="tab-panel ex-panel" id="fpanel-policy">
@@ -274,7 +596,7 @@
                   <div class="policy-row"><code>activate_app</code><i>policy_blocked</i></div>
                 </div>
               </div>
-              <figcaption class="fig"><span class="fig-n">fig. 4</span> A guard rail, not a sandbox.</figcaption>
+              <figcaption class="fig">A guard rail, not a sandbox.</figcaption>
             </figure>
             <details class="evidence">
               <summary>Evidence</summary>
@@ -284,12 +606,12 @@
         </div>
       </div>
 
-      <h3 class="bento-title">More</h3>
+      <h3 class="bento-title">Also in the box</h3>
       <ul class="bento">
         <li class="card card-wide">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>
           <h4>Firefox as well as Chrome</h4>
-          <p>The same <code>browser_*</code> tools, on macOS.</p>
+          <p>The <code>browser_*</code> tools work in both, on macOS. Dialogs and page errors are Chrome only.</p>
           <div class="mini-table" aria-hidden="true">
             <span><b>chrome</b><i>connected</i>0.11.0</span>
             <span><b>zen</b><i>connected</i>0.11.0</span>
@@ -344,9 +666,8 @@
     <!-- Tools -->
     <section id="tools" class="section reveal" aria-labelledby="tools-title">
       <div class="section-head">
-        <p class="label">Tools</p>
-        <h2 id="tools-title">Tools (55)</h2>
-        <p class="sub">Read from <code>tools/list</code> of the built binaries; Rust lists 51.</p>
+        <h2 id="tools-title">Tools (56)</h2>
+        <p class="sub">Read from <code>tools/list</code> of the built binaries; Rust lists 52.</p>
       </div>
 
       <div id="palette" class="palette">
@@ -354,22 +675,22 @@
 
         <div class="pal-js pal-search">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-          <label class="sr-only" for="tool-search">Search the 55 tools</label>
-          <input id="tool-search" type="search" placeholder="Search 55 tools…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="pal-results" aria-autocomplete="list">
-          <span id="pal-count" class="pal-count" role="status">6 of 55</span>
+          <label class="sr-only" for="tool-search">Search the 56 tools</label>
+          <input id="tool-search" type="search" placeholder="Search 56 tools…" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="pal-results" aria-autocomplete="list">
+          <span id="pal-count" class="pal-count" role="status">6 of 56</span>
         </div>
 
         <div id="tool-filter" class="pal-js pal-cats" role="group" aria-label="Filter tools by area">
           <div class="cat" data-area="All">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
             <button type="button" data-area="All" aria-pressed="true">All</button>
-            <b class="cat-n" aria-hidden="true">55</b>
-            <span class="cat-eg" aria-hidden="true">macOS 55, Rust 51</span>
+            <b class="cat-n" aria-hidden="true">56</b>
+            <span class="cat-eg" aria-hidden="true">macOS 56, Rust 52</span>
           </div>
           <div class="cat" data-area="See">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
             <button type="button" data-area="See" aria-pressed="false">See</button>
-            <b class="cat-n" aria-hidden="true">9</b>
+            <b class="cat-n" aria-hidden="true">10</b>
             <span class="cat-eg" aria-hidden="true">get_app_state, screenshot</span>
           </div>
           <div class="cat" data-area="Act">
@@ -413,6 +734,7 @@
           <ul id="tool-grid" class="tool-grid">
             <li class="chip" data-area="See" data-desc="List running apps, their windows, and which is frontmost." data-eg="{}">list_apps</li>
             <li class="chip" data-area="See" data-pick data-desc="Read an app's accessibility tree; controls get ids like e12." data-eg='{ "app": "Calculator" }' data-note="Ids are per snapshot.">get_app_state</li>
+            <li class="chip" data-area="See" data-desc="Read a field's or document's full text, a page at a time." data-eg='{ "element_id": "e3" }' data-note="e3 is an id from a get_app_state snapshot. Password fields are refused.">read_text</li>
             <li class="chip" data-area="See" data-desc="Accessibility outline plus a window capture, in one call." data-eg='{ "app": "TextEdit" }'>observe_app</li>
             <li class="chip" data-area="See" data-desc="List an app's windows with title, position and size.">list_windows</li>
             <li class="chip" data-area="See" data-desc="Report a player's state: playing, muted, time, volume.">get_media_state</li>
@@ -450,19 +772,19 @@
             <li class="chip" data-area="Browser" data-desc="Release an owned tab to the user without closing it.">browser_preserve_tab</li>
             <li class="chip" data-area="Browser" data-desc="Point an agent tab at a different URL.">browser_navigate</li>
             <li class="chip" data-area="Browser" data-pick data-desc="List a page's links, buttons and inputs, with click indices." data-eg='{ "tab_id": 7 }' data-note="tab_id comes from browser_open_tab or browser_list_tabs.">browser_snapshot</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="Read a page's form fields, without secret values.">browser_form_snapshot</li>
+            <li class="chip" data-area="Browser" data-desc="Read a page's form fields, without secret values.">browser_form_snapshot</li>
             <li class="chip" data-area="Browser" data-pick data-desc="Read a page's text in reading order." data-eg='{ "tab_id": 7 }' data-note="tab_id comes from browser_open_tab or browser_list_tabs.">browser_read</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="Capture one agent tab as Chrome renders it, without raising the window.">browser_screenshot</li>
+            <li class="chip" data-area="Browser" data-chrome data-desc="Capture one agent tab as the browser renders it, without raising the window.">browser_screenshot</li>
             <li class="chip" data-area="Browser" data-desc="Click a page element by its snapshot index." data-eg='{ "tab_id": 7, "index": 4 }' data-note="index comes from browser_snapshot.">browser_click</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="Choose an option of a native select by its value or visible label.">browser_select_option</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="Rest the pointer on a page element so a hover menu can open.">browser_hover</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="Accept or dismiss the JavaScript dialog that is pausing a tab.">browser_handle_dialog</li>
             <li class="chip" data-area="Browser" data-chrome data-desc="List uncaught exceptions, console errors and failed requests.">browser_page_errors</li>
             <li class="chip" data-area="Browser" data-desc="Type text into the focused field of an agent tab.">browser_type</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="Fill fields from a form snapshot. Does not submit.">browser_fill</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="Attach local files to a page's file input.">browser_upload_file</li>
+            <li class="chip" data-area="Browser" data-desc="Fill fields from a form snapshot. Does not submit.">browser_fill</li>
+            <li class="chip" data-area="Browser" data-desc="Attach local files to a page's file input.">browser_upload_file</li>
             <li class="chip" data-area="Browser" data-desc="Press Enter, Tab, Escape or Backspace in an agent tab.">browser_press_key</li>
-            <li class="chip" data-area="Browser" data-chrome data-desc="List a tab's embedded frames and which are supported.">browser_frames</li>
+            <li class="chip" data-area="Browser" data-desc="List a tab's embedded frames and which are supported.">browser_frames</li>
             <li class="chip" data-area="Browser" data-desc="The user signs in; secrets never pass through the agent.">browser_request_credentials</li>
             <li class="chip" data-area="File picker" data-macos data-desc="Inspect native macOS Open panels for an app.">file_picker_state</li>
             <li class="chip" data-area="File picker" data-macos data-desc="Choose a file in, or cancel, a macOS Open panel.">file_picker_choose</li>
@@ -474,9 +796,9 @@
           <p class="pal-legend"><span class="mac-key" aria-hidden="true">mac</span> macOS only. Every result carries <code>structuredContent</code>.</p>
           <details class="evidence pal-ev">
             <summary>Parity</summary>
-            <p>macOS only: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code>, <code>file_picker_choose</code>. <code>scripts/check-tool-parity.mjs</code> passes: 55 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
+            <p>macOS only: <code>manage_window</code>, <code>menu_action</code>, <code>file_picker_state</code>, <code>file_picker_choose</code>. <code>scripts/check-tool-parity.mjs</code> passes: 56 tools, identical in order, text and schema, with the 4 macOS-only tools left out of the Windows and Linux list.</p>
           </details>
-          <button type="button" class="pal-js pal-more" aria-expanded="false" aria-controls="tool-grid">Show all 55</button>
+          <button type="button" class="pal-js pal-more" aria-expanded="false" aria-controls="tool-grid">Show all 56</button>
         </div>
       </div>
     </section>
@@ -484,23 +806,22 @@
     <!-- Measurements -->
     <section id="measurements" class="section reveal" aria-labelledby="measurements-title">
       <div class="section-head">
-        <p class="label">Measurements</p>
         <h2 id="measurements-title">Three numbers, measured</h2>
         <p class="sub">Median of 10 calls, Zen reads, 28 November 2026.</p>
       </div>
       <ul class="stats">
         <li class="stat">
-          <p class="stat-value"><span data-count="0.008">0.008</span><small>s</small></p>
+          <p class="stat-value" data-depth="-0.05"><span data-count="0.008">0.008</span><small>s</small></p>
           <p class="stat-tool"><code>browser_list_tabs</code></p>
           <p class="stat-label">32 tabs, 1.3K tokens.</p>
         </li>
         <li class="stat">
-          <p class="stat-value"><span data-count="0.041">0.041</span><small>s</small></p>
+          <p class="stat-value" data-depth="-0.1"><span data-count="0.041">0.041</span><small>s</small></p>
           <p class="stat-tool"><code>browser_read</code></p>
           <p class="stat-label">Background tab, 5.1K tokens.</p>
         </li>
         <li class="stat">
-          <p class="stat-value"><span data-count="0.132">0.132</span><small>s</small></p>
+          <p class="stat-value" data-depth="-0.15"><span data-count="0.132">0.132</span><small>s</small></p>
           <p class="stat-tool"><code>browser_snapshot</code></p>
           <p class="stat-label">Same tab, 2.6K tokens.</p>
         </li>
@@ -525,12 +846,24 @@
           <p>Earlier README numbers for these cases and for other servers came from a different codebase and machine, and were removed.</p>
         </details>
       </div>
+      <div class="not-measured" id="change-lists">
+        <h3>Next release: snapshots that send only what changed <span class="tag">not released yet</span></h3>
+        <p>Element numbers stay put while an element stays on the page, so after an action the agent can ask for <code>changes_only</code> and get the added, changed and removed elements instead of the whole page again. Actions can carry <code>expect_label</code>, so a number whose element now reads differently is refused instead of pressed.</p>
+        <ul class="nm-list">
+          <li>Wikipedia article, 507 elements: 10,692 → 2,830 characters after a click (−74%)</li>
+          <li>GitHub repository page, 207 elements: 9,867 → 597 characters after a click (−94%)</li>
+          <li>Checking a page that did not change: 9,473–83,913 → 132–314 characters (−98 to −99%)</li>
+        </ul>
+        <details class="evidence method">
+          <summary>Method</summary>
+          <p>Measured on 10 December 2026 in a headless Zen with a throwaway profile, release build of the <code>feat/stable-snapshots</code> branch. The agent first read each whole page with <code>browser_snapshot</code>, then clicked the page's search control with <code>return_state: true</code>, once without and once with <code>changes_only</code>, in fresh tabs. Characters of tool output; tokens are about characters divided by 4. Pages: Wikipedia "Web browser", the GitHub page of the MCP reference servers, and MDN's <code>&lt;input&gt;</code> reference (1,801 elements) for the unchanged check.</p>
+        </details>
+      </div>
     </section>
 
     <!-- Install -->
     <section id="install" class="section reveal" aria-labelledby="install-title">
       <div class="section-head">
-        <p class="label">Install</p>
         <h2 id="install-title">Install</h2>
         <p class="callout"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.8 21 19.5H3Z"/><path d="M12 10v4.2M12 17v.01"/></svg><span>Run it with <code>npx -y deskhand-mcp</code>, or build from source below. The <code>deskhand</code> package on npm is an unrelated project.</span></p>
       </div>
@@ -657,7 +990,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
             <h4><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01"/></svg>Firefox <span class="tag">macOS</span> <span class="tag">tested on Zen</span></h4>
             <ol class="mini-steps">
               <li><code>npx -y deskhand-mcp install-native-host</code></li>
-              <li>Install the Mozilla-signed <a href="https://github.com/all3n2601/deskhand-mcp/releases/latest/download/deskhand-zen-0.11.0.xpi">deskhand-zen-0.11.0.xpi</a>: drag it into the browser, or File ▸ Open File</li>
+              <li>Download the Mozilla-signed add-on (<code>deskhand-zen-*.xpi</code>) from <a href="https://github.com/all3n2601/deskhand-mcp/releases/latest">the latest release</a> and drag it into the browser, or use File ▸ Open File</li>
             </ol>
             <p class="note">Signed as an unlisted add-on, so it survives restarts. Built and tested on Zen only. The tools take <code>browser: "zen"</code> for it.</p>
           </div>
@@ -669,7 +1002,6 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
     <!-- FAQ -->
     <section id="faq" class="section reveal" aria-labelledby="faq-title">
       <div class="section-head">
-        <p class="label">FAQ</p>
         <h2 id="faq-title">Questions before you install it</h2>
       </div>
       <div class="faq">
@@ -691,7 +1023,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
         </details>
         <details class="qa">
           <summary><h3>Does it work on Windows and Linux?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
-          <p>The Rust server builds and its 212 unit tests pass on a Mac. Real desktops: unverified. It lists 51 tools.</p>
+          <p>The Rust server builds and its 222 unit tests pass on a Mac. Real desktops: unverified. It lists 52 tools.</p>
         </details>
         <details class="qa">
           <summary><h3>Can I keep it away from some apps?</h3><span class="qa-icon" aria-hidden="true"></span></summary>
@@ -707,7 +1039,6 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
     <!-- Honest limits -->
     <section id="limits" class="section reveal" aria-labelledby="limits-title">
       <div class="section-head">
-        <p class="label">Limits</p>
         <h2 id="limits-title">Honest limits</h2>
         <p class="sub">Rechecked 1 December 2026. These limits are still true.</p>
       </div>
@@ -781,7 +1112,10 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
 
     <!-- Closing call to action -->
     <section id="try" class="cta reveal" aria-labelledby="try-title">
-      <div class="cta-glow" aria-hidden="true"></div>
+      <div class="cta-depth" aria-hidden="true">
+        <div class="cta-lattice" data-depth="0.3"></div>
+        <div class="cta-glow" data-depth="0.18"></div>
+      </div>
       <h2 id="try-title">Try it on your own desk.</h2>
       <div class="command command-hero">
         <span class="cmd-sign" aria-hidden="true">$</span>
@@ -799,7 +1133,7 @@ macos/.build/release/deskhand doctor                # JSON report: permissions, 
   <footer id="credits" class="site-footer">
     <div class="footer-top">
       <a class="brand" href="#top">
-        <svg class="brand-mark" viewBox="0 0 128 128" width="22" height="22" aria-hidden="true" focusable="false"><rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bm)"/><path d="M47 24 L47 82 L60 70 L69 90 L78 86 L69 66 L86 66 Z" fill="#fff"/><rect x="30" y="96" width="68" height="9" rx="4.5" fill="#fff" fill-opacity="0.9"/></svg>
+        <svg class="brand-mark" viewBox="0 0 128 128" width="26" height="26" aria-hidden="true" focusable="false"><rect x="6" y="6" width="116" height="116" rx="30" fill="#141b36"/><rect x="6.5" y="6.5" width="115" height="115" rx="29.5" fill="none" stroke="#fff" stroke-opacity=".1"/><rect x="44" y="24" width="60" height="50" rx="10" fill="#ffb547"/><rect x="24" y="48" width="62" height="54" rx="10" fill="#141b36" stroke="#e9ecf7" stroke-width="8"/><path d="M28 66h54" stroke="#e9ecf7" stroke-width="6"/></svg>
         <span>Deskhand MCP</span>
       </a>
       <nav aria-label="Project links">

@@ -51,8 +51,30 @@ const zenFrames = [
   { frameId: 5, parentFrameId: 0, url: "https://boards.greenhouse.test/acme/jobs/1#apply" },
   { frameId: 6, parentFrameId: 0, url: "about:blank" },
 ];
+/** A browser event: listeners are added and removed, and the test fires it. */
+const event = () => {
+  const listeners = [];
+  return {
+    listeners,
+    addListener(fn) { listeners.push(fn); },
+    removeListener(fn) { const at = listeners.indexOf(fn); if (at >= 0) listeners.splice(at, 1); },
+    fire(...args) { for (const fn of [...listeners]) fn(...args); },
+  };
+};
+const navigation = {
+  onDOMContentLoaded: event(), onReferenceFragmentUpdated: event(), onHistoryStateUpdated: event(), onErrorOccurred: event(),
+};
+/** What the next load in a tab does: a document by default, or an error. */
+let nextLoad = () => ({ event: "onDOMContentLoaded" });
+const loadSoon = (tabId, url) => {
+  const outcome = nextLoad(tabId, url);
+  if (!outcome) return;
+  Promise.resolve().then(() => navigation[outcome.event].fire({ tabId, frameId: 0, url, ...(outcome.error ? { error: outcome.error } : {}) }));
+};
+const tabEvents = { onCreated: event(), onRemoved: event() };
+const reloaded = [];
 const browser = {
-  webNavigation: { getAllFrames: async ({ tabId }) => (tabId === 9 ? zenFrames : []) },
+  webNavigation: { getAllFrames: async ({ tabId }) => (tabId === 9 ? zenFrames : []), ...navigation },
   runtime: {
     connectNative(host) { connectedHost = host; return port; },
     getManifest() { return { version: "0.11.0" }; },
@@ -70,11 +92,24 @@ const browser = {
   },
   tabs: {
     query: async (filter = {}) => (filter.active ? [zenTabs[0]] : zenTabs),
+    ...tabEvents,
     create: async ({ url, active }) => {
       const tab = { id: 50 + created.length, windowId: 7, title: "", url, active: active !== false, status: "loading" };
       created.push({ url, active });
       zenTabs.push(tab);
+      tabEvents.onCreated.fire({ ...tab });
+      loadSoon(tab.id, url);
       return tab;
+    },
+    reload: async (tabId) => {
+      reloaded.push(tabId);
+      const tab = zenTabs.find((candidate) => candidate.id === tabId);
+      tab.discarded = false;
+      loadSoon(tabId, tab.url);
+    },
+    captureTab: async (tabId) => {
+      if (captureFailure) throw captureFailure;
+      return `data:image/png;base64,${Buffer.from(`tab ${tabId}`).toString("base64")}`;
     },
     remove: async (tabId) => {
       removedTabs.push(tabId);
@@ -82,6 +117,7 @@ const browser = {
     },
     update: async (tabId, changes) => {
       updated.push({ tabId, ...changes });
+      if (changes.url) loadSoon(tabId, changes.url);
       return { ...zenTabs.find((candidate) => candidate.id === tabId), ...changes };
     },
     get: async (tabId) => {
@@ -95,7 +131,7 @@ const browser = {
       return "data:image/png;base64,aW1hZ2U=";
     },
     executeScript: async (tabId, options) => {
-      scripts.push({ tabId, code: options.code, frameId: options.frameId });
+      scripts.push({ tabId, code: options.code, frameId: options.frameId, runAt: options.runAt });
       if (pageAnswer && !options.code.includes("deskhand-tab-glow")) return [await pageAnswer(options.code, tabId)];
       // Only the captured tab ever carries a glow to remove.
       return options.code.includes("return true") ? [tabId === 9] : [undefined];
@@ -118,7 +154,7 @@ browser.storage = { session: {
 
 // Short timers (reconnects) run at once; long ones (a prompt's minutes-long timeout) never fire here.
 const immediateTimeout = (fn, ms = 0) => { if (ms >= 10_000) return 0; fn(); return 1; };
-const extensionContext = vm.createContext({ browser, chrome, setTimeout: immediateTimeout, clearTimeout, console, URL });
+const extensionContext = vm.createContext({ browser, chrome, setTimeout: immediateTimeout, clearTimeout, console, URL, TextEncoder, crypto: globalThis.crypto });
 vm.runInContext(pageScripts, extensionContext, { filename: "page-scripts.js" });
 vm.runInContext(source, extensionContext, { filename: "background.js" });
 assert.equal(connectedHost, "dev.deskhand.zen");
@@ -147,14 +183,19 @@ assert.deepEqual(JSON.parse(JSON.stringify(sent.pop())), {
 
 messageListener({ id: 2, command: "ping" });
 await new Promise((resolve) => setTimeout(resolve, 0));
-assert.deepEqual(JSON.parse(JSON.stringify(sent.pop())), {
+const pingReply = JSON.parse(JSON.stringify(sent.pop()));
+assert.deepEqual(pingReply, {
   id: 2,
   ok: true,
   result: {
     pong: true,
     browser: "zen",
     version: "0.11.0",
-    capabilities: ["glow-leases-v1", "startup-reconciliation-v1", "indicator-cleanup-v1", "page-read-v1", "page-act-v1"],
+    capabilities: [
+      "glow-leases-v1", "startup-reconciliation-v1", "indicator-cleanup-v1", "page-read-v1", "page-act-v1",
+      "return-state-v1", "combobox-events-v1", "wake-tabs-v1", "tab-screenshot-v1", "hover-select-v1", "close-all-v1",
+    ],
+    link: { connects: 1, connectedForMs: pingReply.result.link.connectedForMs },
   },
 });
 
@@ -263,22 +304,41 @@ assert.deepEqual(reply.result, {
   matches: 1,
 });
 
+const expectedCaller = await (async () => {
+  // callerKey keeps a random per-install secret in storage.session and HMACs the id with it.
+  const probe = await vm.runInContext(`callerKey(${JSON.stringify(JSON.stringify(["c1", "s1"]))})`, extensionContext);
+  const secret = sessionStorage.callerSecret;
+  assert.match(secret, /^[0-9a-f]{64}$/, "the secret is a random 32-byte hex string");
+  const { createHmac, createHash } = await import("node:crypto");
+  const key = createHmac("sha256", Buffer.from(secret, "hex")).update(JSON.stringify(["c1", "s1"])).digest("hex").slice(0, 16);
+  assert.equal(probe, key);
+  assert.notEqual(key, createHash("sha256").update(JSON.stringify(["c1", "s1"])).digest("hex").slice(0, 16), "not a bare hash");
+  return key;
+})();
 pageAnswer = (code) => {
   assert.ok(code.startsWith(vm.runInContext("SNAPSHOT_JS.slice(0, -2)", extensionContext)), "snapshot runs the shared expression");
-  assert.ok(code.endsWith(`(${JSON.stringify({ offset: 0, limit: 5 })})`));
+  assert.ok(code.endsWith(`({"offset":0,"limit":5,"changesOnly":false,"caller":"${expectedCaller}"})`), `snapshot sends the hashed session caller: ${code.slice(-90)}`);
   return { title: "Example", url: "https://example.test/", elements: [{ index: 0, tag: "a" }], scope: "page", total: 1,
     offset: 0, limit: 5, frames: [], uploadIdentity: { key: "u1" }, truncated: false, nextOffset: null };
 };
-reply = await command(22, "snapshot", { tabId: 9, offset: 0, limit: 5 });
+reply = await command(22, "snapshot", { tabId: 9, offset: 0, limit: 5, clientId: "c1", sessionId: "s1" });
 assert.equal(reply.ok, true);
 assert.deepEqual(reply.result.elements, [{ index: 0, tag: "a" }]);
 assert.deepEqual(sessionStorage["uploadSnapshot:9"], { key: "u1" });
+
+reply = await command(220, "snapshot", { tabId: 9, changesOnly: true, limit: 5 });
+assert.match(reply.error, /changes_only cannot be combined with offset or limit/);
+pageAnswer = () => ({ title: "Example", url: "https://example.test/", elements: [], scope: "page", total: 0, offset: 0, limit: 250, frames: 0, truncated: false, nextOffset: null });
+reply = await command(222, "snapshot", { tabId: 9, changesOnly: true, offset: null, limit: null });
+assert.equal(reply.error, undefined, "null offset and limit mean absent, as in Chrome");
+reply = await command(221, "click", { tabId: 9, index: 3, changesOnly: true });
+assert.match(reply.error, /changes_only requires return_state=true on actions/);
 
 reply = await command(23, "snapshot", { tabId: 9, limit: 999 });
 assert.match(reply.error, /limit must be an integer from 1 to 250/, "snapshot keeps Chrome's argument contract");
 
 pageAnswer = (code) => {
-  assert.equal(code, vm.runInContext("FORM_SNAPSHOT_JS(false)", extensionContext));
+  assert.equal(code, vm.runInContext("FORM_SNAPSHOT_JS(true)", extensionContext), "Zen answers the Input domain with page events, so comboboxes are offered");
   return { snapshotId: "s1", fields: [{ index: 0, label: "Email", value: "a@b.test" }, { index: 1, label: "Password", secret: true, value: "hunter2" }] };
 };
 reply = await command(24, "form_snapshot", { tabId: 9 });
@@ -351,6 +411,8 @@ assert.match(reply.error, /blocked/);
 assert.equal(created.length, createdBefore, "a blocked site is never opened");
 
 reply = await command(42, "navigate", { tabId: agentTabId, url: "https://next.example.test/page" });
+assert.equal(reply.result.navigation.status, "loaded", "navigate answers once the new document is there");
+delete reply.result.navigation;
 assert.deepEqual(reply.result, { tabId: agentTabId, url: "https://next.example.test/page" });
 assert.deepEqual(JSON.parse(JSON.stringify(updated.at(-1))), { tabId: agentTabId, url: "https://next.example.test/page" }, "navigation never activates the tab");
 
@@ -426,6 +488,25 @@ assert.ok(scripts.some((script) => /__cuClickProbe/.test(script.code) && !script
   "the real-input probe the target lookup installs is removed again");
 assert.match(scripts[0].code, /Deskhand is using this tab/, "the tab glows while Deskhand clicks");
 
+scripts.length = 0;
+reply = await command(600, "click", { tabId: 9, index: 3, expectLabel: "Apply" });
+assert.ok(scripts.some((script) => script.code.includes('"Apply"') && script.code.includes("scrollIntoView")), "expectLabel reaches the click lookup");
+pageAnswer = (code) => {
+  if (code.includes("scrollIntoView")) return { ok: false, reason: "label changed" };
+  return {};
+};
+scripts.length = 0;
+reply = await command(601, "click", { tabId: 9, index: 3, expectLabel: "Other" });
+assert.match(reply.error, /label changed/);
+assert.ok(!scripts.some((script) => script.code.includes("'pointerdown'")), "a refused lookup fires no events");
+pageAnswer = (code) => {
+  if (code.includes("scrollIntoView")) return { ok: true, tag: "button", label: "Apply", href: null, x: 40, y: 60, reachable: true };
+  if (code.includes("'pointerdown'")) return { ok: true };
+  if (code.includes("__cuClickProbe")) return {};
+  throw new Error(`unexpected click script ${code.slice(0, 60)}`);
+};
+reply = await command(60, "click", { tabId: 9, x: 10, y: 20, expectLabel: "Apply" });
+assert.equal(reply.error, "expect_label needs an index from browser_snapshot");
 reply = await command(61, "click", { tabId: 9, x: 10, y: 20 });
 assert.match(reply.error, /index from browser_snapshot/, "coordinates need real input, which Zen cannot send");
 
@@ -534,7 +615,12 @@ assert.deepEqual(reply.result, { released: 11 });
 reply = await command(93, "release_tab", { tabId: 9 });
 assert.match(reply.error, /not driving Zen tab 9/);
 reply = await command(94, "use_tab", { tabId: 12 });
-assert.match(reply.error, /unloaded/, "an unloaded tab cannot be taken over");
+assert.equal(reply.result.adopted, true, "taking over an unloaded tab is the go-ahead to load it");
+assert.equal(reply.result.woken, true);
+assert.deepEqual(reloaded, [12], "it is loaded again with a reload, in the background");
+assert.equal(updated.some((change) => change.tabId === 12 && change.active), false, "waking never selects the tab");
+reply = await command(95, "release_tab", { tabId: 12 });
+assert.deepEqual(reply.result, { released: 12 });
 
 // ── forms inside frames ─────────────────────────────────────────────────────
 
@@ -618,5 +704,160 @@ assert.equal(reply.result.cancelled, true, "closing the prompt cancels it");
 reply = await command(112, "request_credentials", { tabId: 9, fields: [] });
 assert.match(reply.error, /fields must list 1 to 6 inputs/);
 pageAnswer = null;
+
+// ── smoothness: timing, loading pages, unloaded tabs, new tabs ──────────────
+
+// Firefox's default document_idle holds a script about a second on any page
+// still loading an image or a long poll, so every reader asks for document_end.
+scripts.length = 0;
+pageAnswer = () => ({ title: "Example", url: "https://example.test/", text: "x" });
+await command(120, "read", { tabId: 9 });
+assert.ok(scripts.length > 0 && scripts.every((script) => script.runAt === "document_end"),
+  "page readers never wait for document_idle");
+await vm.runInContext(`showCaptureGlow(9, "timing")`, extensionContext);
+await vm.runInContext(`hideCaptureGlow(9, "timing")`, extensionContext);
+assert.ok(scripts.slice(-2).every((script) => script.runAt === "document_end"), "nor does the glow");
+
+// Between documents Firefox answers with no result; while the tab is loading,
+// that is a page on its way, not a page Zen protects.
+const loadingTab = { id: 13, windowId: 7, title: "", url: "https://slow.example.test/", active: false, status: "loading" };
+zenTabs.push(loadingTab);
+let emptyAnswers = 3;
+const executeScriptBefore = browser.tabs.executeScript;
+browser.tabs.executeScript = async (tabId, options) => {
+  if (tabId === 13 && emptyAnswers-- > 0) return [];
+  return executeScriptBefore(tabId, options);
+};
+reply = await command(121, "read", { tabId: 13 });
+assert.equal(reply.ok, true, "a reader waits for a loading tab's document");
+browser.tabs.executeScript = async (tabId, options) => (tabId === 13 ? [] : executeScriptBefore(tabId, options));
+const realNow = Date.now;
+let skew = 0;
+Date.now = () => realNow() + skew;
+const stalled = command(122, "read", { tabId: 13 });
+skew = 60_000;
+reply = await stalled;
+Date.now = realNow;
+assert.match(reply.error, /still loading/, "a tab that never gets its document says it is loading, not protected");
+browser.tabs.executeScript = executeScriptBefore;
+zenTabs.splice(zenTabs.indexOf(loadingTab), 1);
+pageAnswer = null;
+
+// An unloaded tab Deskhand opened is loaded again; the user's own stay asleep.
+reply = await command(123, "open_tab", { url: "https://agent.example.test/" });
+const sleepyAgentTab = zenTabs.find((tab) => tab.id === reply.result.tabId);
+sleepyAgentTab.discarded = true;
+reloaded.length = 0;
+pageAnswer = () => ({ title: "Agent", url: "https://agent.example.test/", text: "awake" });
+reply = await command(124, "read", { tabId: sleepyAgentTab.id });
+assert.equal(reply.ok, true, "an unloaded agent tab is read after loading it");
+assert.deepEqual(reloaded, [sleepyAgentTab.id]);
+zenTabs.find((tab) => tab.id === 12).discarded = true;
+reply = await command(125, "read", { tabId: 12 });
+assert.match(reply.error, /unloaded \(asleep\)\. Take it over with browser_use_tab/, "the user's unloaded tab says how to load it");
+assert.deepEqual(reloaded, [sleepyAgentTab.id], "the user's tab is not loaded behind their back");
+
+// Firefox aborts and restarts a load before committing it; that is not a failure.
+let aborted = false;
+nextLoad = (tabId, url) => {
+  if (!aborted) {
+    aborted = true;
+    Promise.resolve().then(() => navigation.onErrorOccurred.fire({ tabId, frameId: 0, url, error: "Error code 2152398850" }));
+  }
+  return { event: "onDOMContentLoaded" };
+};
+reply = await command(126, "navigate", { tabId: sleepyAgentTab.id, url: "https://agent.example.test/next" });
+assert.equal(reply.result.navigation.status, "loaded", "NS_BINDING_ABORTED before the commit is ignored");
+nextLoad = () => ({ event: "onErrorOccurred", error: "Error code 2152398685" });
+reply = await command(127, "navigate", { tabId: sleepyAgentTab.id, url: "https://nowhere.invalid/" });
+assert.equal(reply.ok, true, "a failed load is still a navigation that happened");
+assert.equal(reply.result.navigation.status, "failed");
+nextLoad = () => ({ event: "onDOMContentLoaded" });
+
+// A tab opened from an agent tab is the agent's, and the user's selected tab
+// is put back in front if Zen selected the new one.
+const opener = sleepyAgentTab.id;
+const realQuery = browser.tabs.query;
+let selectedTab = zenTabs[0];
+browser.tabs.query = async (filter = {}) => (filter.active ? [selectedTab] : zenTabs);
+pageAnswer = (code) => {
+  if (code.includes("__cuClickProbe = {") || code.includes("scrollIntoView")) {
+    return { ok: true, tag: "a", label: "Open", href: "https://agent.example.test/new", x: 1, y: 1, reachable: false };
+  }
+  if (code.includes("'click'")) {
+    const child = { id: 60, windowId: 7, title: "", url: "https://agent.example.test/new", active: true, openerTabId: opener };
+    zenTabs.push(child);
+    tabEvents.onCreated.fire({ ...child });
+    selectedTab = child;
+    return { ok: true };
+  }
+  return {};
+};
+updated.length = 0;
+reply = await command(128, "click", { tabId: opener, index: 0 });
+assert.deepEqual(reply.result.openedTabIds, [60]);
+assert.equal(reply.result.restoredSelection, true);
+assert.deepEqual(JSON.parse(JSON.stringify(updated.at(-1))), { tabId: 9, active: true }, "the user's tab is selected again");
+for (let tick = 0; tick < 10; tick++) await new Promise((resolve) => setTimeout(resolve, 0));
+assert.ok(sessionStorage.zenAgentTabs.includes(60), "the new tab is Deskhand's to read, navigate and close");
+browser.tabs.query = realQuery;
+pageAnswer = null;
+
+// return_state answers with the page after the action, like Chrome.
+pageAnswer = (code) => (code.startsWith(vm.runInContext("SNAPSHOT_JS.slice(0, -2)", extensionContext))
+  ? { title: "After", url: "https://agent.example.test/next", elements: [], scope: "page", total: 0, offset: 0, limit: 250, frames: 0, truncated: false, nextOffset: null }
+  : { met: true });
+reply = await command(129, "navigate", { tabId: opener, url: "https://agent.example.test/next", returnState: true, waitForSelector: "main" });
+assert.equal(reply.result.readiness.status, "met");
+assert.equal(reply.result.snapshot.title, "After");
+reply = await command(130, "click", { tabId: opener, index: 0, waitForSelector: "main" });
+assert.match(reply.error, /requires return_state=true/, "a wait without return_state is refused before acting");
+pageAnswer = null;
+
+// Comboboxes: the form engine's DevTools input calls become page events.
+pageAnswer = (code) => (code.includes('"Input.insertText"') ? { ok: true } : {});
+reply = await vm.runInContext(`emulateInput(9, undefined, "Input.insertText", { text: "Northeastern" })`, extensionContext);
+assert.deepEqual({ ...reply }, {});
+assert.match(scripts.at(-1).code, /execCommand\("insertText"/);
+pageAnswer = () => ({ ok: false, reason: "nothing is drawn at that point" });
+await assert.rejects(vm.runInContext(`emulateInput(9, undefined, "Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 })`, extensionContext),
+  /nothing is drawn/);
+await assert.rejects(vm.runInContext(`emulateInput(9, undefined, "Page.navigate", {})`, extensionContext), /not available in Zen/);
+assert.equal(vm.runInContext("send.trustedInput && frameTransport(5).trustedInput", extensionContext), true,
+  "both transports answer the Input domain, so the form engine offers comboboxes");
+pageAnswer = null;
+
+// Screenshots capture any tab, background ones too.
+captureFailure = null;
+pageAnswer = () => ({ width: 800, height: 600 });
+reply = await command(131, "screenshot_tab", { tabId: 11 });
+assert.equal(Buffer.from(reply.result.data, "base64").toString(), "tab 11");
+assert.equal(reply.result.cssWidth, 800);
+pageAnswer = null;
+
+// close_all_tabs closes this session's tabs and hands back the ones it drove;
+// another session's tabs stay open.
+reply = await command(134, "open_tab", { url: "https://other-task.example.test/", sessionId: "other-task" });
+const otherTaskTab = reply.result.tabId;
+await command(132, "use_tab", { tabId: 11 });
+const agentOwned = [...sessionStorage.zenAgentTabs].filter((tabId) => tabId !== otherTaskTab);
+removedTabs.length = 0;
+reply = await command(133, "close_all_tabs");
+assert.equal(reply.result.browser, "zen");
+assert.deepEqual([...removedTabs].sort(), [...agentOwned].sort(), "every agent tab closes");
+assert.ok(!removedTabs.includes(11), "an adopted tab is released, never closed");
+assert.equal(reply.result.released, 1);
+assert.deepEqual([...sessionStorage.zenAgentTabs], [otherTaskTab], "another session's tab is left open");
+assert.deepEqual([...sessionStorage.zenAdoptedTabs], []);
+reply = await command(135, "close_all_tabs", { sessionId: "other-task" });
+assert.deepEqual([...removedTabs].slice(-1), [otherTaskTab], "and that session closes it itself");
+assert.deepEqual([...sessionStorage.zenAgentTabs], []);
+
+// A tab the user opens from their own adopted tab stays theirs.
+await command(136, "use_tab", { tabId: 11 });
+tabEvents.onCreated.fire({ id: 61, windowId: 7, openerTabId: 11 });
+for (let tick = 0; tick < 10; tick++) await new Promise((resolve) => setTimeout(resolve, 0));
+assert.ok(!sessionStorage.zenAgentTabs.includes(61), "tabs opened from an adopted tab are not the agent's");
+await command(137, "release_tab", { tabId: 11 });
 
 console.log("Zen extension tests passed");

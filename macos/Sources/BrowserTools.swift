@@ -62,23 +62,59 @@ func describeSnapshot(_ payload: [String: Any]) -> String {
     }
     let elements = payload["elements"] as? [[String: Any]] ?? []
     var lines = ["\(payload["title"] as? String ?? "?")  [\(payload["url"] as? String ?? "")]"]
+    if payload["mode"] as? String == "changes" { return describeChanges(payload, header: lines[0]) }
+    if let reason = payload["fullReason"] as? String { lines.append("full snapshot: \(reason)") }
     if let total = payload["total"] as? Int {
         let offset = payload["offset"] as? Int ?? 0
         let limit = payload["limit"] as? Int ?? 250
         let scope = payload["scope"] as? String ?? "page"
         lines.append("scope: \(scope); offset=\(offset), limit=\(limit), total=\(total)")
         if payload["truncated"] as? Bool == true, let next = payload["nextOffset"] as? Int {
-            lines.append("truncated — continue with browser_snapshot offset=\(next), limit=\(limit) (same tab_id/session_id; unchanged UI keeps indices)")
+            lines.append("truncated — continue with browser_snapshot offset=\(next), limit=\(limit) (same tab_id/session_id; numbers stay valid until reported gone)")
         }
         if let frames = payload["frames"] as? Int, frames > 0 { lines.append(framesNote(frames)) }
     }
-    for element in elements {
-        let index = element["i"] as? Int ?? -1
-        let tag = element["tag"] as? String ?? "?"
-        let label = element["label"] as? String ?? ""
-        let offscreen = (element["inView"] as? Bool == false) ? "  (scrolled out of view)" : ""
-        lines.append("  [\(index)] \(tag)\(label.isEmpty ? "" : " \"\(label)\"")\(fileInputSnapshotSuffix(element))\(offscreen)")
+    for element in elements { lines.append(snapshotRow(element, marker: "")) }
+    return lines.joined(separator: "\n")
+}
+
+/// One element line, the same for full rows and for change-list rows.
+func snapshotRow(_ element: [String: Any], marker: String) -> String {
+    let index = element["i"] as? Int ?? -1
+    let tag = element["tag"] as? String ?? "?"
+    let label = element["label"] as? String ?? ""
+    let offscreen = (element["inView"] as? Bool == false) ? "  (scrolled out of view)" : ""
+    let back = (marker.isEmpty || element["back"] as? Bool != true) ? "" : " (back)"
+    let prefix = marker.isEmpty ? "  " : "  \(marker) "
+    return "\(prefix)[\(index)] \(tag)\(label.isEmpty ? "" : " \"\(label)\"")\(fileInputSnapshotSuffix(element))\(offscreen)\(back)"
+}
+
+/// A snapshot taken with changes_only: what was added, changed or removed
+/// since the caller last saw this page.
+func describeChanges(_ payload: [String: Any], header: String) -> String {
+    let added = payload["added"] as? [[String: Any]] ?? []
+    let changed = payload["changed"] as? [[String: Any]] ?? []
+    let removed = payload["removed"] as? [Int] ?? []
+    let unlisted = payload["unlisted"] as? Int ?? 0
+    var lines = [header]
+    if added.isEmpty && changed.isEmpty && removed.isEmpty {
+        lines.append("no changes since your last snapshot of this page (\(payload["total"] as? Int ?? 0) elements)")
+    } else {
+        let scope = payload["scope"] as? String ?? "page"
+        let unchanged = payload["unchanged"] as? Int ?? 0
+        lines.append("changes since your last snapshot of this page (scope: \(scope); \(added.count) added, \(changed.count) changed, \(removed.count) removed, \(unchanged) unchanged)")
+        for element in added { lines.append(snapshotRow(element, marker: "+")) }
+        for element in changed { lines.append(snapshotRow(element, marker: "~")) }
+        if !removed.isEmpty {
+            var gone = removed.prefix(40).map { "[\($0)]" }.joined(separator: ", ")
+            if removed.count > 40 { gone += ", and \(removed.count - 40) more" }
+            lines.append("  − gone: \(gone)")
+        }
     }
+    if unlisted > 0 {
+        lines.append("  \(unlisted) more elements you have not listed yet — page through them with browser_snapshot offset and limit")
+    }
+    if let frames = payload["frames"] as? Int, frames > 0 { lines.append(framesNote(frames)) }
     return lines.joined(separator: "\n")
 }
 
@@ -90,7 +126,8 @@ func toolBrowserSnapshot(_ args: [String: Any]) -> String {
     for key in ["offset", "limit"] {
         if let value = args[key] { params[key] = value }
     }
-    if let zen = zenBrowserTool(args, "snapshot", params, describeSnapshot) { return zen }
+    if let changesOnly = args["changes_only"] { params["changesOnly"] = changesOnly }
+    if let zen = zenBrowserTool(args, "snapshot", params, { describeReadiness($0) + describeSnapshot($0) }) { return zen }
     return bridgeText(browserSessionCall("snapshot", withReturnState(params, args), args: args)) { payload in
         describeReadiness(payload) + describeSnapshot(payload)
     }
@@ -192,13 +229,16 @@ func toolBrowserHandleDialog(_ args: [String: Any]) -> String {
 }
 
 func toolBrowserScreenshot(_ args: [String: Any]) -> [String: Any] {
-    if args["browser"] as? String == "zen" {
-        return textResult("error: unsupported: browser_screenshot needs the Chrome debugging bridge", isError: true)
-    }
     guard let tabId = args["tab_id"] as? Int else {
         return textResult("error: missing required argument 'tab_id'", isError: true)
     }
-    switch browserSessionCall("screenshot", ["tabId": tabId], args: args) {
+    let zen = args["browser"] as? String == "zen"
+    if !zen, let invalid = zenBrowserTool(args, "screenshot_tab", [:], { _ in "" }) {
+        return textResult(invalid, isError: true)
+    }
+    let outcome = zen ? zenBrowserCall("screenshot_tab", ["tabId": tabId]) : browserSessionCall("screenshot", ["tabId": tabId], args: args)
+    let browserName = zen ? "Zen" : "Chrome"
+    switch outcome {
     case .failure(let message):
         return textResult("error: \(message)", isError: true)
     case .success(let payload):
@@ -207,7 +247,8 @@ func toolBrowserScreenshot(_ args: [String: Any]) -> [String: Any] {
         }
         let width = payload["cssWidth"] as? Int ?? 0
         let height = payload["cssHeight"] as? Int ?? 0
-        let text = "tab \(tabId) as Chrome rendered it, \(width)×\(height) CSS px. browser_click x and y are CSS pixels of this page. This is not a display capture."
+        let clickNote = zen ? "In Zen, browser_click takes an index from browser_snapshot, not x and y." : "browser_click x and y are CSS pixels of this page."
+        let text = "tab \(tabId) as \(browserName) rendered it, \(width)×\(height) CSS px. \(clickNote) This is not a display capture."
         return [
             "content": [
                 ["type": "image", "data": data, "mimeType": "image/png"],
@@ -241,14 +282,11 @@ func toolBrowserPageErrors(_ args: [String: Any]) -> String {
 }
 
 func toolBrowserHover(_ args: [String: Any]) -> String {
-    if args["browser"] as? String == "zen" {
-        return "error: unsupported: browser_hover needs the Chrome debugging bridge"
-    }
     guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
     guard let index = args["index"] as? Int, index >= 0 else {
         return "error: index must be an element index from browser_snapshot"
     }
-    return bridgeText(browserSessionCall("hover", ["tabId": tabId, "index": index], args: args)) { payload in
+    let describe: ([String: Any]) -> String = { payload in
         var line = "hovered in tab \(tabId)"
         if let target = payload["target"] as? String {
             if payload["route"] as? String == "input" {
@@ -260,12 +298,11 @@ func toolBrowserHover(_ args: [String: Any]) -> String {
         }
         return line
     }
+    if let zen = zenBrowserTool(args, "hover", withExpectLabel(["tabId": tabId, "index": index], args), describe) { return zen }
+    return bridgeText(browserSessionCall("hover", withExpectLabel(["tabId": tabId, "index": index], args), args: args), describe)
 }
 
 func toolBrowserSelectOption(_ args: [String: Any]) -> String {
-    if args["browser"] as? String == "zen" {
-        return "error: unsupported: browser_select_option needs the Chrome debugging bridge"
-    }
     guard let tabId = args["tab_id"] as? Int else { return "error: missing required argument 'tab_id'" }
     guard let index = args["index"] as? Int, index >= 0 else {
         return "error: index must be an element index from browser_snapshot"
@@ -273,13 +310,15 @@ func toolBrowserSelectOption(_ args: [String: Any]) -> String {
     guard let values = args["values"] as? [String], !values.isEmpty, values.count <= 100 else {
         return "error: values must list 1 to 100 option values or labels"
     }
-    let params: [String: Any] = ["tabId": tabId, "index": index, "values": values]
-    return bridgeText(browserSessionCall("select_option", params, args: args)) { payload in
+    let params = withExpectLabel(["tabId": tabId, "index": index, "values": values], args)
+    let describe: ([String: Any]) -> String = { payload in
         let selected = (payload["selected"] as? [String])?.joined(separator: ", ") ?? ""
         let target = payload["target"] as? String ?? "select"
         let verb = payload["changed"] as? Bool == false ? "already selected" : "chose"
         return "\(verb) \(selected) in tab \(tabId) — \(target)"
     }
+    if let zen = zenBrowserTool(args, "select_option", params, describe) { return zen }
+    return bridgeText(browserSessionCall("select_option", params, args: args), describe)
 }
 
 func toolBrowserClick(_ args: [String: Any]) -> String {
@@ -293,6 +332,7 @@ func toolBrowserClick(_ args: [String: Any]) -> String {
     } else {
         return "error: provide either index (from browser_snapshot), or both x and y"
     }
+    params = withExpectLabel(params, args)
     // The Chrome extension paints the same agent pointer into the page. Keep
     // that as the source of truth for tab clicks — background tabs are not
     // composited, so a desktop overlay at guessed screen coords would lie.
@@ -307,6 +347,11 @@ func toolBrowserClick(_ args: [String: Any]) -> String {
                 let why = payload["why"] as? String ?? "real input could not reach it"
                 line += " — \(target), as page events (\(why))"
             }
+        }
+        if let opened = payload["openedTabIds"] as? [Int], !opened.isEmpty {
+            let ids = opened.map { "tab_id=\($0)" }.joined(separator: ", ")
+            line += "; it opened \(ids), now one of the agent's tabs"
+            if payload["restoredSelection"] as? Bool == true { line += " (Zen selected it; the user's tab was put back in front)" }
         }
         if let cursor = payload["cursor"] as? [String: Any] {
             if cursor["ok"] as? Bool == true {

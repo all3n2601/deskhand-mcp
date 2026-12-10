@@ -48,7 +48,9 @@ use windows::core::BOOL;
 use super::agent_cursor::AgentCursor;
 use super::outline::{self, Bounds, Fingerprint, Listed, OcrMode, OcrText, truncate};
 use super::typed;
-use super::{Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, format_app_list};
+use super::{
+    Desktop, DesktopError, Point, Result, ScrollDirection, StateOptions, TextPage, format_app_list,
+};
 use crate::apps;
 use crate::identity;
 use crate::keys::{self, Key, Named};
@@ -122,13 +124,14 @@ struct Batch {
 }
 
 /// The properties `Node::cached` reads.
-const BATCHED: [UIProperty; 10] = [
+const BATCHED: [UIProperty; 11] = [
     UIProperty::ControlType,
     UIProperty::Name,
     UIProperty::IsEnabled,
     UIProperty::IsOffscreen,
     UIProperty::BoundingRectangle,
     UIProperty::ValueValue,
+    UIProperty::IsPassword,
     UIProperty::IsScrollPatternAvailable,
     UIProperty::IsWindowPatternAvailable,
     UIProperty::WindowIsModal,
@@ -940,7 +943,11 @@ impl WindowsDesktop {
             walk.listed.push(Listed {
                 bounds,
                 name: node.name.clone(),
-                value: node.value.clone().unwrap_or_default(),
+                value: if node.password {
+                    String::new()
+                } else {
+                    node.value.clone().unwrap_or_default()
+                },
                 chrome: control_type == "TitleBar",
             });
         }
@@ -962,12 +969,14 @@ impl WindowsDesktop {
             );
         }
         row.push_str(control_type);
-        if !node.name.is_empty() {
-            row.push_str(&format!(" \"{}\"", truncate(&node.name, 120)));
-        }
-        if let Some(value) = &node.value {
-            row.push_str(&format!(" = \"{}\"", truncate(value, 120)));
-        }
+        // With a query, long text is shown around the match so the filter
+        // finds it; a password field's value is never printed.
+        row.push_str(&outline::name_and_value(
+            &node.name,
+            node.value.as_deref(),
+            node.password,
+            walk.query.as_deref(),
+        ));
         if !node.enabled.unwrap_or(true) {
             row.push_str(" (disabled)");
         }
@@ -1113,6 +1122,8 @@ struct Node {
     control_type: String,
     name: String,
     value: Option<String>,
+    /// A password field (UIA IsPassword): its value is never printed.
+    password: bool,
     enabled: Option<bool>,
     /// UIA's IsOffscreen: scrolled out of view or collapsed away.
     offscreen: bool,
@@ -1180,6 +1191,7 @@ impl Node {
                 .ok()
                 .and_then(|value| TryInto::<String>::try_into(value).ok())
                 .filter(|value| !value.is_empty()),
+            password: variant_bool(element.get_cached_property_value(UIProperty::IsPassword)),
             enabled: element.is_cached_enabled().ok(),
             offscreen: element.is_cached_offscreen().unwrap_or(false),
             bounds: bounds_of(element.get_cached_bounding_rectangle()),
@@ -1218,6 +1230,7 @@ impl Node {
                 .ok()
                 .and_then(|pattern| pattern.get_value().ok())
                 .filter(|value| !value.is_empty()),
+            password: element.is_password().unwrap_or(false),
             enabled: element.is_enabled().ok(),
             offscreen: element.is_offscreen().unwrap_or(false),
             bounds: bounds_of(element.get_bounding_rectangle()),
@@ -1273,6 +1286,8 @@ struct WindowInfo {
 /// Running totals of one `get_app_state` walk.
 struct Walk {
     options: StateOptions,
+    /// get_app_state's `query`: long text is printed around its match.
+    query: Option<String>,
     next_id: u32,
     rows: Vec<String>,
     /// Subtree roots left out as off screen.
@@ -1290,9 +1305,10 @@ struct Walk {
 }
 
 impl Walk {
-    fn new(options: StateOptions, find_dialogs: bool) -> Self {
+    fn new(options: StateOptions, query: Option<&str>, find_dialogs: bool) -> Self {
         Self {
             options,
+            query: query.map(str::to_string),
             next_id: 0,
             rows: Vec::new(),
             skipped: 0,
@@ -1892,7 +1908,12 @@ impl Desktop for WindowsDesktop {
         apps::resolve_pid(app)
     }
 
-    fn get_app_state(&mut self, app: &str, options: &StateOptions) -> Result<String> {
+    fn get_app_state(
+        &mut self,
+        app: &str,
+        options: &StateOptions,
+        query: Option<&str>,
+    ) -> Result<String> {
         // Ids are per-snapshot, so previous handles must not resolve — clear
         // before resolve_pid so a failed lookup cannot leave stale ids.
         self.registry.clear();
@@ -1923,7 +1944,7 @@ impl Desktop for WindowsDesktop {
 
         // One shared walk across every window: its element budget caps the
         // whole outline, not each window.
-        let mut walk = Walk::new(*options, !scoped);
+        let mut walk = Walk::new(*options, query, !scoped);
         let mut sections: Vec<(String, usize)> = Vec::new();
         // Which dialogs scoped the read, named in the note (#44).
         let mut blockers: Vec<String> = Vec::new();
@@ -1966,7 +1987,7 @@ impl Desktop for WindowsDesktop {
             .collect();
         if !dialogs.is_empty() {
             self.registry.clear();
-            walk = Walk::new(*options, false);
+            walk = Walk::new(*options, query, false);
             sections.clear();
             blockers.clear();
             scoped = true;
@@ -2477,6 +2498,31 @@ impl Desktop for WindowsDesktop {
             .get_pattern::<UIValuePattern>()
             .ok()
             .and_then(|pattern| pattern.get_value().ok()))
+    }
+
+    fn read_text(&mut self, element: u32, offset: usize, max: usize) -> Result<TextPage> {
+        let Target::Element {
+            element: target, ..
+        } = self.resolve(element)?
+        else {
+            return Err(outline::ocr_read_error(element));
+        };
+        // Refused always, whatever COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT says:
+        // that flag is about typing. An unreadable flag counts as a password.
+        if target.is_password().unwrap_or(true) {
+            return Err(outline::password_read_refusal(element));
+        }
+        let role = target
+            .get_control_type()
+            .map(|kind| format!("{kind:?}"))
+            .unwrap_or_else(|_| "Unknown".to_string());
+        let text = read_field(&target).ok_or_else(|| {
+            DesktopError::new(format!(
+                "unsupported: e{element} ({role}) exposes no text to read"
+            ))
+        })?;
+        let (text, total) = outline::text_page(&text, offset, max);
+        Ok(TextPage { role, total, text })
     }
 
     fn select_text(&mut self, element: u32, start: usize, length: Option<usize>) -> Result<String> {

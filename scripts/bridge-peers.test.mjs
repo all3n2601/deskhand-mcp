@@ -82,7 +82,10 @@ if (parsed.id !== 7) fail(`unexpected reply ${reply}`);
 
 const zenProbe = await connect().catch((error) => fail(`the Zen probe peer was refused (${error.code})`));
 const zenReply = await new Promise((resolve) => {
-  const timer = setTimeout(() => resolve(null), 5000);
+  // When a Zen or Firefox is running on this machine (a developer's, not CI's),
+  // the owner first waits ZenCaptureBridge.reconnectGrace (5 s) for the add-on to
+  // reconnect, so the probe has to outlast that wait.
+  const timer = setTimeout(() => resolve(null), 8000);
   let buffer = "";
   zenProbe.on("data", (chunk) => {
     buffer += chunk;

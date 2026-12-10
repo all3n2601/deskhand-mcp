@@ -81,7 +81,7 @@ let toolDefs: [[String: Any]] = [
                 ],
                 "query": [
                     "type": "string",
-                    "description": "Only list elements whose role, label or value contains this text (case-insensitive). Ids stay valid. It searches the whole outline, not just the first max_elements elements, and says when the read stopped early. Use it instead of raising max_elements when you know what you are looking for.",
+                    "description": "Only list elements whose role, label or value contains this text (case-insensitive; a line break in the text matches a space). Ids stay valid. It searches each element's full text, not just what the outline prints, and the whole outline, not just the first max_elements elements, and says when the read stopped early. Long text is shown as an excerpt around the match; read_text reads all of it. Use it instead of raising max_elements when you know what you are looking for.",
                 ],
                 "offscreen": [
                     "type": "boolean",
@@ -145,7 +145,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "type_text",
-        "description": "Type literal text as keystrokes into the field that currently has focus, optionally focusing element_id first. Use it for short entries and for fields that reject set_value; use set_value to replace a long value in one step, and press_key for shortcuts or keys such as return and tab. Text is inserted at the caret without clearing what is already there. It does not take over the user's keyboard: on macOS and Windows the text goes to the app you are working in, not the window the user is typing in, so do not call activate_app first. Typing into password fields is refused by default (see COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT).",
+        "description": "Type literal text as keystrokes into the field that currently has focus, optionally focusing element_id first. Use it for short entries and for fields that reject set_value; use set_value to replace a long value in one step, and press_key for shortcuts or keys such as return and tab. Text is inserted at the caret without clearing what is already there. On macOS, line breaks and tabs in text are inserted as text, never pressed as Return or Tab; on Windows and Linux they can still arrive as those keys. Use press_key to submit or to move focus. It does not take over the user's keyboard: on macOS and Windows the text goes to the app you are working in, not the window the user is typing in, so do not call activate_app first. Typing into password fields is refused by default (see COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT).",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -623,6 +623,35 @@ let toolDefs: [[String: Any]] = [
         ],
     ],
     [
+        "name": "read_text",
+        "description": "Read the full text of a text field, text area or document by element_id from the latest get_app_state, a page at a time. Use it to verify what you typed or to read text the outline shows only an excerpt of. Password fields are refused. Read-only.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "element_id": [
+                    "type": "string",
+                    "description": "Text field, text area or document from the most recent get_app_state snapshot. Reading it does not change any id.",
+                ],
+                "offset": [
+                    "type": "integer",
+                    "description": "Characters to skip before the page starts (default 0), counted the way select_text counts them. A cut-off result names the offset to continue from.",
+                ],
+                "max_chars": [
+                    "type": "integer",
+                    "description": "Maximum characters to return (default 20000, 1 to 200000)",
+                ],
+            ],
+            "required": ["element_id"],
+        ],
+        "annotations": [
+            "title": "Read text",
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+        ],
+    ],
+    [
         "name": "clipboard_read",
         "description": "Read the plain text on the system clipboard, for example after press_key cmd+c (ctrl+c off macOS) copied a selection, or when the user says they copied something for you. Prefer get_app_state, browser_snapshot or screenshot to read what is on screen; use this for text that was deliberately copied. Images and files on the clipboard are reported as no text. Read-only, but the clipboard can hold private data the user copied, such as passwords, so do not repeat it beyond what the task needs.",
         "inputSchema": [
@@ -713,7 +742,7 @@ let toolDefs: [[String: Any]] = [
                 ],
                 "query": [
                     "type": "string",
-                    "description": "Text to look for in element roles, labels and values (case-insensitive)",
+                    "description": "Text to look for in element roles, labels and values (case-insensitive), searched in full like get_app_state's query",
                 ],
                 "condition": [
                     "type": "string",
@@ -742,7 +771,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "edit_text",
-        "description": "Replace, append to, or clear a text field's contents and check that the field really holds the result. It writes through the accessibility API where the app honours it and otherwise selects the field's text and types, without taking the user's keyboard; web pages, which often ignore accessibility writes, are typed into. The result says which route worked and whether the value read back matches. A mismatch is an error (verification_failed): re-read the field before trying again. Password fields are refused, as with type_text.",
+        "description": "Replace, append to, or clear a text field's contents and check that the field really holds the result. It writes through the accessibility API where the app honours it and otherwise selects the field's text and types, without taking the user's keyboard; web pages, which often ignore accessibility writes, are typed into. The result says which route worked and whether the value read back matches. A mismatch is an error (verification_failed): re-read the field before trying again. On macOS, line breaks and tabs are written as text, never pressed as Return or Tab; on Windows and Linux a typed append can still send them as those keys. Use press_key to submit or to move focus. Password fields are refused, as with type_text.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1150,7 +1179,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_snapshot",
-        "description": "List the interactive elements (links, buttons, inputs) on the page in one of the agent's tabs, with the index each one has for browser_click, plus the page title and URL. Inputs show their type, such as input[password]. Works on a background tab, so the user can be looking at something else. Use it before every browser_click, because indices change when the page changes; use browser_read for the page's text. Read-only. Automatically scopes to the topmost visible dialog when one is open, excluding hidden/inert controls but retaining reachable offscreen controls. Results report scope, total and truncation. Continue with offset and limit on the same tab/session; indices stay global across pages of an unchanged UI. Snapshot again after UI changes.",
+        "description": "List the interactive elements (links, buttons, inputs) on the page in one of the agent's tabs, with the index each one has for browser_click, plus the page title and URL. Inputs show their type, such as input[password]. Works on a background tab, so the user can be looking at something else. Use it before browser_click; use browser_read for the page's text. Read-only. Automatically scopes to the topmost visible dialog when one is open, excluding hidden/inert controls but retaining reachable offscreen controls. Results report scope, total and truncation. Continue with offset and limit on the same tab/session. An element keeps its number until a result reports it gone or the tab navigates to a different page, so earlier numbers stay valid after the page changes within it. After the first snapshot of a page, pass changes_only to see only what changed instead of the whole list.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1181,6 +1210,10 @@ let toolDefs: [[String: Any]] = [
                     "maximum": 250,
                     "description": "Maximum controls returned per page (default 250, maximum 250).",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "List only what changed since this caller last saw this page (added, changed and removed elements) instead of every element. The first snapshot of a page, and one where most of it changed, is a full list and says why. Cannot be combined with offset or limit.",
+                ],
                 "wait_for_selector": [
                     "type": "string",
                     "minLength": 1,
@@ -1206,7 +1239,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_frames",
-        "description": "List embedded frames in one of the agent's tabs. Returns frame_id, accessible title, origin and path with query and fragment removed. supported is true only for an inspectable same-origin document, including same-origin srcdoc. Cross-origin, opaque-origin, closed-shadow, detached and loading frames are listed as unsupported and are not inspected. Does not click, fill, upload or use coordinates. Pass a supported frame_id to browser_form_snapshot. File upload inside a frame is unsupported. Chrome debugging bridge only; the Zen/Firefox capture extension does not implement this route. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
+        "description": "List embedded frames in one of the agent's tabs. Returns frame_id, accessible title, origin and path with query and fragment removed. supported is true only for an inspectable same-origin document, including same-origin srcdoc. Cross-origin, opaque-origin, closed-shadow, detached and loading frames are listed as unsupported and are not inspected. Does not click, fill, upload or use coordinates. Pass a supported frame_id to browser_form_snapshot. File upload inside a frame is unsupported. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1238,7 +1271,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_form_snapshot",
-        "description": "Read compact form fields in one of the agent's tabs. Returns snapshot_id plus each field's accessible name from its label or aria-labelledby, kept separate from its value, with type, required, checked, invalid, options and validation message. Omits coordinates, unrelated links and every secret value. Indices belong to this form snapshot only, not browser_snapshot. Without frame_id, reads the top-level document and reports embedded frames instead of inspecting them. Pass frame_id from browser_frames to read one inspectable same-origin frame, including same-origin srcdoc; that snapshot cannot fill the top-level document or a sibling. Cross-origin, opaque-origin and closed-shadow frames are unsupported. Custom widgets are marked unsupported. File upload inside a frame is unsupported. Pass snapshot_id to browser_fill. Chrome debugging bridge only; the Zen/Firefox capture extension does not implement this route. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
+        "description": "Read compact form fields in one of the agent's tabs. Returns snapshot_id plus each field's accessible name from its label or aria-labelledby, kept separate from its value, with type, required, checked, invalid, options and validation message. Omits coordinates, unrelated links and every secret value. Indices belong to this form snapshot only, not browser_snapshot. Without frame_id, reads the top-level document and reports embedded frames instead of inspecting them. Pass frame_id from browser_frames to read one inspectable same-origin frame, including same-origin srcdoc; that snapshot cannot fill the top-level document or a sibling. Cross-origin, opaque-origin and closed-shadow frames are unsupported. Custom widgets are marked unsupported. File upload inside a frame is unsupported. Pass snapshot_id to browser_fill. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1259,7 +1292,7 @@ let toolDefs: [[String: Any]] = [
                 ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1340,10 +1373,15 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_screenshot",
-        "description": "See one of the agent's tabs as an image while it stays in the background: the visible part of the page as Chrome renders it for that tab alone. The tab is not selected, its window is not raised, and the screen is not captured. The result text gives the page size in CSS pixels, which is the space browser_click x and y use. Read-only. Zen is unsupported.",
+        "description": "See one of the agent's tabs as an image while it stays in the background: the visible part of the page as Chrome renders it for that tab alone. The tab is not selected, its window is not raised, and the screen is not captured. The result text gives the page size in CSS pixels, which is the space browser_click x and y use. Read-only.",
         "inputSchema": [
             "type": "object",
             "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to read: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\"; it captures a background Zen tab too, and Zen clicks take a browser_snapshot index, not x and y.",
+                ],
                 "session_id": [
                     "type": "string",
                     "minLength": 1,
@@ -1390,6 +1428,11 @@ let toolDefs: [[String: Any]] = [
                     "type": "integer",
                     "description": "Element index from the latest browser_snapshot of this tab. Preferred over coordinates.",
                 ],
+                "expect_label": [
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "The label this element has in the browser_snapshot you are acting on. Pass it whenever you reuse a number from an earlier snapshot. If the element now reads differently (the label must match, ignoring case and spacing), nothing is done and the call is refused. It needs an index: a click at x/y refuses it. A text field's label falls back to its value, so filling it changes its label.",
+                ],
                 "x": [
                     "type": "number",
                     "description": "Page x coordinate in CSS pixels, used together with y when no index is given",
@@ -1398,9 +1441,13 @@ let toolDefs: [[String: Any]] = [
                     "type": "number",
                     "description": "Page y coordinate in CSS pixels, used together with x when no index is given",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1427,10 +1474,15 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_select_option",
-        "description": "Choose an option of a native select in one of the agent's tabs, by the select's browser_snapshot index and the option's value or visible label. Chrome draws that dropdown outside the page, so browser_snapshot and browser_click cannot reach the option. The selection changes and the page gets input and change events only when the choice changed. A label matches the whole option, ignoring case only when nothing matched exactly. Several values are allowed only on a select with multiple. A missing or disabled option changes nothing and the error lists the options. Works in a background tab. A custom dropdown is still opened with browser_click. Zen is unsupported.",
+        "description": "Choose an option of a native select in one of the agent's tabs, by the select's browser_snapshot index and the option's value or visible label. Chrome draws that dropdown outside the page, so browser_snapshot and browser_click cannot reach the option. The selection changes and the page gets input and change events only when the choice changed. A label matches the whole option, ignoring case only when nothing matched exactly. Several values are allowed only on a select with multiple. A missing or disabled option changes nothing and the error lists the options. Works in a background tab. A custom dropdown is still opened with browser_click.",
         "inputSchema": [
             "type": "object",
             "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\".",
+                ],
                 "session_id": [
                     "type": "string",
                     "minLength": 1,
@@ -1445,6 +1497,11 @@ let toolDefs: [[String: Any]] = [
                     "type": "integer",
                     "minimum": 0,
                     "description": "Index of the select from the latest browser_snapshot of this tab",
+                ],
+                "expect_label": [
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "The label this element has in the browser_snapshot you are acting on. Pass it whenever you reuse a number from an earlier snapshot. If the element now reads differently (the label must match, ignoring case and spacing), nothing is done and the call is refused. It needs an index: a click at x/y refuses it. A text field's label falls back to its value, so filling it changes its label.",
                 ],
                 "values": [
                     "type": "array",
@@ -1468,10 +1525,15 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_hover",
-        "description": "Rest the agent's pointer on an element in one of the agent's tabs, by its browser_snapshot index, so a menu or tooltip that appears on hover can open. Nothing is pressed. In a tab Chrome is showing, this is a real mouse move and CSS :hover applies. In a background tab the move is delivered as page events, so hover listeners run and CSS :hover does not. If another element covers the target, the call fails and names that. Zen is unsupported.",
+        "description": "Rest the agent's pointer on an element in one of the agent's tabs, by its browser_snapshot index, so a menu or tooltip that appears on hover can open. Nothing is pressed. In a tab Chrome is showing, this is a real mouse move and CSS :hover applies. In a background tab the move is delivered as page events, so hover listeners run and CSS :hover does not. If another element covers the target, the call fails and names that.",
         "inputSchema": [
             "type": "object",
             "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to act in: \"chrome\" (default) or \"zen\". Zen needs the Zen extension and takes tab_id values from browser_list_tabs with browser \"zen\"; it cannot send real mouse input, so the hover is page events and CSS :hover does not apply.",
+                ],
                 "session_id": [
                     "type": "string",
                     "minLength": 1,
@@ -1486,6 +1548,11 @@ let toolDefs: [[String: Any]] = [
                     "type": "integer",
                     "minimum": 0,
                     "description": "Element index from the latest browser_snapshot of this tab",
+                ],
+                "expect_label": [
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "The label this element has in the browser_snapshot you are acting on. Pass it whenever you reuse a number from an earlier snapshot. If the element now reads differently (the label must match, ignoring case and spacing), nothing is done and the call is refused. It needs an index: a click at x/y refuses it. A text field's label falls back to its value, so filling it changes its label.",
                 ],
             ],
             "required": ["tab_id", "index"],
@@ -1590,9 +1657,13 @@ let toolDefs: [[String: Any]] = [
                     "type": "string",
                     "description": "Exact text to type into the focused field",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1619,7 +1690,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_fill",
-        "description": "Replace independent ordinary fields in one of the agent's tabs. Requires snapshot_id and field indices from browser_form_snapshot for that same tab and document. Pass the same frame_id when that snapshot was taken in a frame. A top-level snapshot cannot fill a frame, and one frame's snapshot cannot fill a sibling. The whole plan is validated before anything changes: ownership, the committed parent page, child origin policy, frame and document identity, snapshot identity, duplicate indices, radio and select options, and password, code, file or submit controls. Navigating or replacing the frame after the snapshot is refused before mutation. Supported fields are replaced with the native value or checked setter and input/change events, then read back. Does not press Enter or submit. Stops when the structure changes, a new dependent control appears, a value is not retained, or the outcome is unknown. Earlier fields stay as set and are not rolled back; take a new browser_form_snapshot before filling anything else. Custom widgets and file upload inside a frame are unsupported. Chrome debugging bridge only. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
+        "description": "Replace independent ordinary fields in one of the agent's tabs. Requires snapshot_id and field indices from browser_form_snapshot for that same tab and document. Pass the same frame_id when that snapshot was taken in a frame. A top-level snapshot cannot fill a frame, and one frame's snapshot cannot fill a sibling. The whole plan is validated before anything changes: ownership, the committed parent page, child origin policy, frame and document identity, snapshot identity, duplicate indices, radio and select options, and password, code, file or submit controls. Navigating or replacing the frame after the snapshot is refused before mutation. Supported fields are replaced with the native value or checked setter and input/change events, then read back. Does not press Enter or submit. Stops when the structure changes, a new dependent control appears, a value is not retained, or the outcome is unknown. Earlier fields stay as set and are not rolled back; take a new browser_form_snapshot before filling anything else. Custom widgets and file upload inside a frame are unsupported. Nested frames and all sandboxed frames (including allow-same-origin) are unsupported; no child world is entered for them.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1663,9 +1734,13 @@ let toolDefs: [[String: Any]] = [
                         "required": ["index", "value"],
                     ],
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1698,7 +1773,7 @@ let toolDefs: [[String: Any]] = [
     ],
     [
         "name": "browser_upload_file",
-        "description": "Chrome debugging bridge only; the Zen/Firefox capture extension does not implement this route. Attach local files to a file input in one of the agent's tabs using the browser debugging protocol, without opening the system file picker or fabricating File objects. Pick the input by its index from browser_snapshot (inputs show as input[file], including styled hidden ones). Pass absolute readable file paths on this machine; the MCP server validates them before the extension attaches them. This confirms the input received the file(s) (selected), not that the website finished uploading or accepted them. Does not submit the form — click the page's upload or submit control yourself after verifying with browser_snapshot. Prefer this over clicking a file input when you already know the exact path. Requires a fresh snapshot of the same committed document. Captures selection event metadata, including when the page clears the input. attachment_unverified means attachment was attempted: inspect before retrying. Post-state errors do not undo a selected result.",
+        "description": "Attach local files to a file input in one of the agent's tabs using the browser debugging protocol, without opening the system file picker or fabricating File objects. Pick the input by its index from browser_snapshot (inputs show as input[file], including styled hidden ones). Pass absolute readable file paths on this machine; the MCP server validates them before the extension attaches them. This confirms the input received the file(s) (selected), not that the website finished uploading or accepted them. Does not submit the form — click the page's upload or submit control yourself after verifying with browser_snapshot. Prefer this over clicking a file input when you already know the exact path. Requires a fresh snapshot of the same committed document. Captures selection event metadata, including when the page clears the input. attachment_unverified means attachment was attempted: inspect before retrying. Post-state errors do not undo a selected result.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -1731,9 +1806,13 @@ let toolDefs: [[String: Any]] = [
                     ],
                     "description": "Local file(s) to attach. Use one path for single-file inputs; use several only when the snapshot shows a multiple file input.",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1843,9 +1922,13 @@ let toolDefs: [[String: Any]] = [
                     "enum": ["Enter", "Tab", "Escape", "Backspace"],
                     "description": "Key to press",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",
@@ -1876,13 +1959,18 @@ let toolDefs: [[String: Any]] = [
         "inputSchema": [
             "type": "object",
             "properties": [
+                "browser": [
+                    "type": "string",
+                    "enum": ["chrome", "zen"],
+                    "description": "Which browser to clean up: \"chrome\" (default) or \"zen\". In Zen, closes the tabs Deskhand opened there and releases the tabs it took over with browser_use_tab.",
+                ],
                 "session_id": [
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 128,
                     "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
                 ],
-            ] as [String: Any],
+            ],
         ],
         "annotations": [
             "title": "Close all agent tabs",
@@ -1917,9 +2005,13 @@ let toolDefs: [[String: Any]] = [
                     "type": "string",
                     "description": "Absolute URL to load in the tab",
                 ],
+                "changes_only": [
+                    "type": "boolean",
+                    "description": "Requires return_state=true. Return only what changed on the page since this caller last saw it (added, changed and removed elements) instead of the full list. The first look at a page, and one where most of it changed, is a full list and says why.",
+                ],
                 "return_state": [
                     "type": "boolean",
-                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+                    "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. An element keeps its number until the result reports it gone; after navigating to a different page, take a new browser_snapshot. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
                 ],
                 "wait_for_selector": [
                     "type": "string",

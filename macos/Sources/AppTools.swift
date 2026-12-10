@@ -233,7 +233,8 @@ func toolGetAppState(_ args: [String: Any]) -> String {
         let target = Registry.targetPid
         Registry.reset()
         Registry.targetPid = target
-        let walk = OutlineWalk(maxDepth: maxDepth, budget: walkBudget, offscreen: (args["offscreen"] as? Bool) ?? false)
+        let walk = OutlineWalk(maxDepth: maxDepth, budget: walkBudget, offscreen: (args["offscreen"] as? Bool) ?? false,
+                               query: filterQuery.isEmpty ? nil : filterQuery)
         var narrowed = false
         for (i, w) in windows {
             let title = axString(w, kAXTitleAttribute as String) ?? "<untitled>"
@@ -322,7 +323,6 @@ let queryWalkElements = 5000
 /// `filter_app_state`. A walk that ran out of budget is reported as an
 /// incomplete search, never as a definitive empty result.
 func filterAppState(_ lines: [String], query: String, limit: Int, incomplete: Bool, skippedOffscreen: Bool) -> String {
-    let needle = query.lowercased()
     let budgetMarker = { (line: String) in line.hasPrefix("… element budget reached") }
     let context = { (line: String) in line.hasPrefix("── ") || (line.hasPrefix("… ") && !budgetMarker(line)) }
     var count = 0
@@ -330,7 +330,7 @@ func filterAppState(_ lines: [String], query: String, limit: Int, incomplete: Bo
     for line in lines {
         if context(line) {
             shown.append(line)
-        } else if !budgetMarker(line), line.lowercased().contains(needle) {
+        } else if !budgetMarker(line), textMatches(line, query) {
             count += 1
             if count <= limit { shown.append(line) }
         }
@@ -561,11 +561,31 @@ func toolTypeText(_ args: [String: Any]) -> String {
     {
         return "error: cannot type: \(refusal)"
     }
+    // Keys land wherever focus is, which may not be the field element_id
+    // named (or, without one, may be a password field).
+    if let refusal = refuseFocusedSecureFieldInput(pid: pid) { return refusal }
+    // A field that exposes its value (and is not a password field) can be
+    // read back cheaply; a mismatch is reported, not failed, since autocorrect
+    // and formatters legitimately change what arrives.
+    let readable = element.flatMap { el -> AXUIElement? in
+        guard let role = axString(el, kAXRoleAttribute as String),
+              !isSecureField(role: role, subrole: axString(el, kAXSubroleAttribute as String))
+        else { return nil }
+        return el
+    }
+    let before = readable.flatMap(fieldText)
     withKeyboardFocus(pid: pid, window: element.flatMap { axElement($0, kAXWindowAttribute as String) },
                       keys: text.count) {
         typeText(text, pid: pid)
     }
-    return "typed \(text.count) characters"
+    var result = "typed \(text.count) characters"
+    if let readable, before != nil {
+        usleep(80_000)
+        if let warning = typedTextWarning(typed: text, before: before, after: fieldText(readable)) {
+            result += "\n\(warning)"
+        }
+    }
+    return result
 }
 
 func toolPressKey(_ args: [String: Any]) -> String {

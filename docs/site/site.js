@@ -155,10 +155,10 @@ function initFeatureTabs(root) {
 }
 
 // ---- tools palette ----
-// The static HTML lists all 55 tools in #tool-grid, grouped by area, with each
+// The static HTML lists all 56 tools in #tool-grid, grouped by area, with each
 // tool's one-line description and example call in data attributes. This turns the
 // panel into a command palette: a search box (combobox) over a results listbox,
-// area tiles (#tool-filter), a detail pane, and "Show all 55" for the full list.
+// area tiles (#tool-filter), a detail pane, and "Show all 56" for the full list.
 // Until it has finished, the palette keeps its no-script look (CSS keys the
 // search UI on .is-enhanced, added last).
 
@@ -372,7 +372,7 @@ function initPalette(root) {
     });
   }
 
-  // "Show all 55": the full list, names only; a name picks that tool above.
+  // "Show all 56": the full list, names only; a name picks that tool above.
   if (all && more) {
     more.addEventListener('click', () => {
       const open = all.hidden;
@@ -586,6 +586,167 @@ function initTerminal(root) {
   observer.observe(term);
 }
 
+// ---- depth: scroll parallax, pointer tilt in the hero, and the nav state ----
+// Every [data-depth] element is offset by how far its section sits from the middle
+// of the viewport: a positive depth lags behind the scroll (it reads as further
+// away), a negative one runs ahead (nearer). Inside #hero-shots, [data-tilt] adds a
+// small shift toward the pointer, more for nearer layers. <html> gets --sy (the
+// scroll offset, for the fixed sky) and .is-scrolled. With reduced motion nothing is offset, and a change of that
+// setting clears or restores the offsets live.
+
+function initDepth(root) {
+  const html = root.documentElement;
+  const query = motionQuery();
+  const reduce = () => !!(query && query.matches);
+  const raf = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+  if (!raf) return;
+
+  const items = Array.from(root.querySelectorAll('[data-depth]')).map((el) => ({
+    el,
+    depth: parseFloat(el.getAttribute('data-depth')) || 0,
+    tilt: parseFloat(el.getAttribute('data-tilt')) || 0,
+    host: el.closest('section, footer') || el.parentElement,
+  }));
+  const stage = root.querySelector('#hero-shots');
+  let mx = 0;
+  let my = 0;
+  let tx = 0;
+  let ty = 0;
+  let queued = false;
+
+  function clear() {
+    items.forEach(({ el }) => {
+      el.style.removeProperty('--px');
+      el.style.removeProperty('--py');
+    });
+    html.style.removeProperty('--sy');
+  }
+
+  function frame() {
+    queued = false;
+    // Read everything first (scroll, viewport, every host box), then write, so
+    // the loop never forces a layout between its own style changes.
+    const y = window.scrollY || html.scrollTop || 0;
+    const reduced = reduce();
+    const vh = window.innerHeight || html.clientHeight;
+    const scale = window.innerWidth < 700 ? 0.5 : 1; // less travel on small screens
+    const boxes = new Map();
+    if (!reduced) items.forEach((item) => {
+      if (!boxes.has(item.host)) boxes.set(item.host, item.host.getBoundingClientRect());
+    });
+
+    html.classList.toggle('is-scrolled', y > 24);
+    if (reduced) return;
+    html.style.setProperty('--sy', y.toFixed(0));
+    // ease the pointer so the tilt glides instead of snapping
+    mx += (tx - mx) * 0.12;
+    my += (ty - my) * 0.12;
+    items.forEach((item) => {
+      const r = boxes.get(item.host);
+      if (r.bottom < -vh || r.top > vh * 2) return; // far off screen: leave it be
+      const offset = r.top + Math.min(r.height, vh) / 2 - vh / 2;
+      const py = -offset * item.depth * scale;
+      const px = item.tilt ? mx * item.tilt : 0;
+      const pyt = item.tilt ? py + my * item.tilt * 0.6 : py;
+      item.el.style.setProperty('--px', `${px.toFixed(1)}px`);
+      item.el.style.setProperty('--py', `${pyt.toFixed(1)}px`);
+    });
+    if (Math.abs(tx - mx) > 0.002 || Math.abs(ty - my) > 0.002) queue();
+  }
+
+  function queue() {
+    if (queued) return;
+    queued = true;
+    raf(frame);
+  }
+
+  window.addEventListener('scroll', queue, { passive: true });
+  window.addEventListener('resize', queue, { passive: true });
+  if (stage && window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
+    const hero = stage.closest('section') || stage;
+    hero.addEventListener('pointermove', (event) => {
+      tx = (event.clientX / window.innerWidth) * 2 - 1;
+      ty = (event.clientY / window.innerHeight) * 2 - 1;
+      queue();
+    }, { passive: true });
+    hero.addEventListener('pointerleave', () => {
+      tx = 0;
+      ty = 0;
+      queue();
+    }, { passive: true });
+  }
+  onQueryChange(query, () => {
+    if (reduce()) clear();
+    queue();
+  });
+  queue();
+}
+
+// ---- recordings and the hero film: started by script, never with reduced motion, always pausable ----
+// The <video> elements carry no autoplay and keep their native controls, so with
+// script off nothing moves unless the visitor presses play. Here, when reduced
+// motion is off, the controls give way to one Pause / Play button per figure
+// (.vid-toggle), and each video plays while it is on screen. A visitor's pause
+// sticks: scrolling back does not restart it. With reduced motion nothing plays
+// on its own, the native controls stay and the button is hidden. The button's
+// data-name ("the film") names what it controls in its aria-label. The hero film
+// has preload="none": its files load only when it first plays.
+
+function initVideos(root) {
+  const toggles = Array.from(root.querySelectorAll('.vid-toggle'));
+  // Save-Data: nothing plays on its own; the poster stays until Play
+  const saveData = !!(navigator.connection && navigator.connection.saveData);
+  const groups = toggles.map((button) => {
+    const figure = button.closest('figure');
+    const name = button.getAttribute('data-name') || 'the recordings';
+    return { button, name, bar: button.parentElement, videos: figure ? Array.from(figure.querySelectorAll('video')) : [], paused: saveData };
+  }).filter((g) => g.videos.length);
+  if (!groups.length) return;
+  const query = motionQuery();
+  const reduce = () => !!(query && query.matches);
+  const visible = new Set();
+  const play = (v) => {
+    const p = v.play();
+    if (p && p.catch) p.catch(() => { /* playback refused: the poster stays */ });
+  };
+
+  function sync(g) {
+    const auto = !reduce();
+    g.bar.hidden = !auto;
+    g.videos.forEach((v) => {
+      v.controls = !auto;
+      if (!auto) return;
+      if (g.paused || !visible.has(v)) v.pause();
+      else play(v);
+    });
+    g.button.setAttribute('data-paused', g.paused ? 'true' : 'false');
+    g.button.textContent = g.paused ? 'Play' : 'Pause';
+    g.button.setAttribute('aria-label', (g.paused ? 'Play ' : 'Pause ') + g.name);
+  }
+
+  groups.forEach((g) => {
+    g.button.addEventListener('click', () => {
+      g.paused = !g.paused;
+      sync(g);
+    });
+  });
+
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) visible.add(entry.target);
+        else visible.delete(entry.target);
+      });
+      groups.forEach(sync);
+    }, { threshold: 0.25 });
+    groups.forEach((g) => g.videos.forEach((v) => observer.observe(v)));
+  } else {
+    groups.forEach((g) => g.videos.forEach((v) => visible.add(v)));
+  }
+  onQueryChange(query, () => groups.forEach(sync));
+  groups.forEach(sync);
+}
+
 // ---- print ----
 // Closed <details> do not print their content in every browser, so open them all
 // for printing and put them back afterwards.
@@ -607,7 +768,7 @@ function initPrint(root) {
 
 function init() {
   const root = document.documentElement;
-  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initPalette, initReveals, initCounters, initTerminal, initPrint];
+  const steps = [initTheme, initCopyButtons, initTabs, initFeatureTabs, initPalette, initReveals, initCounters, initTerminal, initDepth, initVideos, initPrint];
   steps.forEach((step) => {
     try { step(step === initTheme ? root : document); } catch (e) { /* one feature failing must not stop the rest */ }
   });

@@ -1,11 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2563eb"/>
-      <stop offset="1" stop-color="#7c3aed"/>
-    </linearGradient>
-  </defs>
-  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#g)"/>
-  <path d="M47 24 L47 82 L60 70 L69 90 L78 86 L69 66 L86 66 Z" fill="#ffffff" stroke="#1e1b4b" stroke-opacity="0.25" stroke-width="2" stroke-linejoin="round"/>
-  <rect x="30" y="96" width="68" height="9" rx="4.5" fill="#ffffff" fill-opacity="0.9"/>
+  <!-- Deskhand: your window in front, the agent's window behind it, lit. -->
+  <rect x="6" y="6" width="116" height="116" rx="30" fill="#141b36"/>
+  <rect x="6.5" y="6.5" width="115" height="115" rx="29.5" fill="none" stroke="#ffffff" stroke-opacity="0.1"/>
+  <rect x="44" y="24" width="60" height="50" rx="10" fill="#ffb547"/>
+  <rect x="24" y="48" width="62" height="54" rx="10" fill="#141b36" stroke="#e9ecf7" stroke-width="8"/>
+  <path d="M28 66h54" stroke="#e9ecf7" stroke-width="6"/>
 </svg>

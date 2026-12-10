@@ -45,7 +45,7 @@ use serde_json::{Value, json};
 use platform::outline::OcrMode;
 use platform::{Desktop, DesktopError, Point, ScrollDirection, StateOptions};
 
-const SERVER_NAME: &str = "mt-desktop";
+const SERVER_NAME: &str = "deskhand";
 const SERVER_TITLE: &str = "Deskhand";
 const SERVER_WEBSITE: &str = "https://github.com/all3n2601/deskhand-mcp";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1021,7 +1021,7 @@ const QUERY_WALK_ELEMENTS: usize = 5000;
 /// context. A walk that stopped at its element budget is reported as an
 /// incomplete search, never as a definitive empty result.
 fn filter_app_state(outline: &str, query: &str, limit: usize) -> String {
-    let needle = query.trim().to_lowercase();
+    let needle = query.trim();
     if needle.is_empty() {
         return outline.to_string();
     }
@@ -1049,7 +1049,7 @@ fn filter_app_state(outline: &str, query: &str, limit: usize) -> String {
     for line in body.iter().copied() {
         if context(line) {
             shown.push(line);
-        } else if !budget_marker(line) && line.to_lowercase().contains(&needle) {
+        } else if !budget_marker(line) && crate::platform::outline::text_matches(line, needle) {
             count += 1;
             if count <= limit {
                 shown.push(line);
@@ -1162,7 +1162,7 @@ fn read_app_state(
     options: StateOptions,
     query: Option<&str>,
 ) -> Result<String, DesktopError> {
-    let query = query.filter(|query| !query.trim().is_empty());
+    let query = query.map(str::trim).filter(|query| !query.is_empty());
     let walk = match query {
         Some(_) => StateOptions {
             max_elements: QUERY_WALK_ELEMENTS,
@@ -1170,7 +1170,7 @@ fn read_app_state(
         },
         None => options,
     };
-    let outline = desktop.get_app_state(app, &walk)?;
+    let outline = desktop.get_app_state(app, &walk, query)?;
     *LAST_READ
         .lock()
         .unwrap_or_else(|poison| poison.into_inner()) = Some(LastRead {
@@ -1669,6 +1669,12 @@ fn run_desktop_tool(
             }
             desktop.select_text(element, start, length)?
         }
+        "read_text" => {
+            let plan = deep::plan_read_text(args).map_err(DesktopError::new)?;
+            let element = element_id(&plan.id)?;
+            let page = desktop.read_text(element, plan.offset, plan.max_chars)?;
+            deep::read_text_report(&plan.id, &page.role, page.total, plan.offset, &page.text)
+        }
         "screenshot" => {
             let max_width = arg_i64(args, "max_width")
                 .unwrap_or(capture::DEFAULT_MAX_WIDTH as i64)
@@ -1986,7 +1992,7 @@ mod tests {
         .ok()
         .expect("initialize succeeds");
         assert_eq!(result["protocolVersion"], json!("2025-06-18"));
-        assert_eq!(result["serverInfo"]["name"], json!("mt-desktop"));
+        assert_eq!(result["serverInfo"]["name"], json!("deskhand"));
         assert_eq!(result["serverInfo"]["title"], json!("Deskhand"));
         assert!(
             result["instructions"]
@@ -2010,6 +2016,13 @@ mod tests {
         /// When set, `read_value` returns this instead of the stored field.
         forced_read: Option<String>,
         hide_values: bool,
+        /// The query each read was given.
+        queries: Vec<Option<String>>,
+        /// A document whose text is the outline's one element, printed the
+        /// way the real backends print a value.
+        document: Option<String>,
+        /// Elements that are password fields.
+        passwords: Vec<u32>,
     }
 
     impl crate::platform::Desktop for FakeDesktop {
@@ -2020,9 +2033,17 @@ mod tests {
             &mut self,
             app: &str,
             options: &crate::platform::StateOptions,
+            query: Option<&str>,
         ) -> crate::platform::Result<String> {
             self.reads += 1;
             self.walked = options.max_elements;
+            self.queries.push(query.map(str::to_string));
+            if let Some(document) = &self.document {
+                return Ok(format!(
+                    "{app} [fake] pid=1\n\n── window 0: \"Notes\"\n  [e3] Document{}",
+                    crate::platform::outline::name_and_value("", Some(document), false, query)
+                ));
+            }
             if let Some(last) = self.outlines.last() {
                 return Ok(self.outlines.get(self.reads - 1).unwrap_or(last).clone());
             }
@@ -2091,6 +2112,23 @@ mod tests {
             _: Option<usize>,
         ) -> crate::platform::Result<String> {
             Ok("selected".into())
+        }
+        fn read_text(
+            &mut self,
+            element: u32,
+            offset: usize,
+            max: usize,
+        ) -> crate::platform::Result<crate::platform::TextPage> {
+            if self.passwords.contains(&element) {
+                return Err(crate::platform::outline::password_read_refusal(element));
+            }
+            let held = self.held.get(&element).cloned().unwrap_or_default();
+            let (text, total) = crate::platform::outline::text_page(&held, offset, max);
+            Ok(crate::platform::TextPage {
+                role: "Edit".into(),
+                total,
+                text,
+            })
         }
         fn resolve_pid(&mut self, _: &str) -> crate::platform::Result<u32> {
             Ok(1)
@@ -2545,6 +2583,161 @@ mod tests {
             &mut desktop,
         );
         assert_eq!(code_of(&blank), "invalid_arguments");
+    }
+
+    /// 307 characters with "native Deskhand binary" starting at character 196.
+    fn long_document() -> String {
+        "Lorem ipsum dolor sit amet. ".repeat(7)
+            + "native Deskhand binary"
+            + &" filler".repeat(12)
+            + "tail."
+    }
+
+    #[test]
+    fn read_app_state_passes_query_to_backend() {
+        let _hold = hold_last_read();
+        let mut desktop = FakeDesktop::default();
+        call(
+            "get_app_state",
+            json!({ "app": "Fake", "query": "  Save " }),
+            &mut desktop,
+        );
+        call("get_app_state", json!({ "app": "Fake" }), &mut desktop);
+        call(
+            "get_app_state",
+            json!({ "app": "Fake", "query": "   " }),
+            &mut desktop,
+        );
+        assert_eq!(desktop.queries, [Some("Save".to_string()), None, None]);
+
+        // The filter finds text past the display limit: the backend printed
+        // an excerpt around it.
+        let mut desktop = FakeDesktop {
+            document: Some(long_document()),
+            ..FakeDesktop::default()
+        };
+        let found = text_of(&call(
+            "get_app_state",
+            json!({ "app": "Fake", "query": "native deskhand BINARY" }),
+            &mut desktop,
+        ));
+        assert!(
+            found.contains("filter: \"native deskhand BINARY\" — 1 matching element"),
+            "{found}"
+        );
+        assert!(found.contains("[e3] Document = \"…"), "{found}");
+        assert!(found.contains("native Deskhand binary"), "{found}");
+    }
+
+    #[test]
+    fn wait_for_state_matches_text_past_display_limit() {
+        let _hold = hold_last_read();
+        let mut desktop = FakeDesktop {
+            document: Some(long_document().replace("Deskhand binary", "Deskhand\nbinary")),
+            ..FakeDesktop::default()
+        };
+        let met = text_of(&call(
+            "wait_for_state",
+            json!({ "app": "Fake", "query": "deskhand binary", "timeout_ms": 100 }),
+            &mut desktop,
+        ));
+        assert!(met.starts_with("condition met after "), "{met}");
+        assert!(met.contains("native Deskhand binary"), "{met}");
+        assert_eq!(desktop.queries, [Some("deskhand binary".to_string())]);
+    }
+
+    #[test]
+    fn read_text_pages_a_long_field() {
+        let mut desktop = FakeDesktop::default();
+        let text = "abcdefghij".repeat(2500);
+        desktop.held.insert(3, text.clone());
+        let reads = desktop.reads;
+
+        let first = call("read_text", json!({ "element_id": "e3" }), &mut desktop);
+        assert_eq!(first["isError"], json!(false));
+        assert_eq!(
+            text_of(&first),
+            format!(
+                "e3 Edit: 25000 characters\n\n{}\n\n… truncated: showing characters 0–20000 of 25000; continue with offset=20000",
+                &text[..20_000]
+            )
+        );
+        let rest = call(
+            "read_text",
+            json!({ "element_id": "e3", "offset": 20000 }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&rest),
+            format!("e3 Edit: 25000 characters\n\n{}", &text[20_000..])
+        );
+        let middle = call(
+            "read_text",
+            json!({ "element_id": "e3", "offset": 5, "max_chars": 10 }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&middle),
+            "e3 Edit: 25000 characters\n\nfghijabcde\n\n… truncated: showing characters 5–15 of 25000; continue with offset=15"
+        );
+        let past = call(
+            "read_text",
+            json!({ "element_id": "e3", "offset": 30000 }),
+            &mut desktop,
+        );
+        assert_eq!(
+            text_of(&past),
+            "e3 Edit: 25000 characters\n\n(offset 30000 is past the end of the text)"
+        );
+        desktop.held.insert(4, String::new());
+        let empty = call("read_text", json!({ "element_id": "e4" }), &mut desktop);
+        assert_eq!(text_of(&empty), "e4 Edit: 0 characters");
+        // Characters, not bytes.
+        desktop.held.insert(5, "héllo wörld".into());
+        let accented = call(
+            "read_text",
+            json!({ "element_id": "e5", "offset": 1, "max_chars": 4 }),
+            &mut desktop,
+        );
+        assert!(
+            text_of(&accented).contains("\n\néllo\n\n… truncated: showing characters 1–5 of 11"),
+            "{}",
+            text_of(&accented)
+        );
+
+        for bad in [
+            json!({ "element_id": "e3", "offset": -1 }),
+            json!({ "element_id": "e3", "offset": "10" }),
+            json!({ "element_id": "e3", "max_chars": 0 }),
+            json!({ "element_id": "e3", "max_chars": 200001 }),
+            json!({}),
+        ] {
+            let refused = call("read_text", bad.clone(), &mut desktop);
+            assert_eq!(code_of(&refused), "invalid_arguments", "{bad}: {refused}");
+        }
+        assert_eq!(
+            desktop.reads, reads,
+            "read_text does not read the app again"
+        );
+        assert!(!super::STATEFUL_ACTIONS.contains(&"read_text"));
+    }
+
+    #[test]
+    fn read_text_refuses_password_fields() {
+        let mut desktop = FakeDesktop {
+            passwords: vec![6],
+            ..FakeDesktop::default()
+        };
+        desktop.held.insert(6, "hunter2-SECRET".into());
+        let refused = call("read_text", json!({ "element_id": "e6" }), &mut desktop);
+        let text = text_of(&refused);
+        assert_eq!(refused["isError"], json!(true));
+        assert_eq!(
+            text,
+            "error: unsupported: e6 is a password field, and read_text never reads one"
+        );
+        assert!(!text.contains("hunter2"), "{text}");
+        assert_eq!(code_of(&refused), "unsupported");
     }
 
     fn player(play: &str, mute: &str) -> String {

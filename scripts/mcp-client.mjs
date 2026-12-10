@@ -18,8 +18,9 @@ export class McpServer {
     return server;
   }
 
-  constructor(binary, env) {
-    this.child = spawn(binary, [], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+  // `spawnChild` is for tests, which hand in a fake process.
+  constructor(binary, env, spawnChild = spawn) {
+    this.child = spawnChild(binary, [], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
     this.nextId = 1;
     this.pending = new Map();
     this.stderr = "";
@@ -45,6 +46,11 @@ export class McpServer {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        // Tell the server too, so an abandoned call does not run (or keep
+        // others queued behind it) after the caller has given up on it.
+        if (this.child.stdin.writable !== false) {
+          this.notify("notifications/cancelled", { requestId: id, reason: "timeout" });
+        }
         reject(new Error(`${method} timed out after ${timeoutMs} ms`));
       }, timeoutMs);
       this.pending.set(id, {

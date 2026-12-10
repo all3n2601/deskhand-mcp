@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/all3n2601/deskhand-mcp">
-    <img alt="Deskhand MCP" height="128" src="./.github/resources/banner.png?v=1">
+    <img alt="Deskhand MCP" height="128" src="./.github/resources/banner.png?v=2">
     <h1 align="center">Deskhand MCP</h1>
   </a>
 </p>
@@ -29,7 +29,7 @@ It is an [MCP](https://modelcontextprotocol.io) server for coding agents (Claude
 </p>
 
 <p align="center">
-  <img alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." src="docs/site/img/capture-textedit.png" width="720">
+  <img alt="A TextEdit window holding one line: Deskhand wrote this line into a window you were not looking at." src=".github/resources/capture-textedit.png" width="720">
   <br>
   <sub>A real capture, not an illustration: a TextEdit window Deskhand wrote into while it was in the background.</sub>
 </p>
@@ -50,7 +50,7 @@ Deskhand MCP (Deskhand for short; the repository and package name are `deskhand-
 - [Benchmarks](#benchmarks)
 - [Working alongside you](#working-alongside-you)
 - [Apps and sites the agent may use](#apps-and-sites-the-agent-may-use)
-- [Tools](#tools-55)
+- [Tools](#tools-56)
 - [Known problems](#known-problems)
 - [Environment flags](#environment-flags)
 - [Build, test and repository layout](#build-test-and-repository-layout)
@@ -70,7 +70,7 @@ Ask your agent in plain language:
 
 > Close every tab you opened and leave mine alone.
 
-Behind those prompts the agent uses the tools in [Tools](#tools-55): `get_app_state` to read an app, element ids to act on it, `edit_text` to enter text and check it landed, `browser_read` and `browser_form_snapshot` with `browser_fill` for pages and forms, and `browser_request_credentials` so a password never passes through the conversation.
+Behind those prompts the agent uses the tools in [Tools](#tools-56): `get_app_state` to read an app, element ids to act on it, `edit_text` to enter text and check it landed, `browser_read` and `browser_form_snapshot` with `browser_fill` for pages and forms, and `browser_request_credentials` so a password never passes through the conversation.
 
 ## How Deskhand is different
 
@@ -86,7 +86,7 @@ These are properties of Deskhand that were checked in this repository and on a M
 | **Verified edits** | `edit_text` reads the value back, so the agent knows the text landed. | `appended to e3 via accessibility; verified: value is now "hello  world"`. |
 | **Machine-readable errors** | Every result carries `structuredContent` with an `error_code`, so an agent branches on a code instead of parsing prose. | `policy_blocked`, `foreground_required`, `not_found`. |
 | **One shared runtime for many sessions** | A per-user broker serves every agent session from one worker and one browser bridge, and stays up between sessions. Agent tabs stay until the session lease ends (15 minutes by default, `COMPUTER_USE_SESSION_LEASE_SECS`; `0` exits after a few seconds). | The broker suite passes: multiplexing, id isolation, cancellation isolation, worker restart, session isolation, disconnect cancellation, idle shutdown, and the lease. |
-| **The same tools on every platform** | Switch machines without relearning the tool list. | `scripts/check-tool-parity.mjs` passes: 55 tools, identical in order, text and schema, with 4 macOS-only tools left out of the Windows and Linux list. |
+| **The same tools on every platform** | Switch machines without relearning the tool list. | `scripts/check-tool-parity.mjs` passes: 56 tools, identical in order, text and schema, with 4 macOS-only tools left out of the Windows and Linux list. |
 | **A health check that names the fault** | When something is wrong, `deskhand doctor` says what, instead of leaving you to guess. | It prints permissions, bridge state, extension capabilities and versions, and native hosts as JSON. |
 
 ### Compare it yourself
@@ -182,9 +182,11 @@ The agent reads an app's accessibility tree, and every control gets an element i
 The `browser_*` tools drive your real, signed-in browsers over native messaging. Chrome is the default; pass `browser: "zen"` for the Firefox add-on, which is built and tested on Zen (macOS). Other Firefox builds are untested.
 
 - **Chrome:** download `deskhand-chrome-extension.zip` from the [latest release](https://github.com/all3n2601/deskhand-mcp/releases/latest), unzip it and load it as an unpacked extension, then run `npx -y deskhand-mcp install-native-host`. From a checkout: load `chrome-extension/` instead, then run `deskhand install-native-host` (or `sh chrome-extension/install.sh`; `COMPUTER_USE_PATH` points it at the binary).
-- **Zen (Firefox):** run `npx -y deskhand-mcp install-native-host`, then install the Mozilla-signed add-on [deskhand-zen-0.11.0.xpi](firefox-extension/signed/deskhand-zen-0.11.0.xpi): download it and drag it into Zen, or open it with File ▸ Open File. It is signed as an unlisted add-on, so it survives Zen restarts. Mozilla signs each version number once: after changing `firefox-extension/`, bump the version in its `manifest.json` and sign again with `npx web-ext sign --channel=unlisted --source-dir firefox-extension --artifacts-dir /tmp/zen-signed --ignore-files 'signed/**' '*.test.mjs' PRIVACY.md`, copy the `.xpi` into `firefox-extension/signed/` (needs an addons.mozilla.org API key in `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`). For development, loading `firefox-extension/manifest.json` from `about:debugging#/runtime/this-firefox` still works, as a temporary add-on that disappears on restart. `scripts/zen-signed.test.mjs` fails CI if the signed file no longer matches the source, and the release workflow attaches it to each release.
+- **Zen (Firefox):** run `npx -y deskhand-mcp install-native-host`, then install the Mozilla-signed add-on [deskhand-zen-0.11.1.xpi](firefox-extension/signed/deskhand-zen-0.11.1.xpi): download it and drag it into Zen, or open it with File ▸ Open File. It is signed as an unlisted add-on, so it survives Zen restarts. Mozilla signs each version number once: after changing `firefox-extension/`, bump the version in its `manifest.json` and sign again with `npx web-ext sign --channel=unlisted --source-dir firefox-extension --artifacts-dir /tmp/zen-signed --ignore-files 'signed/**' '*.test.mjs' PRIVACY.md`, copy the `.xpi` into `firefox-extension/signed/` (needs an addons.mozilla.org API key in `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`). For development, loading `firefox-extension/manifest.json` from `about:debugging#/runtime/this-firefox` still works, as a temporary add-on that disappears on restart. `scripts/zen-signed.test.mjs` fails CI if the signed file no longer matches the source, and the release workflow attaches it to each release.
 
-The agent works in its own tabs and leaves yours alone unless you hand one over with `browser_use_tab`. Tabs Zen has unloaded are listed and marked as unreadable until you open them (seen live in `browser_list_tabs`).
+The agent works in its own tabs and leaves yours alone unless you hand one over with `browser_use_tab`. Tabs Zen has unloaded are listed as unloaded: the agent's own tabs, and any tab you hand over with `browser_use_tab`, are loaded again in the background when it needs them; your other tabs stay asleep. A tab one of the agent's clicks opens becomes the agent's, and if Zen selects it, your tab is put back in front. `browser_open_tab` and `browser_navigate` answer once the new document is there, and `return_state` and `wait_for_selector` work as in Chrome. `browser_fill` fills ARIA comboboxes in Zen with page events. `browser_screenshot`, `browser_hover`, `browser_select_option` and `browser_close_all_tabs` take `browser: "zen"`. `browser_handle_dialog` and `browser_page_errors` stay Chrome-only.
+
+In both browsers a `browser_snapshot` number stays with its element until the element is gone, so the agent need not read the page again after every action. `changes_only: true`, on `browser_snapshot` or with `return_state`, returns only what was added, changed or removed since the last snapshot, and `expect_label` on `browser_click`, `browser_hover` and `browser_select_option` refuses, doing nothing, when the numbered element now reads something else. See [Stable numbers, change lists and `expect_label`](docs/browser-tools.md#stable-numbers-change-lists-and-expect_label).
 
 The install steps were not re-run from scratch for this README; both extensions were already installed and connected. More detail: [docs/browser-tools.md](docs/browser-tools.md).
 
@@ -217,7 +219,7 @@ These are loopback, local-page numbers: they show what Deskhand itself adds, not
 
 ### What it costs to have it loaded
 
-`tools/list` returns 55 tools, about 21K tokens of schema. Set `COMPUTER_USE_BROWSER=0` to hide the `browser_*` tools if you only need desktop apps.
+`tools/list` returns 56 tools, about 22K tokens of schema. Set `COMPUTER_USE_BROWSER=0` to hide the `browser_*` tools if you only need desktop apps.
 
 ### Real browser, real page (Zen)
 
@@ -241,7 +243,7 @@ What passed in tests, and what did not run, is in [docs/verification.md](docs/ve
 
 Coordinate actions given without an `app` are delivered to the window under that point. Observed live: `click` at (400, 400) with no `app` returned `clicked at (400, 400) in background`, so aim coordinates carefully, or pass `app`. A drag that leaves its source window is refused, with an error telling the caller what to pass (`PointerTools.swift:236`).
 
-**Windows and Linux.** The Rust server builds and its 212 unit tests pass on this Mac, but it was not run against a Windows or Linux desktop, so how well it works alongside you there is unverified here. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer; see [docs/reliability.md](docs/reliability.md) and [docs/deep-tools.md](docs/deep-tools.md).
+**Windows and Linux.** The Rust server builds and its 222 unit tests pass on this Mac, but it was not run against a Windows or Linux desktop, so how well it works alongside you there is unverified here. The source says Windows UI Automation patterns avoid the pointer where they apply, and that Linux pointer input moves the real pointer; see [docs/reliability.md](docs/reliability.md) and [docs/deep-tools.md](docs/deep-tools.md).
 
 ### Strict background-only mode
 
@@ -263,13 +265,13 @@ Put a `policy.json` in the support directory, or point `COMPUTER_USE_POLICY` at 
 - `ask` and the site rules exist in the source (`Policy.swift`) and are documented in the policy header; they were not exercised in this verification run.
 - This is a guard rail for an agent that follows its instructions, not a sandbox: a coordinate click lands wherever it points, and a whole-display screenshot shows every window.
 
-## Tools (55)
+## Tools (56)
 
-macOS lists 55 tools. The Rust server lists 51: `manage_window`, `menu_action`, `file_picker_state` and `file_picker_choose` are macOS only. Both lists were read from `tools/list` of the built binaries.
+macOS lists 56 tools. The Rust server lists 52: `manage_window`, `menu_action`, `file_picker_state` and `file_picker_choose` are macOS only. Both lists were read from `tools/list` of the built binaries.
 
 | Area | Tools |
 | ---- | ----- |
-| See | `list_apps`, `get_app_state`, `observe_app`, `list_windows`, `get_media_state`, `screenshot`, `zoom`, `list_displays`, `wait_for_state` |
+| See | `list_apps`, `get_app_state`, `read_text`, `observe_app`, `list_windows`, `get_media_state`, `screenshot`, `zoom`, `list_displays`, `wait_for_state` |
 | Act | `open_app`, `open_resource`, `click`, `right_click`, `hover`, `drag`, `scroll`, `type_text`, `set_value`, `edit_text`, `select_text`, `press_key`, `manage_window`, `media_control`, `menu_action`, `activate_app`, `wait`, `run_steps` |
 | Clipboard | `clipboard_read`, `clipboard_write` |
 | Browser | `browser_open_tab`, `browser_list_tabs`, `browser_use_tab`, `browser_release_tab`, `browser_select_tab`, `browser_close_tab`, `browser_close_all_tabs`, `browser_preserve_tab`, `browser_navigate`, `browser_snapshot`, `browser_form_snapshot`, `browser_read`, `browser_screenshot`, `browser_click`, `browser_select_option`, `browser_hover`, `browser_handle_dialog`, `browser_page_errors`, `browser_type`, `browser_fill`, `browser_upload_file`, `browser_press_key`, `browser_frames`, `browser_request_credentials` |

@@ -5,30 +5,63 @@
 const HOST = "dev.deskhand.zen";
 let port = null;
 let retry = null;
+/** Consecutive links that dropped before carrying anything; sets the backoff. */
+let failures = 0;
+/** What the last link did, for the server's doctor report. */
+const link = { connectedAt: 0, lastDisconnect: null, lastError: null, connects: 0 };
+// The first retries are quick, so a restarted or re-elected server is picked
+// up within a second or two. Each attempt starts a native host process, so
+// with no Deskhand server running they slow down to one every RETRY_MAX_MS,
+// which stays under the server's wait for a link (ZenCaptureBridge.swift).
+const RETRY_MIN_MS = 500;
+const RETRY_MAX_MS = 4_000;
+/** A link that lasted this long reached a server: the next drop retries quickly. */
+const STABLE_LINK_MS = 3_000;
 
 function connect() {
   if (port) return;
-  try {
-    const next = browser.runtime.connectNative(HOST);
-    port = next;
-    next.onMessage.addListener((message) => void handle(message, next));
-    next.onDisconnect.addListener(() => {
-      if (port !== next) return;
-      port = null;
-      void cleanupAllGlows();
-      scheduleReconnect();
-    });
-  } catch {
-    scheduleReconnect();
+  if (retry !== null) {
+    clearTimeout(retry);
+    retry = null;
   }
+  let next;
+  try {
+    next = browser.runtime.connectNative(HOST);
+  } catch (error) {
+    link.lastError = String(error && error.message ? error.message : error);
+    scheduleReconnect();
+    return;
+  }
+  port = next;
+  link.connectedAt = Date.now();
+  link.connects += 1;
+  next.onMessage.addListener((message) => {
+    failures = 0;
+    void handle(message, next);
+  });
+  next.onDisconnect.addListener((disconnected) => {
+    if (port !== next) return;
+    port = null;
+    const error = (disconnected && disconnected.error) || browser.runtime.lastError;
+    link.lastDisconnect = Date.now();
+    link.lastError = error && error.message ? error.message : null;
+    if (Date.now() - link.connectedAt >= STABLE_LINK_MS) failures = 0;
+    void cleanupAllGlows();
+    // No manifest for the host, or not allowed for this add-on: retrying in
+    // seconds cannot help. The minute alarm notices a later install.
+    if (/not found|no such native application|forbidden|not allowed/i.test(link.lastError || "")) return;
+    scheduleReconnect();
+  });
 }
 
 function scheduleReconnect() {
   if (retry !== null) return;
+  const delay = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** failures);
+  failures += 1;
   retry = setTimeout(() => {
     retry = null;
     connect();
-  }, 2000);
+  }, delay);
 }
 
 async function activePage() {
@@ -48,6 +81,7 @@ async function showCaptureGlow(tabId, token) {
   glowLeases.set(tabId, { token, expiresAt: Date.now() + GLOW_TTL_MS });
   try {
     await browser.tabs.executeScript(tabId, {
+      runAt: "document_end",
       code: `(() => {
         const id = ${JSON.stringify(GLOW_ID)};
         const token = ${JSON.stringify(token)};
@@ -82,6 +116,7 @@ async function hideCaptureGlow(tabId, token = null) {
   if (token !== null && lease && lease.token !== token) return false;
   glowLeases.delete(tabId);
   const results = await browser.tabs.executeScript(tabId, {
+    runAt: "document_end",
     code: `(() => {
       const glow = document.getElementById(${JSON.stringify(GLOW_ID)});
       if (!glow || !(${JSON.stringify(token)} === null || glow.dataset.deskhandLease === ${JSON.stringify(token)})) return false;
@@ -152,32 +187,63 @@ async function send(tabId, method, params) {
 }
 
 /** `send` for one frame, so the shared readers run inside it. */
-const frameTransport = (frameId) => (tabId, method, params) => evaluateIn(tabId, frameId, method, params);
+const frameTransport = (frameId) => {
+  const transport = (tabId, method, params) => evaluateIn(tabId, frameId, method, params);
+  transport.trustedInput = true;
+  return transport;
+};
+
+const sleep = (ms) => new Promise((resume) => setTimeout(resume, ms));
+/** How long a page reader waits for a navigation to put a document in place. */
+const NAVIGATION_GRACE_MS = 5_000;
 
 async function evaluateIn(tabId, frameId, method, params) {
-  if (method !== "Runtime.evaluate") throw new Error(`${method} is not available in Zen`);
+  if (method !== "Runtime.evaluate") return emulateInput(tabId, frameId, method, params);
   const unreadable = "Zen does not let extensions read this page (a Zen, add-on or store page)";
-  const target = frameId === undefined ? {} : { frameId };
-  let results;
-  try {
-    results = await browser.tabs.executeScript(tabId, { code: params.expression, ...target });
-  } catch (error) {
-    const message = error && error.message ? error.message : String(error);
-    if (/missing host permission|cannot access|privileged/i.test(message)) throw new Error(unreadable);
-    // Firefox reports most failures as one generic message, so check whether
-    // any script runs here to say which side failed.
-    const probe = await browser.tabs.executeScript(tabId, { code: "1", ...target }).then(
-      (answer) => Array.isArray(answer) && answer[0] === 1, () => false);
-    throw new Error(probe
-      ? `the page reader failed in Zen (scripts do run in this tab): ${message}`
-      : `Zen would not run a script in this tab: ${message}`);
+  // Firefox's default, document_idle, holds every script until the page's
+  // last image, ad or long poll finishes, or a second passes: about a second
+  // per call on most real sites. The DOM is complete at document_end.
+  const target = frameId === undefined ? { runAt: "document_end" } : { frameId, runAt: "document_end" };
+  const deadline = Date.now() + NAVIGATION_GRACE_MS;
+  // Between a navigation starting and the new document existing, Firefox
+  // answers with no result or a host-permission error, which would read as a
+  // page Zen protects. While the tab is loading, wait for the document instead.
+  const loading = async () => {
+    try { return (await browser.tabs.get(tabId)).status === "loading"; } catch { return false; }
+  };
+  while (true) {
+    let results;
+    try {
+      results = await browser.tabs.executeScript(tabId, { code: params.expression, ...target });
+    } catch (error) {
+      const message = error && error.message ? error.message : String(error);
+      if (/missing host permission|cannot access|privileged|no window matching|frame not found/i.test(message)) {
+        if (Date.now() < deadline && await loading()) { await sleep(100); continue; }
+        if (await loading()) throw new Error("the page is still loading in Zen — retry in a moment");
+        throw new Error(unreadable);
+      }
+      // Firefox reports most failures as one generic message, so check whether
+      // any script runs here to say which side failed.
+      const probe = await browser.tabs.executeScript(tabId, { code: "1", ...target }).then(
+        (answer) => Array.isArray(answer) && answer[0] === 1, () => false);
+      throw new Error(probe
+        ? `the page reader failed in Zen (scripts do run in this tab): ${message}`
+        : `Zen would not run a script in this tab: ${message}`);
+    }
+    if (Array.isArray(results) && results.length > 0) return { result: { value: results[0] } };
+    // Zen's own pages answer with no frame result instead of refusing; so does
+    // a tab between documents.
+    if (Date.now() < deadline && await loading()) { await sleep(100); continue; }
+    if (await loading()) throw new Error("the page is still loading in Zen — retry in a moment");
+    throw new Error(unreadable);
   }
-  // Zen's own pages answer with no frame result instead of refusing.
-  if (!Array.isArray(results) || results.length === 0) throw new Error(unreadable);
-  return { result: { value: results[0] } };
 }
 
-/** The tab a page reader targets, after the user's site rules allow it. */
+/**
+ * The tab a page reader targets, after the user's site rules allow it. Zen
+ * unloads idle tabs; one Deskhand opened or was told to drive is loaded again
+ * in the background, but the user's other tabs are left asleep.
+ */
 async function readableTab(params) {
   const tabId = params.tabId;
   if (!Number.isInteger(tabId)) throw new Error("missing tabId");
@@ -187,12 +253,85 @@ async function readableTab(params) {
   } catch {
     throw new Error(`no Zen tab ${tabId} — list Zen's tabs again`);
   }
-  // Zen restores tabs lazily and unloads idle ones; neither runs scripts.
-  if (tab.discarded) {
-    throw new Error(`Zen tab ${tabId} is unloaded (asleep), so it cannot be read until the user opens it`);
-  }
   allowSite(tab.url || "", params.sites);
+  if (tab.discarded && params.wake !== false) {
+    if (!(await drivenTab(tabId))) {
+      throw new Error(`Zen tab ${tabId} is unloaded (asleep). Take it over with browser_use_tab to load it `
+        + "in the background, or ask the user to open it");
+    }
+    tab = await wakeTab(tabId);
+    allowSite(tab.url || "", params.sites);
+  }
   return tab;
+}
+
+/** Load an unloaded tab in the background and wait for its document. */
+async function wakeTab(tabId) {
+  const loaded = navigationSettled(tabId);
+  await browser.tabs.reload(tabId);
+  await loaded;
+  const tab = await browser.tabs.get(tabId);
+  if (tab.discarded) {
+    throw new Error(`Zen did not load unloaded tab ${tabId} in the background — ask the user to open it`);
+  }
+  return tab;
+}
+
+/**
+ * Resolves when the tab's top-level document next reaches DOMContentLoaded (or
+ * a same-document navigation lands, or the load fails), or after `budgetMs`.
+ * Start it before the navigation so its events cannot be missed; `tabId` may
+ * be a promise, for a tab that is being created, and events that arrive
+ * before it resolves still count.
+ */
+function navigationSettled(tabId, budgetMs = 10_000, url = null) {
+  const nav = browser.webNavigation;
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let target = Number.isInteger(tabId) ? tabId : null;
+    const early = [];
+    let finished = false;
+    const consider = (details, status, same) => {
+      if (details.tabId !== target || details.frameId !== 0) return;
+      // The old document's own pushState or hash change is not this navigation.
+      if (same && url !== null && details.url !== url) return;
+      if (status === "failed" && /2152398850|NS_BINDING_ABORTED/.test(String(details.error))) {
+        // Firefox aborts and restarts a load before committing it. An abort
+        // that leaves the tab idle is a download, an empty response or a
+        // stop instead: say so rather than wait out the budget.
+        setTimeout(() => {
+          browser.tabs.get(target).then((tab) => {
+            if (tab.status !== "loading") finish({ status: "stopped" });
+          }, () => finish({ status: "failed", error: "the tab closed" }));
+        }, 750);
+        return;
+      }
+      finish({ status, ...(details.error ? { error: details.error } : {}) });
+    };
+    const events = [
+      [nav.onDOMContentLoaded, "loaded", false], [nav.onReferenceFragmentUpdated, "loaded", true],
+      [nav.onHistoryStateUpdated, "loaded", true], [nav.onErrorOccurred, "failed", false],
+    ];
+    const listeners = events.map(([event, status, same]) => {
+      const listener = (details) => (target === null ? early.push([details, status, same]) : consider(details, status, same));
+      event.addListener(listener);
+      return [event, listener];
+    });
+    const timer = setTimeout(() => finish({ status: "timeout" }), budgetMs);
+    if (target === null) {
+      Promise.resolve(tabId).then((id) => {
+        target = id;
+        for (const [details, status, same] of early.splice(0)) consider(details, status, same);
+      }, () => finish({ status: "failed", error: "the tab was not created" }));
+    }
+    function finish(outcome) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      for (const [event, listener] of listeners) event.removeListener(listener);
+      resolve({ ...outcome, elapsedMs: Date.now() - started });
+    }
+  });
 }
 
 /** Refuse a URL the user's site rules block, or would ask about. */
@@ -212,43 +351,107 @@ function allowSite(url, rules) {
 // Deskhand does it.
 
 const AGENT_TABS_KEY = "zenAgentTabs";
-
-async function agentTabs() {
-  const stored = await browser.storage.session.get(AGENT_TABS_KEY);
-  return (stored && stored[AGENT_TABS_KEY]) || [];
-}
-
-async function setAgentTabs(tabIds) {
-  await browser.storage.session.set({ [AGENT_TABS_KEY]: tabIds });
-}
-
 // The user's tabs Deskhand was told to drive (browser_use_tab). Like Chrome, an
 // adopted tab may be navigated, but closing it only hands it back.
 const ADOPTED_TABS_KEY = "zenAdoptedTabs";
 
-async function adoptedTabs() {
-  const stored = await browser.storage.session.get(ADOPTED_TABS_KEY);
-  return (stored && stored[ADOPTED_TABS_KEY]) || [];
+async function storedList(key) {
+  const stored = await browser.storage.session.get(key);
+  return (stored && stored[key]) || [];
 }
 
-async function setAdoptedTabs(tabIds) {
-  await browser.storage.session.set({ [ADOPTED_TABS_KEY]: tabIds });
+const agentTabs = () => storedList(AGENT_TABS_KEY);
+const adoptedTabs = () => storedList(ADOPTED_TABS_KEY);
+
+// Commands run concurrently and so do tab events, and each change to a list is
+// a read then a write: run them one at a time so none is lost.
+let listWrites = Promise.resolve();
+function updateList(key, change) {
+  const next = listWrites.then(async () => {
+    const list = await storedList(key);
+    const changed = change(list);
+    await browser.storage.session.set({ [key]: changed });
+    return changed;
+  });
+  listWrites = next.catch(() => {});
+  return next;
 }
+
+// Which MCP session (session_id) each driven tab belongs to, so one task's
+// browser_close_all_tabs leaves another task's tabs alone, as in Chrome.
+const TAB_SESSIONS_KEY = "zenTabSessions";
+const DEFAULT_SESSION = JSON.stringify(["", ""]);
+// Chrome scopes tabs by MCP process (clientId) and then by session_id; so does Zen.
+const sessionOf = (params) => JSON.stringify([
+  typeof params.clientId === "string" ? params.clientId : "",
+  typeof params.sessionId === "string" ? params.sessionId : "",
+]);
+async function tabSessions() {
+  const stored = await browser.storage.session.get(TAB_SESSIONS_KEY);
+  return (stored && stored[TAB_SESSIONS_KEY]) || {};
+}
+function setTabSession(tabId, session) {
+  return updateList(TAB_SESSIONS_KEY, (map) => {
+    const next = { ...(Array.isArray(map) ? {} : map) };
+    if (session === null) delete next[tabId]; else next[tabId] = session;
+    return next;
+  });
+}
+
+const addAgentTab = async (tabId, session = DEFAULT_SESSION) => {
+  // The session first: a close_all in between then sees no tab rather than an
+  // agent tab with no owner.
+  await setTabSession(tabId, session);
+  await updateList(AGENT_TABS_KEY, (list) => (list.includes(tabId) ? list : [...list, tabId]));
+};
+const forgetTab = async (tabId) => {
+  await updateList(AGENT_TABS_KEY, (list) => list.filter((id) => id !== tabId));
+  await updateList(ADOPTED_TABS_KEY, (list) => list.filter((id) => id !== tabId));
+  await setTabSession(tabId, null);
+};
+
+/** Whether Deskhand opened the tab or was told to drive it. */
+async function drivenTab(tabId) {
+  return (await agentTabs()).includes(tabId) || (await adoptedTabs()).includes(tabId);
+}
+
+// A tab a page Deskhand opened opens by itself (window.open, a redirect to a
+// new tab) is Deskhand's too, in the same session, so it can be read,
+// navigated and closed. Tabs opened from the user's own tabs, adopted ones
+// included, stay the user's unless Deskhand's own click opened them.
+browser.tabs.onCreated.addListener((tab) => {
+  if (typeof tab.id !== "number" || typeof tab.openerTabId !== "number") return;
+  void (async () => {
+    if (!(await agentTabs()).includes(tab.openerTabId)) return;
+    // A tab opened from an agent tab the user is looking at is the user's:
+    // they middle-clicked or chose "Open Link in New Tab".
+    const opener = await browser.tabs.get(tab.openerTabId).catch(() => null);
+    if (!opener || opener.active) return;
+    const session = (await tabSessions())[tab.openerTabId];
+    await addAgentTab(tab.id, typeof session === "string" ? session : DEFAULT_SESSION);
+  })().catch(() => {});
+});
+browser.tabs.onRemoved.addListener((tabId) => { void forgetTab(tabId).catch(() => {}); });
 
 async function useZenTab(params) {
-  const tab = await readableTab(params);
-  const driven = await adoptedTabs();
-  if (driven.includes(tab.id) || (await agentTabs()).includes(tab.id)) {
-    return { tabId: tab.id, title: tab.title, url: tab.url, adopted: false };
+  const tab = await readableTab({ ...params, wake: false });
+  const asleep = tab.discarded === true;
+  if (await drivenTab(tab.id)) {
+    const current = asleep ? await wakeTab(tab.id) : tab;
+    return { tabId: current.id, title: current.title, url: current.url, adopted: false, ...(asleep ? { woken: true } : {}) };
   }
-  await setAdoptedTabs([...driven, tab.id]);
-  return { tabId: tab.id, title: tab.title, url: tab.url, adopted: true };
+  // Taking a tab over is the user's go-ahead to load it if Zen unloaded it.
+  // Wake it first, so a tab that will not load is not left adopted.
+  const current = asleep ? await wakeTab(tab.id) : tab;
+  await setTabSession(tab.id, sessionOf(params));
+  await updateList(ADOPTED_TABS_KEY, (list) => (list.includes(tab.id) ? list : [...list, tab.id]));
+  return { tabId: current.id, title: current.title, url: current.url, adopted: true, ...(asleep ? { woken: true } : {}) };
 }
 
 async function releaseZenTab(params) {
-  const driven = await adoptedTabs();
-  if (!driven.includes(params.tabId)) throw new Error(`Deskhand is not driving Zen tab ${params.tabId}`);
-  await setAdoptedTabs(driven.filter((tabId) => tabId !== params.tabId));
+  if (!(await adoptedTabs()).includes(params.tabId)) throw new Error(`Deskhand is not driving Zen tab ${params.tabId}`);
+  await updateList(ADOPTED_TABS_KEY, (list) => list.filter((tabId) => tabId !== params.tabId));
+  await setTabSession(params.tabId, null);
   return { released: params.tabId };
 }
 
@@ -265,46 +468,267 @@ async function withGlow(tabId, action) {
 async function openZenTab(params) {
   const url = params.url || "about:blank";
   allowSite(url, params.sites);
-  const tab = await browser.tabs.create({ url, active: false });
-  await setAgentTabs([...(await agentTabs()), tab.id]);
-  return { tabId: tab.id, url };
+  const creating = browser.tabs.create({ url, active: false });
+  // Answer once the page has a document, so the next read sees it rather than
+  // an empty tab; a slow page is still usable before its images finish.
+  const settled = url === "about:blank" ? null : navigationSettled(creating.then((created) => created.id));
+  const tab = await creating;
+  await addAgentTab(tab.id, sessionOf(params));
+  const navigation = settled ? await settled : null;
+  return { tabId: tab.id, url, ...(navigation ? { navigation } : {}) };
 }
 
 async function navigateZenTab(params) {
   if (!Number.isInteger(params.tabId)) throw new Error("missing tabId");
   if (typeof params.url !== "string" || !params.url) throw new Error("missing url");
-  if (!(await agentTabs()).includes(params.tabId) && !(await adoptedTabs()).includes(params.tabId)) {
+  if (!(await drivenTab(params.tabId))) {
     throw new Error(`Zen tab ${params.tabId} is the user's: Deskhand only navigates tabs Deskhand opened in Zen, `
       + "or the user's tabs taken over with browser_use_tab — open one with browser_open_tab");
   }
   allowSite(params.url, params.sites);
+  const settled = navigationSettled(params.tabId, 10_000, params.url);
   await browser.tabs.update(params.tabId, { url: params.url });
-  return { tabId: params.tabId, url: params.url };
+  const navigation = await settled;
+  return { tabId: params.tabId, url: params.url, navigation };
 }
+
+/** How long a click waits to see whether it opened a tab. */
+const OPENED_TAB_WAIT_MS = 250;
+const OPENED_LINK_TAB_WAIT_MS = 1_500;
 
 /**
  * A click as page events. Zen extensions cannot send real mouse input, so the
  * shared target lookup and event sequence run without the Chrome real-input
- * attempt; pages that ignore untrusted events will not respond.
+ * attempt; pages that ignore untrusted events will not respond. A tab the click
+ * opens becomes Deskhand's, and Zen's selected tab is put back so the user's
+ * view does not jump to it.
  */
 async function clickZenElement(params) {
+  if (params.index === undefined && params.expectLabel !== undefined) throw new Error("expect_label needs an index from browser_snapshot");
   if (params.index === undefined && (params.x !== undefined || params.y !== undefined)) {
     throw new Error("Zen clicks need an index from browser_snapshot: a click at coordinates needs real mouse input, which Zen extensions cannot send");
   }
   if (!Number.isInteger(params.index) || params.index < 0) throw new Error("index must be an element index from browser_snapshot");
   const tab = await readableTab(params);
   return withGlow(tab.id, async () => {
-    const found = await evaluateValue(tab.id, CLICK_TARGET_JS(params.index), "click failed");
+    const found = await evaluateValue(tab.id, CLICK_TARGET_JS(params.index, params.expectLabel), "click failed");
     // The lookup arms a real-input probe for Chrome; Zen never sends real input.
     await evaluateValue(tab.id, CLICK_PROBE_JS(true), "click failed").catch(() => {});
     if (!found.ok) throw new Error(found.reason || "click failed");
-    const fired = await evaluateValue(tab.id, CLICK_EVENTS_JS(params.index), "click failed");
-    if (!fired.ok) throw new Error(fired.reason || "click failed");
+    const [selected] = await browser.tabs.query({ active: true, windowId: tab.windowId });
+    const opened = [];
+    const onCreated = (created) => { if (created.openerTabId === tab.id) opened.push(created); };
+    browser.tabs.onCreated.addListener(onCreated);
+    try {
+      const fired = await evaluateValue(tab.id, CLICK_EVENTS_JS(params.index), "click failed");
+      if (!fired.ok) throw new Error(fired.reason || "click failed");
+      const until = Date.now() + (found.href ? OPENED_LINK_TAB_WAIT_MS : OPENED_TAB_WAIT_MS);
+      while (!opened.length && Date.now() < until) await sleep(50);
+    } finally {
+      browser.tabs.onCreated.removeListener(onCreated);
+    }
+    const session = (await tabSessions())[tab.id];
+    for (const created of opened) await addAgentTab(created.id, typeof session === "string" ? session : sessionOf(params));
+    // Zen selects a link's new tab a moment after creating it, so watch for
+    // that before putting the user's tab back in front.
+    let restoredSelection = false;
+    if (opened.length && selected && typeof selected.id === "number" && !opened.some((created) => created.id === selected.id)) {
+      const until = Date.now() + OPENED_TAB_WAIT_MS;
+      while (Date.now() < until) {
+        const [now] = await browser.tabs.query({ active: true, windowId: tab.windowId });
+        if (now && now.id !== selected.id && opened.some((created) => created.id === now.id)) {
+          restoredSelection = await browser.tabs.update(selected.id, { active: true }).then(() => true, () => false);
+          break;
+        }
+        await sleep(25);
+      }
+    }
     return {
       ok: true, tag: found.tag, href: found.href, x: found.x, y: found.y, route: "page-events",
       why: "Zen extensions cannot send real mouse input", target: describeTarget(params.index, found),
+      ...(opened.length ? { openedTabIds: opened.map((created) => created.id), restoredSelection } : {}),
     };
   });
+}
+
+async function hoverZenElement(params) {
+  if (!Number.isInteger(params.index) || params.index < 0) throw new Error("index must be an element index from browser_snapshot");
+  const tab = await readableTab(params);
+  return withGlow(tab.id, async () => {
+    const found = await evaluateValue(tab.id, CLICK_TARGET_JS(params.index, params.expectLabel), "hover failed");
+    await evaluateValue(tab.id, CLICK_PROBE_JS(true), "hover failed").catch(() => {});
+    if (!found.ok) throw new Error(found.reason || "hover failed");
+    const fired = await evaluateValue(tab.id, HOVER_EVENTS_JS(params.index), "hover failed");
+    if (!fired.ok) throw new Error(fired.reason || "hover failed");
+    return {
+      hovered: true, x: found.x, y: found.y, route: "page-events",
+      why: "Zen extensions cannot send real mouse input", target: describeTarget(params.index, found),
+    };
+  });
+}
+
+async function selectZenOption(params) {
+  const tab = await readableTab(params);
+  return withGlow(tab.id, () => selectOption(tab.id, params.index, params.values, params.expectLabel));
+}
+
+/** Any tab, background ones included: tabs.captureTab renders it on demand. */
+async function screenshotZenTab(params) {
+  const tab = await readableTab(params);
+  const dataUrl = await browser.tabs.captureTab(tab.id, { format: "png" });
+  const match = /^data:image\/png;base64,(.+)$/s.exec(dataUrl || "");
+  if (!match) throw new Error("Zen returned no image for this tab");
+  const size = await evaluateValue(tab.id, "({ width: innerWidth, height: innerHeight })", "could not measure the page").catch(() => ({}));
+  return { data: match[1], cssWidth: size.width || 0, cssHeight: size.height || 0, title: tab.title || "", url: tab.url || "" };
+}
+
+/**
+ * Close every tab this session opened in Zen and hand back every tab it drove.
+ * Another session's tabs are left alone.
+ */
+async function closeAllZenTabs(params) {
+  const session = sessionOf(params);
+  const sessions = await tabSessions();
+  const mine = (tabId) => (typeof sessions[tabId] === "string" ? sessions[tabId] : DEFAULT_SESSION) === session;
+  const opened = (await agentTabs()).filter(mine);
+  const driven = (await adoptedTabs()).filter(mine);
+  let closed = 0;
+  const warnings = [];
+  for (const tabId of opened) {
+    try {
+      await browser.tabs.remove(tabId);
+      closed += 1;
+    } catch (error) {
+      warnings.push(`tab ${tabId}: ${error && error.message ? error.message : error}`);
+    }
+    await forgetTab(tabId);
+  }
+  for (const tabId of driven) await forgetTab(tabId);
+  return { browser: "zen", closed, released: driven.length, warnings };
+}
+
+// ── page events in place of DevTools input ──────────────────────────────────
+//
+// The shared form engine opens and picks combobox options with the DevTools
+// Input domain. Zen has none, so those calls become page events at the same
+// point, and text goes in through the editor (a trusted input event in
+// Firefox), the way browser_type inserts it.
+
+const ZEN_INPUT_JS = (method, params) => `(() => {
+  const method = ${JSON.stringify(method)};
+  const p = ${JSON.stringify(params)};
+  const dom = (${pageDomInPage.toString()})();
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  if (method === "Input.insertText") {
+    const el = active;
+    if (!el || el === document.body || el === document.documentElement) return { ok: false, reason: "nothing editable is focused" };
+    if (document.execCommand("insertText", false, p.text)) return { ok: true };
+    if (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") return { ok: false, reason: "the focused element did not take the text" };
+    const proto = el.tagName === "INPUT" ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? el.value.length;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, el.value.slice(0, start) + p.text + el.value.slice(end));
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: p.text }));
+    return { ok: true };
+  }
+  if (method === "Input.dispatchKeyEvent") {
+    const type = p.type === "keyUp" ? "keyup" : "keydown";
+    (active || document.body).dispatchEvent(new KeyboardEvent(type, {
+      key: p.key, code: p.code, keyCode: p.windowsVirtualKeyCode, which: p.windowsVirtualKeyCode,
+      bubbles: true, cancelable: true, composed: true,
+    }));
+    return { ok: true };
+  }
+  const el = dom.hit(p.x, p.y);
+  if (!el) return { ok: false, reason: "nothing is drawn at that point" };
+  const base = { bubbles: true, cancelable: true, composed: true, view: window, clientX: p.x, clientY: p.y, button: 0 };
+  const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1 };
+  const fire = (Type, type, init) => el.dispatchEvent(new Type(type, { ...base, ...init }));
+  if (p.type === "mouseMoved") {
+    fire(PointerEvent, "pointerover", { ...pointer, buttons: 0 });
+    fire(MouseEvent, "mouseover", { buttons: 0 });
+    fire(PointerEvent, "pointermove", { ...pointer, buttons: 0 });
+    fire(MouseEvent, "mousemove", { buttons: 0 });
+  } else if (p.type === "mousePressed") {
+    const down = fire(PointerEvent, "pointerdown", { ...pointer, buttons: 1, pressure: 0.5 });
+    // A real press focuses what it lands on unless the page cancels it.
+    if (down && fire(MouseEvent, "mousedown", { buttons: 1, detail: 1 })) {
+      const focusable = el.closest("input,textarea,select,button,a[href],[tabindex],[contenteditable=''],[contenteditable=true]");
+      if (focusable && focusable !== active) focusable.focus?.();
+    }
+  } else if (p.type === "mouseReleased") {
+    fire(PointerEvent, "pointerup", { ...pointer, buttons: 0 });
+    fire(MouseEvent, "mouseup", { buttons: 0, detail: 1 });
+    fire(PointerEvent, "click", { ...pointer, buttons: 0, detail: 1 });
+  }
+  return { ok: true };
+})()`;
+
+async function emulateInput(tabId, frameId, method, params) {
+  if (!["Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText"].includes(method)) {
+    throw new Error(`${method} is not available in Zen`);
+  }
+  const { result } = await evaluateIn(tabId, frameId, "Runtime.evaluate", { expression: ZEN_INPUT_JS(method, params) });
+  if (!result.value || result.value.ok !== true) throw new Error((result.value && result.value.reason) || `${method} failed in Zen`);
+  return {};
+}
+
+// The form engine fills comboboxes only through a transport that answers the
+// Input domain; Zen's answers it with the page events above.
+send.trustedInput = true;
+
+// ── return_state, as Chrome returns it ──────────────────────────────────────
+
+/** Poll for a visible selector match, like Chrome's waitForReadiness. */
+async function waitForZenReadiness(p) {
+  validateReadiness(p);
+  const start = Date.now();
+  const deadline = start + (p.waitTimeoutMs ?? 8000);
+  const outcome = (status, extra = {}) => ({
+    status, condition: "visible_selector", selector: p.waitForSelector, elapsedMs: Date.now() - start, ...extra,
+  });
+  const expression = `(${visibleSelectorInPage.toString()})(${JSON.stringify(p.waitForSelector)}, ${isElementVisibleInPage.toString()}, (${pageDomInPage.toString()})())`;
+  while (true) {
+    // The action may have navigated: recheck the site rules on every look.
+    const tab = await readableTab({ ...p, wake: false });
+    let value;
+    try {
+      value = (await send(tab.id, "Runtime.evaluate", { expression })).result.value;
+    } catch (error) {
+      if (Date.now() >= deadline) return outcome("error", { error: error.message || "evaluate failed" });
+      await sleep(Math.min(100, deadline - Date.now()));
+      continue;
+    }
+    if (value && value.error) return outcome("error", { error: value.error });
+    if (value && value.met === true) return outcome("met");
+    if (Date.now() >= deadline) return outcome("timeout", value && value.frames ? { frames: value.frames } : {});
+    await sleep(Math.min(100, deadline - Date.now()));
+  }
+}
+
+/** Navigation settling is only a heuristic; a complete tab says nothing about SPAs. */
+async function settleZenTab(tabId, pauseMs = 350, loadBudgetMs = 8000) {
+  const start = Date.now();
+  await sleep(pauseMs);
+  const deadline = Date.now() + loadBudgetMs;
+  while (true) {
+    const tab = await browser.tabs.get(tabId);
+    if (tab.status !== "loading") return { status: "not_requested", condition: "document_load", elapsedMs: Date.now() - start };
+    if (Date.now() >= deadline) return { status: "timeout", condition: "document_load", elapsedMs: Date.now() - start };
+    await sleep(Math.min(150, deadline - Date.now()));
+  }
+}
+
+/** Attach the page as it stands after an action, when return_state asks for it. */
+async function withZenState(p, result) {
+  if (p.returnState !== true) return result;
+  const tabId = Number.isInteger(result && result.tabId) ? result.tabId : p.tabId;
+  const readiness = p.waitForSelector !== undefined
+    ? await waitForZenReadiness({ ...p, tabId })
+    : await settleZenTab(tabId);
+  const tab = await readableTab({ ...p, tabId, wake: false });
+  return { ...result, readiness, snapshot: await snapshot(tab.id, { changesOnly: p.changesOnly === true, caller: await callerKey(sessionOf(p)) }) };
 }
 
 // Files arrive base64 in chunks, because native messaging caps each message
@@ -492,7 +916,7 @@ async function closeZenTab(params) {
     throw new Error(`Zen tab ${params.tabId} is the user's: Deskhand only closes tabs Deskhand opened in Zen`);
   }
   await browser.tabs.remove(params.tabId);
-  await setAgentTabs(opened.filter((tabId) => tabId !== params.tabId));
+  await forgetTab(params.tabId);
   return { closed: params.tabId };
 }
 
@@ -619,22 +1043,36 @@ async function listZenTabs() {
   };
 }
 
+/** Commands that change the page: they take return_state and wait_for_selector. */
+const ACTIONS = new Set(["open_tab", "navigate", "click", "press", "type", "fill", "hover", "select_option", "upload_file"]);
+
 async function handle(message, replyPort) {
   const id = message && message.id;
-  const params = (message && message.params) || {};
+  // As in Chrome, a null argument means absent.
+  const params = Object.fromEntries(Object.entries((message && message.params) || {}).filter(([, value]) => value !== null));
+  const command = message && message.command;
   try {
+    // Refuse a malformed wait before an action has side effects.
+    if (ACTIONS.has(command) || command === "snapshot" || command === "form_snapshot") validateReadiness(params, ACTIONS.has(command));
     let result;
-    switch (message && message.command) {
+    switch (command) {
       case "ping":
         result = {
           pong: true,
           browser: "zen",
           version: browser.runtime.getManifest().version,
-          capabilities: ["glow-leases-v1", "startup-reconciliation-v1", "indicator-cleanup-v1", "page-read-v1", "page-act-v1"],
+          capabilities: [
+            "glow-leases-v1", "startup-reconciliation-v1", "indicator-cleanup-v1", "page-read-v1", "page-act-v1",
+            "return-state-v1", "combobox-events-v1", "wake-tabs-v1", "tab-screenshot-v1", "hover-select-v1", "close-all-v1",
+          ],
+          link: { connects: link.connects, connectedForMs: Date.now() - link.connectedAt },
         };
         break;
       case "screenshot":
         result = await captureActivePage(`capture-${id}-${Date.now()}`);
+        break;
+      case "screenshot_tab":
+        result = await screenshotZenTab(params);
         break;
       case "list_tabs":
         result = await listZenTabs();
@@ -646,12 +1084,23 @@ async function handle(message, replyPort) {
       }
       case "snapshot": {
         const tab = await readableTab(params);
-        result = await snapshot(tab.id, { offset: params.offset ?? 0, limit: params.limit ?? 250 });
+        const readiness = params.waitForSelector !== undefined ? await waitForZenReadiness({ ...params, tabId: tab.id }) : undefined;
+        result = await snapshot(tab.id, {
+          offset: params.offset ?? 0, limit: params.limit ?? 250,
+          changesOnly: params.changesOnly === true, caller: await callerKey(sessionOf(params)),
+        });
+        if (readiness) result = { ...result, readiness };
         break;
       }
-      case "form_snapshot":
+      case "form_snapshot": {
+        // As in Chrome: wait for the selector, read the form, and with
+        // return_state add the page snapshot.
+        const readiness = params.waitForSelector !== undefined ? await waitForZenReadiness(params) : undefined;
         result = await zenFormSnapshot(params);
+        if (readiness) result = { ...result, readiness };
+        if (params.returnState === true) result = { ...result, snapshot: await snapshot((await readableTab({ ...params, wake: false })).id, { caller: await callerKey(sessionOf(params)) }) };
         break;
+      }
       case "open_tab":
         result = await openZenTab(params);
         break;
@@ -661,8 +1110,17 @@ async function handle(message, replyPort) {
       case "close_tab":
         result = await closeZenTab(params);
         break;
+      case "close_all_tabs":
+        result = await closeAllZenTabs(params);
+        break;
       case "click":
         result = await clickZenElement(params);
+        break;
+      case "hover":
+        result = await hoverZenElement(params);
+        break;
+      case "select_option":
+        result = await selectZenOption(params);
         break;
       case "request_credentials": {
         const tab = await readableTab(params);
@@ -694,7 +1152,13 @@ async function handle(message, replyPort) {
         result = await typeZenText(params);
         break;
       default:
-        throw new Error(`unknown command: ${message && message.command}`);
+        throw new Error(`unknown command: ${command}`);
+    }
+    // A state failure must not turn a completed action into an error.
+    if (ACTIONS.has(command) && params.returnState === true) {
+      result = await withZenState(params, result).catch((error) => ({
+        ...result, readiness: { status: "error", condition: "document_load", elapsedMs: 0, error: error.message || String(error) },
+      }));
     }
     replyPort.postMessage({ id, ok: true, result });
   } catch (error) {

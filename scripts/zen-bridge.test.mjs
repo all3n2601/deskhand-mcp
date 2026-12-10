@@ -185,7 +185,8 @@ try {
   response = await request(14, "tools/call", { name: "browser_read", arguments: { browser: "zen", tab_id: 9, session_id: "task-1" } });
   assert.match(text(response), /tab 9 says hello/, "a session-scoped Zen read does not need Chrome");
   const read = current.received.find((message) => message.command === "read");
-  assert.deepEqual(read.params, { tabId: 11, query: "hello" }, "Zen gets the same read parameters as Chrome");
+  const { clientId: _c, sessionId: _s, ...readParams } = read.params;
+  assert.deepEqual(readParams, { tabId: 11, query: "hello" }, "Zen gets the same read parameters as Chrome");
   // A second MCP server is an RPC peer: it must reach Zen through the owner.
   const peer = spawn(binary, [], { env: environment, stdio: ["pipe", "pipe", "pipe"] });
   const peerReplies = new Map();
@@ -254,7 +255,8 @@ try {
   });
   assert.match(text(response), /^filled 1 field\(s\) in tab 9/);
   const fill = current.received.find((message) => message.command === "fill");
-  assert.deepEqual(fill.params, { tabId: 9, snapshotId: "s1", entries: [{ index: 0, value: "a@b.test" }] });
+  const { clientId: _fc, sessionId: _fs, ...fillParams } = fill.params;
+  assert.deepEqual(fillParams, { tabId: 9, snapshotId: "s1", entries: [{ index: 0, value: "a@b.test" }] });
   response = await request(24, "tools/call", { name: "browser_frames", arguments: { browser: "zen", tab_id: 9 } });
   assert.equal(text(response), [
     "frames: 1 in https://example.test/",
