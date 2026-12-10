@@ -6,10 +6,12 @@ How a version gets to npm, the MCP Registry and the releases page. Two buttons d
 | -------- | --------- | ---- |
 | `prepare-release.yml` | You dispatch it with a `version` | Bumps the version everywhere, signs the Zen add-on, runs the fast checks, pushes `release/v<version>` and opens the pull request `chore(release): <version>`. |
 | `release.yml` | You dispatch it with a `version`, after the PR is merged | Builds every binary on GitHub's runners, creates the draft release, uploads the assets, smoke-tests them, publishes the release, then publishes to npm and the MCP Registry. |
-| `publish-mcp.yml` | Dispatched by `release.yml` (or by you, see below) | Publishes `deskhand-mcp` to npm with trusted publishing (skipped if that version is already there), then registers the version with the MCP Registry through GitHub OIDC. |
+| `publish-mcp.yml` | Dispatched by `release.yml`, or by you, see below. It also runs on a `v*` tag pushed by a person | Publishes `deskhand-mcp` to npm with trusted publishing (skipped if that version is already there), then registers the version with the MCP Registry through GitHub OIDC. |
 | `build-release.yml` | Called by the two above and by `release-assets.yml` | Builds the macOS universal, Windows and Linux (x64, arm64) binaries, the Chrome zip, the Zen `.xpi` and `zen-updates.json`. |
 | `release-assets.yml` | You dispatch it, against an existing release | Re-uploads the built assets and rewrites `SHA256SUMS.txt`. |
 | `ci.yml` | Every pull request | The required checks. |
+
+The tag that Release creates by publishing the draft is made with `GITHUB_TOKEN`, and events from that token do not start other workflows. That is why Release dispatches `publish-mcp.yml` itself and watches that run.
 
 ## Steps
 
@@ -41,11 +43,11 @@ How a version gets to npm, the MCP Registry and the releases page. Two buttons d
 
 ## If something goes wrong
 
-- **Either workflow failed part-way.** Run it again with the same version. Re-running is safe: the signature is skipped when a matching signed `.xpi` exists, the branch and PR are updated rather than duplicated, a draft release is resumed, and npm is skipped when the version is already there.
+- **Either workflow failed part-way.** Run it again with the same version, unless the GitHub release is already published (see the next item). Re-running is safe: the signature is skipped when a matching signed `.xpi` exists, the branch and PR are updated rather than duplicated, a draft release is resumed, and npm is skipped when the version is already there.
 - **The release was published but npm or the MCP Registry failed.** A fresh Release run is refused ("already published"). Instead, open that Release run and choose "Re-run failed jobs", or run `gh workflow run publish-mcp.yml -f version=X.Y.Z`. If `mcp-publisher publish` says the version already exists in the registry, that part is done.
 - **The pull request's required checks stay pending.** Checks dispatched by a workflow may not count towards the branch protection. Close and reopen the PR to run `ci.yml` as a pull request event.
 - **Zen does not update itself.** Zen checks `https://github.com/all3n2601/deskhand-mcp/releases/latest/download/zen-updates.json` (add-on id `deskhand-zen@all3n2601.github.io`). If Zen will not follow GitHub's redirect to the asset, host `zen-updates.json` on GitHub Pages and set `ZEN_UPDATE_URL` in `scripts/release-version.mjs` to it. A version that is already installed keeps its old URL, so install the next one by hand once.
-- **A tag was pushed before the assets were uploaded.** The launcher downloads from the release, so `npx deskhand-mcp` fails until the assets exist. Re-run Release, or dispatch `release-assets.yml`.
+- **A tag was pushed before the assets were uploaded.** The launcher downloads from the release, so `npx deskhand-mcp` fails until the assets exist. Dispatch `release-assets.yml -f version=X.Y.Z` to upload them. Do not re-run Release: it refuses a published version.
 - **npm says the version already exists.** The workflow skips npm in that case and carries on to the registry. You cannot republish a version; bump it.
 - **A bad release.** `npm deprecate deskhand-mcp@X.Y.Z "reason"`, and ship a patch. The `deprecate-mcp.yml` workflow handles the registry side.
 
@@ -58,7 +60,7 @@ Prepare release does this for you. To do it by hand, bump the version in `firefo
 Use this only if the workflows are unavailable. It is the flow used before 0.12.0.
 
 1. **Bump the version everywhere it is declared**, in one pull request: `macos/Sources/ServerIdentity.swift` (`serverVersion`), `windows-linux/Cargo.toml`, `npm/package.json`, both entries in `server.json`, and `chrome-extension/manifest.json` and `firefox-extension/manifest.json`. `release-assets.yml` fails if a built binary reports a different version from the one you dispatch. Add the version to `CHANGELOG.md`.
-2. **Sign the Zen add-on again.** Mozilla signs each version number once. Follow the Zen steps in the README, then commit the new `.xpi` under `firefox-extension/signed/`. `scripts/zen-signed.test.mjs` fails CI if the signed file does not match `firefox-extension/`. This needs an addons.mozilla.org API key in `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`.
+2. **Sign the Zen add-on again.** Mozilla signs each version number once. Follow "Signing the Zen add-on yourself" above, then commit the new `.xpi` under `firefox-extension/signed/`. `scripts/zen-signed.test.mjs` fails CI if the signed file does not match `firefox-extension/`. This needs an addons.mozilla.org API key in `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`.
 3. **Merge the pull request** once the four required checks pass. The repository squash-merges, so write the PR title as a Conventional Commit.
 4. **Build the macOS universal binary** on a Mac, from `main`:
    ```sh
