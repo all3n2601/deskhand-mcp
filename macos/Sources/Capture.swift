@@ -71,6 +71,18 @@ private final class CaptureBox: @unchecked Sendable {
     private var value: CaptureShot?
     private var failure: String?
     private var failureFromSystem = false
+    private var stage = CaptureStage.windowList
+    private var window: WindowCandidate?
+    /// Where the request is, so a timeout can say which call hung.
+    func reached(_ stage: CaptureStage, window: WindowCandidate? = nil) {
+        lock.withLock {
+            self.stage = stage
+            if let window { self.window = window }
+        }
+    }
+    func progress() -> (stage: CaptureStage, window: WindowCandidate?) {
+        lock.withLock { (stage, window) }
+    }
     func set(_ shot: CaptureShot?) {
         lock.lock()
         value = shot
@@ -109,6 +121,12 @@ func lastCaptureFailure() -> (reason: String, system: Bool)? {
     return lastCaptureFailureReason
 }
 
+private func recordCaptureFailure(_ reason: (reason: String, system: Bool)?) {
+    lastCaptureFailureLock.lock()
+    lastCaptureFailureReason = reason
+    lastCaptureFailureLock.unlock()
+}
+
 private func finishCapture(_ box: CaptureBox, timedOut: Bool, after seconds: Int) -> CaptureShot? {
     let shot = timedOut ? nil : box.get()
     let reason: (reason: String, system: Bool)?
@@ -119,9 +137,7 @@ private func finishCapture(_ box: CaptureBox, timedOut: Bool, after seconds: Int
     } else {
         reason = box.failureReason() ?? ("ScreenCaptureKit returned no image", true)
     }
-    lastCaptureFailureLock.lock()
-    lastCaptureFailureReason = reason
-    lastCaptureFailureLock.unlock()
+    recordCaptureFailure(reason)
     return shot
 }
 
@@ -242,38 +258,47 @@ func backingScale(for display: SCDisplay) -> CGFloat {
 
 /// Capture a window. Runs the async ScreenCaptureKit call on a background
 /// executor and blocks the JSON-RPC loop until it lands, with a timeout so a
-/// wedged capture can never hang the server.
+/// wedged capture can never hang the server. While an earlier request is stuck
+/// in ScreenCaptureKit, or when this one times out, the window is captured with
+/// `screencapture` instead (see CaptureGate).
 func captureWindow(pid: pid_t, maxWidth: Int, encoding: ImageEncoding) -> CaptureShot? {
+    let timeout = 15
+    guard let ticket = CaptureGate.shared.enter() else {
+        return fallbackWindowCapture(
+            pid: pid, window: nil, maxWidth: maxWidth, encoding: encoding, why: captureBusyReason)
+    }
     let semaphore = DispatchSemaphore(value: 0)
     let box = CaptureBox()
 
-    let task = Task.detached {
-        defer { semaphore.signal() }
+    Task.detached {
+        // ScreenCaptureKit answered, however late: free the gate.
+        defer {
+            CaptureGate.shared.finish(ticket)
+            semaphore.signal()
+        }
         do {
             // Background-only work may live on another Space. ScreenCaptureKit
             // can still capture that window without raising it, so include
             // off-Space windows and select strictly by pid/window id below.
             let content = try await SCShareableContent.excludingDesktopWindows(
                 false, onScreenWindowsOnly: false)
-            // Largest on-screen window belonging to the target process; smaller
-            // ones are usually palettes or overlays rather than the main UI.
-            let candidates = content.windows
-                .filter { $0.owningApplication?.processID == pid }
-                .sorted { ($0.frame.width * $0.frame.height) > ($1.frame.width * $1.frame.height) }
-            guard let window = candidates.first else {
+            let candidates = content.windows.compactMap { w in
+                w.owningApplication.map {
+                    WindowCandidate(id: w.windowID, pid: $0.processID, frame: w.frame, title: w.title)
+                }
+            }
+            guard let chosen = largestWindow(candidates, pid: pid),
+                  let window = content.windows.first(where: { $0.windowID == chosen.id })
+            else {
                 box.fail("the app has no capturable window")
                 return
             }
+            box.reached(.imageCapture(windowID: window.windowID), window: chosen)
 
             let config = SCStreamConfiguration()
-            let scale: Double
-            if maxWidth > 0 {
-                scale = min(1.0, Double(maxWidth) / max(1.0, Double(window.frame.width)))
-            } else {
-                scale = 1.0
-            }
-            config.width = Int(window.frame.width * scale)
-            config.height = Int(window.frame.height * scale)
+            let size = captureTargetSize(frame: window.frame, maxWidth: maxWidth)
+            config.width = Int(size.width)
+            config.height = Int(size.height)
             config.showsCursor = false
 
             let image = try await SCScreenshotManager.captureImage(
@@ -292,13 +317,44 @@ func captureWindow(pid: pid_t, maxWidth: Int, encoding: ImageEncoding) -> Captur
         }
     }
 
-    let waited = semaphore.wait(timeout: .now() + 15)
-    if waited == .timedOut {
-        task.cancel()
-        // Do not read `box` after cancel — the task may still be writing.
-        return finishCapture(box, timedOut: true, after: 15)
+    if semaphore.wait(timeout: .now() + .seconds(timeout)) == .timedOut {
+        // The request stays pending inside ScreenCaptureKit; keep later
+        // captures off it until it answers, and try another way now.
+        CaptureGate.shared.abandon(ticket)
+        let progress = box.progress()
+        return fallbackWindowCapture(
+            pid: pid, window: progress.window, maxWidth: maxWidth, encoding: encoding,
+            why: captureTimeoutReason(stage: progress.stage, seconds: timeout))
     }
-    return finishCapture(box, timedOut: false, after: 15)
+    return finishCapture(box, timedOut: false, after: timeout)
+}
+
+/// Capture the window ScreenCaptureKit would have (its pid's largest) with
+/// `screencapture`, at the size the ScreenCaptureKit path would have produced.
+/// `why` says why ScreenCaptureKit was skipped, for the error if this fails too.
+private func fallbackWindowCapture(
+    pid: pid_t, window: WindowCandidate?, maxWidth: Int, encoding: ImageEncoding, why: String
+) -> CaptureShot? {
+    let fail = { (reason: String) -> CaptureShot? in
+        recordCaptureFailure(("\(why); the screencapture fallback failed too: \(reason)", true))
+        return nil
+    }
+    guard let chosen = window ?? largestWindow(coreGraphicsWindows(), pid: pid) else {
+        return fail("the app has no capturable window")
+    }
+    let image: CGImage
+    switch screencaptureWindow(chosen.id) {
+    case .failure(let reason): return fail(reason)
+    case .success(let captured): image = captured
+    }
+    let frame = windowFrame(chosen.id) ?? chosen.frame
+    guard let scaled = scaledImage(image, to: captureTargetSize(frame: frame, maxWidth: maxWidth)),
+          let data = encoding.encode(scaled)
+    else { return fail("could not encode the image as \(encoding.mimeType)") }
+    recordCaptureFailure(nil)
+    return CaptureShot(
+        data: data, mimeType: encoding.mimeType, frame: frame,
+        pixelWidth: scaled.width, pixelHeight: scaled.height, title: chosen.title)
 }
 
 /// Capture a whole display. Window capture covers one app; this is for seeing
