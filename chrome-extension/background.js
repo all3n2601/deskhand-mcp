@@ -1109,7 +1109,13 @@ const SNAPSHOT_JS = `((options = {}) => {
   const uploadNodes = new Map();
   document.__deskhandUploadSnapshot = { ...uploadIdentity, nodes: uploadNodes };
   const sel = 'a,button,input,textarea,select,cfc-select,mat-option,[role=button],[role=link],[role=textbox],[role=combobox],[role=listbox],[role=option],[role=menu],[role=menuitem],[aria-haspopup],[contenteditable=true],summary';
-  let i = 0;
+  // Numbers belong to the element for the life of this document: a WeakMap
+  // remembers each node's number, and numbers are never reused.
+  let state = document.__deskhandSnapshot;
+  if (!state || typeof state !== 'object' || !(state.ids instanceof WeakMap) || !Number.isInteger(state.next) || !(state.baselines instanceof Map)) {
+    state = document.__deskhandSnapshot = { ids: new WeakMap(), next: 0, baselines: new Map() };
+  }
+  let position = 0;
   const dom = (${pageDomInPage.toString()})();
   // Clear the previous snapshot's indices first. An element hidden since then
   // would otherwise keep its old number, and querySelector, which returns the
@@ -1239,12 +1245,14 @@ const SNAPSHOT_JS = `((options = {}) => {
       if (r.width >= 100 && r.height >= 40) frames++;
       continue;
     }
-    const index = i++;
-    // Tag the full selected scope so indices stay global and earlier pages remain
+    const at = position++;
+    let index = state.ids.get(el);
+    if (index === undefined) { index = state.next++; state.ids.set(el, index); }
+    // Tag the full selected scope so numbers stay global and earlier pages remain
     // actionable when paging an unchanged UI. Only label/serialize this page.
     el.setAttribute('data-cu-idx', String(index));
     if (fileInput) uploadNodes.set(index, el);
-    if (index < offset || index >= offset + limit) continue;
+    if (at < offset || at >= offset + limit) continue;
     const r = el.getBoundingClientRect();
     // A password field's value is the secret itself: never let it reach the
     // model as a label (browser_request_credentials fills these instead).
@@ -1269,10 +1277,10 @@ const SNAPSHOT_JS = `((options = {}) => {
     }
     out.push(row);
   }
-  const end = Math.min(i, offset + out.length);
+  const end = Math.min(position, offset + out.length);
   return { title: document.title, url: location.href, elements: out,
-    scope: modal ? 'modal' : 'page', total: i, offset, limit, frames, uploadIdentity,
-    truncated: end < i, nextOffset: end < i ? end : null };
+    scope: modal ? 'modal' : 'page', total: position, offset, limit, frames, uploadIdentity,
+    truncated: end < position, nextOffset: end < position ? end : null };
 })()`;
 
 async function snapshot(tabId, { offset = 0, limit = 250 } = {}) {

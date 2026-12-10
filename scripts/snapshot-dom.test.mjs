@@ -17,7 +17,7 @@ const option = (name) => {
   return at >= 0 ? process.argv[at + 1] : undefined;
 };
 const suite = option("--suite") || "all";
-assert.ok(["all", "snapshot", "readiness", "shadow", "audit-r1", "audit-r2", "audit-r3", "upload", "forms", "frames", "fill", "secret-review", "async-review"].includes(suite), "invalid --suite");
+assert.ok(["all", "snapshot", "readiness", "shadow", "audit-r1", "audit-r2", "audit-r3", "upload", "forms", "frames", "fill", "secret-review", "async-review", "stable"].includes(suite), "invalid --suite");
 const chromePath = option("--chrome");
 if (!chromePath) throw new Error("provide --chrome <Chrome for Testing binary>");
 if (suite === "all" || suite === "audit-r3") {
@@ -118,7 +118,10 @@ try {
   const domArgument = domDeclaration ? `, (${vm.runInNewContext(domDeclaration + "; pageDomInPage").toString()})()` : "";
   const click = vm.runInNewContext(domDeclaration + clickDeclaration + `\n${clickName}`);
   const snapshot = (options = {}) => evaluate(expression.slice(0, -2) + `(${JSON.stringify(options)})`);
-  const set = (html) => evaluate(`document.body.innerHTML = ${JSON.stringify(html)}; true`);
+  // A fresh page: element numbers restart, as after a navigation. Use keep() to
+  // swap the body inside the same document and keep the numbering state.
+  const set = (html) => evaluate(`delete document.__deskhandSnapshot; document.body.innerHTML = ${JSON.stringify(html)}; true`);
+  const keep = (html) => evaluate(`document.body.innerHTML = ${JSON.stringify(html)}; true`);
   const buttons = (count, prefix = "Background") => Array.from({ length: count }, (_, i) => `<button>${prefix} ${i}</button>`).join("");
   if (suite === "upload") {
     const file=path.join(profile,'resume.pdf'); fs.writeFileSync(file,'%PDF-1.4 fixture');
@@ -185,6 +188,63 @@ try {
     assert.equal((await evaluate('('+guard.toString()+')()')).allowed,true);
     console.log('PASS real password/code focus refused; ordinary text allowed');
 
+  }
+  if (suite === "all" || suite === "stable") {
+    const numberOf = (view, label) => view.elements.find((el) => el.label === label)?.i;
+    await evaluate("delete document.__deskhandSnapshot; true");
+    await set("<button>A</button><button>B</button>");
+    let view = await snapshot();
+    const a = numberOf(view, "A"), b = numberOf(view, "B");
+    await evaluate("document.body.insertBefore(Object.assign(document.createElement('button'), { textContent: 'N' }), document.body.firstChild); true");
+    view = await snapshot();
+    assert.equal(numberOf(view, "A"), a);
+    assert.equal(numberOf(view, "B"), b);
+    assert.ok(numberOf(view, "N") >= 2, "inserted element gets a fresh number");
+    assert.deepEqual(view.elements.map((el) => el.label), ["N", "A", "B"], "rows stay in document order");
+    console.log("PASS insert above keeps numbers");
+
+    await evaluate("Array.from(document.querySelectorAll('button')).find((el) => el.textContent === 'B').remove(); document.body.append(Object.assign(document.createElement('button'), { textContent: 'C' })); true");
+    view = await snapshot();
+    assert.notEqual(numberOf(view, "C"), b);
+    assert.ok(numberOf(view, "C") > b);
+    console.log("PASS removed number is never reused");
+
+    const find = "Array.from(document.querySelectorAll('button')).find((el) => el.textContent === 'A')";
+    await evaluate(`${find}.hidden = true; true`);
+    view = await snapshot();
+    assert.equal(numberOf(view, "A"), undefined);
+    assert.equal(await evaluate("document.querySelectorAll('[data-cu-idx]').length"), view.elements.length);
+    assert.equal(await evaluate(`${find}.hasAttribute('data-cu-idx')`), false);
+    await evaluate(`${find}.hidden = false; true`);
+    view = await snapshot();
+    assert.equal(numberOf(view, "A"), a);
+    assert.equal(await evaluate(`${find}.getAttribute('data-cu-idx')`), String(a));
+    console.log("PASS hidden element loses its attribute, then gets its number back");
+
+    const used = Math.max(...view.elements.map((el) => el.i));
+    await keep("<button>A</button>");
+    view = await snapshot();
+    assert.ok(numberOf(view, "A") > used, "replaced body gets new numbers");
+    console.log("PASS body replaced");
+
+    await evaluate("delete document.__deskhandSnapshot; true");
+    view = await snapshot();
+    assert.equal(numberOf(view, "A"), 0);
+    console.log("PASS new document restarts");
+
+    await evaluate("delete document.__deskhandSnapshot; true");
+    await set(buttons(300, "P"));
+    const all = await snapshot({ offset: 250, limit: 50 });
+    // Shift numbers away from positions, then page by position.
+    await evaluate("document.body.insertBefore(Object.assign(document.createElement('button'), { textContent: 'Z' }), document.body.firstChild); document.querySelector('button:nth-child(2)').remove(); true");
+    view = await snapshot({ offset: 250, limit: 50 });
+    assert.equal(view.total, 300);
+    assert.equal(view.nextOffset, null);
+    assert.equal(view.elements.length, 50);
+    assert.equal(view.elements[0].label, "P 250");
+    assert.equal(view.elements[0].i, numberOf(all, "P 250"));
+    assert.notEqual(view.elements[0].i, 250 + 1, "number is the stable id, not the position");
+    console.log("PASS paging positions");
   }
   if (suite === "all" || suite === "snapshot") {
     await set(`<main aria-hidden="true">${buttons(260)}</main><div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:white"><input aria-label="Domain"><button>Next</button><button>Verify</button></div>`);
@@ -378,15 +438,16 @@ try {
     console.log("PASS a dialog in an open shadow root scopes the snapshot to its controls");
 
     // Background controls are not indexed while the dialog blocks them, and
-    // the index Connect had a snapshot ago now names a dialog control.
+    // the number Connect had a snapshot ago names nothing now (numbers are
+    // stable, so it is not handed to a dialog control).
     assert.equal(await evaluate("document.getElementById('connect').hasAttribute('data-cu-idx')"), false);
     await evaluate(`document.getElementById('interop-outlet').shadowRoot.getElementById('add-note').onclick = () => (window.noteClicks = (window.noteClicks || 0) + 1); true`);
-    assert.equal((await evaluate(click(staleConnect))).ok, true);
+    assert.equal((await evaluate(click(staleConnect))).ok, false);
     assert.equal(await evaluate("window.backgroundClicks"), undefined, "a stale index clicked the blocked background");
     const addNote = blocked.elements.find((el) => el.label === "Add a note");
     assert.equal((await evaluate(click(addNote.i))).ok, true);
     assert.equal(await evaluate("window.noteClicks"), 1);
-    assert.equal((await evaluate(click(blocked.total))).ok, false, "an index past the snapshot must not resolve");
+    assert.equal((await evaluate(click(blocked.total + 1000))).ok, false, "an index past the snapshot must not resolve");
     assert.equal(await evaluate("window.backgroundClicks"), undefined);
     // A press at the button's centre lands on it, not on the shadow host.
     assert.equal(await evaluate(`(() => {
