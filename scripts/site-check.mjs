@@ -23,7 +23,10 @@ const MAX_BYTES = 400_000;
 const SECTION_IDS = ['top', 'how', 'live', 'why', 'tools', 'measurements', 'install', 'faq', 'limits', 'try', 'credits'];
 const HOOK_IDS = ['hero-shots', 'terminal', 'tool-filter', 'tool-grid', 'install-tabs', 'feature-tabs', 'theme-toggle'];
 // The hero replay: its caption, word for word, and how a step's real duration is shown.
-const REPLAY_CAPTION = "Replay of a real session, 10 December 2026. Three agents, recorded in T3 Code; the window frame is drawn by this page, and the cursor's path is illustrative. Replayed slower than real time so each step can be followed; each step shows its real duration.";
+const REPLAY_CAPTION = "Replay of a real session, 10 December 2026: three Deskhand clients driven by scripts/record-hero-replay.mjs, one browser, then TextEdit. The window frame is drawn by this page, and the cursor's path is illustrative. Replayed slower than real time so each step can be followed; each step shows its real duration.";
+const REPLAY_LINK = 'Transcript (JSON, outputs trimmed)';
+// The only step fields inlined in #replay-data (what the player reads); the rest stays in replay.json.
+const REPLAY_PLAYER_FIELDS = ['agent', 'tool', 'startMs', 'endMs'];
 const replayDuration = (s) => `${((s.endMs - s.startMs) / 1000).toFixed(3)} s`;
 const TERMINAL_LINES = [
   'get_app_state',
@@ -378,7 +381,7 @@ const pageText = collapse(textOf(html));
     check((t.attrs['aria-label'] ?? '').trim().length >= 20, `<video src="${src}"> needs a descriptive aria-label`);
     check(/^\d+$/.test(t.attrs.width ?? '') && /^\d+$/.test(t.attrs.height ?? ''), `<video src="${src}"> needs width and height (no layout shift)`);
   }
-  check(/10 December 2026/.test(pageText), 'the captures must be dated 10 December 2026');
+  check(/10 December 2026/.test(collapse(textOf(elementById(html, 'feature-tabs')?.inner ?? ''))), 'the feature captures (#feature-tabs) must be dated 10 December 2026');
   check(!/hero-scene|two cursors|Illustration:/i.test(raw), 'the old cursor illustration must stay removed');
 }
 
@@ -397,7 +400,8 @@ const pageText = collapse(textOf(html));
   if (data) {
     check(sameKeys(data, ['recorded', 'client', 'prompt', 'agents', 'steps']), `replay.json must have exactly the keys recorded, client, prompt, agents, steps (found ${Object.keys(data).join(', ')})`);
     check(data.recorded === '2026-12-10', 'replay.json "recorded" must be 2026-12-10');
-    check(data.client === 'T3 Code', 'replay.json "client" must be "T3 Code"');
+    // the page's copy comes from the generator, so "client" only has to say something
+    check(typeof data.client === 'string' && data.client.trim() !== '', 'replay.json "client" must be a non-empty string');
     check(typeof data.prompt === 'string' && data.prompt.trim() !== '', 'replay.json "prompt" must be a non-empty string');
     const agents = Array.isArray(data.agents) ? data.agents : [];
     check(JSON.stringify(agents.map((a) => a?.id)) === JSON.stringify(AGENT_IDS), `replay.json agents must be ${AGENT_IDS.join(', ')}`);
@@ -414,13 +418,22 @@ const pageText = collapse(textOf(html));
     });
   }
 
-  // the inline copy the player reads is the file, byte for byte after parsing
+  // the inline copy the player reads: only the fields it uses, each equal to the file's
   const inline = /<script\b[^>]*\sid="replay-data"[^>]*>([\s\S]*?)<\/script>/.exec(raw);
-  check(!!inline && /\stype="application\/json"/.test(inline[0]), 'the page must inline replay.json as <script type="application/json" id="replay-data">');
-  if (inline && data) {
-    let same = false;
-    try { same = JSON.stringify(JSON.parse(inline[1])) === JSON.stringify(data); } catch (e) { /* reported below */ }
-    check(same, '#replay-data must equal docs/site/replay.json (run node scripts/build-hero-replay.mjs)');
+  check(!!inline && /\stype="application\/json"/.test(inline[0]), 'the page must inline the replay as <script type="application/json" id="replay-data">');
+  if (inline && data && Array.isArray(data.steps)) {
+    let parsed = null;
+    try { parsed = JSON.parse(inline[1]); } catch (e) { check(false, `#replay-data does not parse: ${e.message}`); }
+    if (parsed) {
+      const fix = ' (run node scripts/build-hero-replay.mjs)';
+      check(sameKeys(parsed, ['steps']) && Array.isArray(parsed.steps), `#replay-data must be exactly { steps }${fix}`);
+      const own = Array.isArray(parsed.steps) ? parsed.steps : [];
+      check(own.length === data.steps.length, `#replay-data must hold ${data.steps.length} steps, found ${own.length}${fix}`);
+      own.forEach((s, i) => {
+        check(sameKeys(s, REPLAY_PLAYER_FIELDS), `#replay-data step ${i} must have exactly the keys ${REPLAY_PLAYER_FIELDS.join(', ')}${fix}`);
+        check(REPLAY_PLAYER_FIELDS.every((k) => s?.[k] === data.steps[i]?.[k]), `#replay-data step ${i} must match replay.json's ${REPLAY_PLAYER_FIELDS.join(', ')}${fix}`);
+      });
+    }
   }
   const scripts = openTags(html, 'script').map((t) => t.attrs.src).filter(Boolean);
   check(scripts.includes('replay-timing.js') && scripts.indexOf('replay-timing.js') < scripts.indexOf('site.js'), 'index.html must load replay-timing.js before site.js');
@@ -431,7 +444,10 @@ const pageText = collapse(textOf(html));
   const cap = /<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/.exec(shotsHtml);
   check(!!cap && collapse(textOf(cap[1])) === REPLAY_CAPTION, `the hero caption must read exactly: ${REPLAY_CAPTION}`);
   const link = /<a\b[^>]*href="replay\.json"[^>]*>([\s\S]*?)<\/a>/.exec(shotsHtml);
-  check(!!link && collapse(textOf(link[1])) === 'Full transcript', 'the hero must link "Full transcript" to replay.json');
+  check(!!link && collapse(textOf(link[1])) === REPLAY_LINK, `the hero must link "${REPLAY_LINK}" to replay.json`);
+  // the calls were driven by a script, not typed by a model: the hero labels its first line "task", never "prompt"
+  check(/<span class="rp-label">task<\/span>/.test(shotsHtml), 'the hero must label its task line "task"');
+  check(!/>\s*prompt\s*</i.test(shotsHtml) && !/T3 Code/.test(textOf(shotsHtml)), 'the hero must not say "prompt" or "T3 Code" (the calls were driven by scripts/record-hero-replay.mjs)');
   check(/<button\b[^>]*\sdata-replay-toggle\b[^>]*>\s*Pause\s*<\/button>/.test(shotsHtml), 'the hero needs a [data-replay-toggle] Pause button');
   check(/\sdata-cursor\b/.test(shotsHtml), 'the hero needs the [data-cursor] element');
 

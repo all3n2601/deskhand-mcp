@@ -820,18 +820,18 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 .rp-label {
   color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
-.rp-prompt {
+.rp-task {
   padding: 0.7rem 1rem;
   border-bottom: 1px solid var(--line);
   color: var(--fg);
   text-wrap: pretty;
 }
-.rp-prompt .rp-label { margin-right: 0.4rem; color: var(--lamp-text); }
+.rp-task .rp-label { margin-right: 0.4rem; color: var(--lamp-text); }
 
 .rp-panes { display: grid; grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr); }
 .rp-agents { min-width: 0; padding: 0.7rem 0.75rem 0.85rem; border-right: 1px solid var(--line); }
@@ -907,10 +907,10 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 
 .rp-timeline { margin-top: 0.85rem; padding-top: 0.65rem; border-top: 1px dashed var(--line-2); }
 .rp-tl-head, .rp-track { display: grid; grid-template-columns: 4.25rem minmax(0, 1fr) auto; align-items: center; }
-.rp-tl-head { margin-bottom: 0.3rem; color: var(--faint); font-family: var(--font-mono); font-size: 0.625rem; }
+.rp-tl-head { margin-bottom: 0.3rem; color: var(--faint); font-family: var(--font-mono); font-size: 0.6875rem; }
 .rp-tl-head span:first-child { letter-spacing: 0.08em; text-transform: uppercase; }
 .rp-track { grid-template-columns: 4.25rem minmax(0, 1fr); height: 14px; }
-.rp-tl-name { color: var(--muted); font-family: var(--font-mono); font-size: 0.625rem; }
+.rp-tl-name { color: var(--muted); font-family: var(--font-mono); font-size: 0.6875rem; }
 .rp-tl-bars { position: relative; height: 8px; border-radius: 4px; background: var(--code-bg); }
 .rp-tl-bars i {
   position: absolute;
@@ -947,7 +947,7 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 }
 .rp-chip-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--agent); }
 .rp-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rp-chip-state { flex: none; color: var(--faint); font-family: var(--font-mono); font-size: 0.59375rem; }
+.rp-chip-state { flex: none; color: var(--faint); font-family: var(--font-mono); font-size: 0.6875rem; }
 .rp-when-open, .rp-when-done { display: none; }
 [data-chip].is-active .rp-when-open,
 [data-chip].is-done .rp-when-done { display: inline; }
@@ -960,9 +960,10 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 [data-chip].is-done { border-style: dashed; }
 .is-replaying [data-chip]:not(.is-active, .is-done) { opacity: 0.35; }
 
+/* sized to its content (with a floor), not stretched to the pane's height */
 .rp-doc {
   display: flex;
-  flex: 1 0 auto;
+  flex: 0 0 auto;
   flex-direction: column;
   min-height: 9rem;
   overflow: hidden;
@@ -1013,8 +1014,9 @@ html.is-scrolled .nav-pill { border-color: color-mix(in srgb, var(--lamp) 22%, v
 html:not(.js) .replay-toggle { display: none; }
 
 /* revealing: hidden steps keep their space, so nothing shifts as they appear */
-.rp-step { transition: opacity 260ms ease, translate 260ms var(--ease-out); }
-.is-replaying .rp-step.is-pending { opacity: 0; translate: 0 4px; }
+/* visibility: hidden keeps a pending step's <summary> out of the tab order */
+.rp-step { transition: opacity 260ms ease, translate 260ms var(--ease-out), visibility 260ms; }
+.is-replaying .rp-step.is-pending { opacity: 0; translate: 0 4px; visibility: hidden; }
 
 /* the agent's cursor: placed on the drawn element a step acted on (its path is
    illustrative). site.js moves it with a transform from the top left of

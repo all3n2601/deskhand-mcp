@@ -743,13 +743,15 @@ function initVideos(root) {
 }
 
 // ---- hero replay ----
-// A recorded three-agent session replayed over the pre-rendered hero. All of the
+// A recorded three-client session replayed over the pre-rendered hero. All of the
 // text is in the markup already; playback only toggles classes and types into
 // the note, so with script off, or reduced motion, the finished state is shown.
 //
 // MARKUP CONTRACT (Task 3 builds to this):
-//   <script type="application/json" id="replay-data"> = docs/site/replay.json,
-//   loaded after <script src="replay-timing.js"> (defines window.DeskhandReplay).
+//   <script type="application/json" id="replay-data"> = { steps: [{ agent, tool,
+//   startMs, endMs }] }, those fields of docs/site/replay.json's steps (nothing
+//   else is read), loaded after <script src="replay-timing.js">
+//   (defines window.DeskhandReplay).
 //   #hero-shots                  container; the cursor is positioned inside it
 //                                (it should be position: relative).
 //   [data-step="<i>"]            one element per replay.json step, i = index in
@@ -765,9 +767,10 @@ function initVideos(root) {
 //   [data-replay-toggle]         Pause / Play button; label and aria-label are set.
 // Hidden-until-revealed steps get .is-pending (removed on reveal); the playing
 // container gets .is-replaying. Nothing is ever removed from the DOM; the note's
-// original markup is saved and restored, and is aria-hidden while being typed.
+// original markup is saved and restored, and is aria-hidden only while partly typed.
 // A visitor's Pause freezes the current frame; leaving the viewport pauses and
-// returning resumes where it stopped. Any error ends playback in the finished state.
+// returning resumes where it stopped. The loop does not restart while a step's
+// <details> is open. Any error ends playback in the finished state for good.
 
 function initReplay(root) {
   const shots = root.querySelector('#hero-shots');
@@ -799,10 +802,12 @@ function initReplay(root) {
   let pos = 0;
   let elapsed = 0;
   let restart = false;
+  let failed = false; // a tick threw: stay in the finished state from now on
   let t0 = 0;
   const CHAR_MS = 35; // typing speed for the note
   const AFTER_TYPING_MS = 450; // pause between the last character and the next step
   const HOLD_MS = 3000; // the finished frame stays this long before the loop restarts
+  const OPEN_RECHECK_MS = 1000; // while a step is expanded, look again this often before restarting
 
   function finished() {
     rows.forEach((r) => r && r.classList.remove('is-pending'));
@@ -853,7 +858,14 @@ function initReplay(root) {
       const k = times.findIndex((t) => t.index === typeAt);
       const start = times[k].at;
       for (let n = 1; n <= fullNote.length; n++) {
-        queue.push({ at: start + n * CHAR_MS, run: () => { note.textContent = fullNote.slice(0, n); } });
+        queue.push({
+          at: start + n * CHAR_MS,
+          run: () => {
+            note.textContent = fullNote.slice(0, n);
+            // the whole note is there: screen readers may read it again
+            if (n === fullNote.length) note.removeAttribute('aria-hidden');
+          },
+        });
       }
       // The steps after set_value (the writer's read-back, the close click and its
       // final check, and so the cursor's move to the close button) wait until the
@@ -875,12 +887,19 @@ function initReplay(root) {
     try {
       const now = performance.now() - t0;
       while (pos < queue.length && queue[pos].at <= now) queue[pos++].run();
-      if (restart) { restart = false; begin(); return; }
+      if (restart) {
+        // a visitor reading an expanded step keeps it: restart once they close it
+        if (shots.querySelector('.rp-step details[open]')) { timer = setTimeout(tick, OPEN_RECHECK_MS); return; }
+        restart = false;
+        begin();
+        return;
+      }
       if (pos < queue.length) timer = setTimeout(tick, Math.max(0, queue[pos].at - now));
     } catch (e) {
       if (timer) clearTimeout(timer);
       timer = 0;
       queue = [];
+      failed = true;
       finished();
     }
   }
@@ -900,7 +919,10 @@ function initReplay(root) {
 
   function resume() {
     if (timer) return;
-    if (!queue.length || pos >= queue.length) { begin(); return; }
+    if (failed) { finished(); return; }
+    if (!queue.length) { begin(); return; }
+    // at the end of a loop, tick restarts it (unless a step is open)
+    if (pos >= queue.length) restart = true;
     t0 = performance.now() - elapsed;
     tick();
   }
