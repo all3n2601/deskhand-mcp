@@ -29,13 +29,9 @@ It is an [MCP](https://modelcontextprotocol.io) server for coding agents (Claude
 </p>
 
 <p align="center">
-  <video poster="docs/site/img/hero-take.webp" width="720" controls muted loop playsinline>
-    <source src="https://github.com/user-attachments/assets/2a65d614-b63e-4847-afcc-6fc168802aa4" type="video/webm">
-    <source src="https://github.com/user-attachments/assets/ea4e089a-64ba-45a9-82cd-c2249e4348f3" type="video/mp4">
-    <a href="docs/site/img/hero-take.mp4">Watch the 44 second film</a>
-  </video>
+  <video src="https://github.com/user-attachments/assets/2a65d614-b63e-4847-afcc-6fc168802aa4" width="720" controls muted loop playsinline></video>
   <br>
-  <sub>A real recording, not an illustration: a Claude session in T3 Code calling Deskhand tools while a background browser tab and a TextEdit window update on the right.</sub>
+  <sub>A real recording, not an illustration: a Claude session in T3 Code calling Deskhand tools while a background browser tab and a TextEdit window update on the right. Does not play? <a href="docs/site/img/hero-take.mp4">Open the mp4</a>.</sub>
 </p>
 
 ```sh
