@@ -29,7 +29,7 @@ It is an [MCP](https://modelcontextprotocol.io) server for coding agents (Claude
 </p>
 
 <p align="center">
-  <video src="docs/site/img/hero-take.mp4" poster="docs/site/img/hero-take.webp" width="720" controls muted loop playsinline>
+  <video src="https://github.com/user-attachments/assets/ea4e089a-64ba-45a9-82cd-c2249e4348f3" poster="docs/site/img/hero-take.webp" width="720" controls muted loop playsinline>
     <a href="docs/site/img/hero-take.mp4">Watch the 44 second film</a>
   </video>
   <br>
