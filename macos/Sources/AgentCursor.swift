@@ -20,7 +20,7 @@ import Foundation
 //     {"x": 400, "y": 260}              move (screen coordinates, top-left origin)
 //     {"x": 400, "y": 260, "press": true}  move (no click ring)
 //     {"highlight": {"x": 40, "y": 80, "width": 900, "height": 700,
-//                    "label": "Deskhand is using Safari"}}
+//                    "label": "Deskhand is using Safari", "wid": 1234}}
 //     {"hide": true}                    fade out until the next move
 //
 // Fade is driven by Computer Use tool activity (see noteDesktopTool*),
@@ -89,22 +89,51 @@ final class AgentCursor {
         moveNoWait(to: point)
     }
 
-    /// Outline the window Deskhand is currently reading or controlling. This uses
-    /// the same click-through, all-Spaces helper as the pointer and never raises
-    /// the target app.
-    func highlight(frame: CGRect, label: String) {
+    /// Outline the window Deskhand is currently reading or controlling. Ordering
+    /// relative to `windowID` keeps the glow attached to the target window's
+    /// z-order so foreground windows naturally stay in front of a background
+    /// target's glow.
+    func highlight(frame: CGRect, label: String, windowID: UInt32? = nil) {
         guard useIndicatorEnabled, Self.isRepresentableScreenRect(frame) else { return }
         lock.lock()
         ensureRunning()
         if connection != nil || listenerFD >= 0 {
-            sendLocked(["highlight": [
-                "x": Int(frame.origin.x), "y": Int(frame.origin.y),
-                "width": Int(frame.width), "height": Int(frame.height),
-                "label": String(label.prefix(120)),
-            ]])
+            sendLocked(["highlight": Self.highlightPayload(frame: frame, label: label, windowID: windowID)])
             lastHighlight = frame
         }
         lock.unlock()
+    }
+
+    enum GlowWindowOrder: Equatable {
+        case relative(windowID: Int, layer: Int)
+        case hidden
+        case frontmost
+    }
+
+    static func highlightPayload(frame: CGRect, label: String, windowID: UInt32?) -> [String: Any] {
+        var payload: [String: Any] = [
+            "x": Int(frame.origin.x),
+            "y": Int(frame.origin.y),
+            "width": Int(frame.width),
+            "height": Int(frame.height),
+            "label": String(label.prefix(120)),
+        ]
+        if let windowID, windowID > 0 {
+            payload["wid"] = Int(windowID)
+        }
+        return payload
+    }
+
+    static func resolveGlowOrder(windowID: Int?, onScreenWindows: [[String: Any]]) -> GlowWindowOrder {
+        guard let windowID, windowID > 0 else { return .frontmost }
+        for window in onScreenWindows {
+            guard let number = (window[kCGWindowNumber as String] as? NSNumber)?.intValue,
+                  number == windowID
+            else { continue }
+            let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            return .relative(windowID: windowID, layer: layer)
+        }
+        return .hidden
     }
 
     func hide() {
@@ -780,14 +809,27 @@ private final class OverlayController: NSObject, NSApplicationDelegate {
         {
             showGlow(
                 CGRect(x: x, y: y, width: width, height: height),
-                label: highlight["label"] as? String ?? "Deskhand is using this app")
+                label: highlight["label"] as? String ?? "Deskhand is using this app",
+                windowID: (highlight["wid"] as? NSNumber)?.intValue)
             return
         }
         guard let x = message["x"] as? Int, let y = message["y"] as? Int else { return }
         begin(CGPoint(x: x, y: y), popping: message["press"] as? Bool == true)
     }
 
-    private func showGlow(_ quartzFrame: CGRect, label: String) {
+    private func showGlow(_ quartzFrame: CGRect, label: String, windowID: Int?) {
+        let order: AgentCursor.GlowWindowOrder
+        if let windowID, windowID > 0 {
+            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+            order = AgentCursor.resolveGlowOrder(windowID: windowID, onScreenWindows: windows)
+        } else {
+            order = .frontmost
+        }
+        if case .hidden = order {
+            fadeGlowOut()
+            return
+        }
+
         let margin: CGFloat = 18
         let primary = NSScreen.screens.first(where: { $0.frame.origin == .zero })
             ?? NSScreen.main ?? NSScreen.screens.first
@@ -810,27 +852,45 @@ private final class OverlayController: NSObject, NSApplicationDelegate {
             panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.ignoresMouseEvents = true
-            panel.level = .screenSaver
-            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
             view = GlowBorderView(frame: NSRect(origin: .zero, size: appKitFrame.size))
             panel.contentView = view
             glowPanel = panel
+        }
+        switch order {
+        case .relative(_, let layer):
+            panel.level = NSWindow.Level(rawValue: layer)
+            panel.collectionBehavior = [.stationary, .fullScreenAuxiliary, .ignoresCycle]
+        case .frontmost:
+            panel.level = .screenSaver
+            panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        case .hidden:
+            break
         }
         glowGeneration &+= 1
         view.label = label
         panel.setFrame(appKitFrame, display: true)
         view.frame = NSRect(origin: .zero, size: appKitFrame.size)
         view.needsDisplay = true
+        func orderGlowPanel() {
+            switch order {
+            case .relative(let targetWindowID, _):
+                panel.order(.above, relativeTo: targetWindowID)
+            case .frontmost:
+                panel.orderFrontRegardless()
+            case .hidden:
+                break
+            }
+        }
         if !panel.isVisible || panel.alphaValue < 0.05 {
             panel.alphaValue = 0
-            panel.orderFrontRegardless()
+            orderGlowPanel()
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.25
                 panel.animator().alphaValue = 1
             }
         } else {
             panel.alphaValue = 1
-            panel.orderFrontRegardless()
+            orderGlowPanel()
         }
     }
 

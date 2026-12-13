@@ -128,5 +128,5 @@ func showWindowUseIndicator(for name: String, args: [String: Any]) {
     else { return }
     let appName = app.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
     let label = appName.map { "Deskhand is using \($0)" } ?? "Deskhand is using this app"
-    AgentCursor.shared.highlight(frame: target.frame, label: label)
+    AgentCursor.shared.highlight(frame: target.frame, label: label, windowID: target.wid)
 }
