@@ -6,6 +6,10 @@ Versions before 0.11.0 were released by the upstream project, [Munim Computer Us
 
 ## [Unreleased]
 
+### Fixed
+
+- **The "Deskhand is using" glow covered windows in front of its target (macOS).** The glow was always frontmost. The highlight now carries the target window's id and the overlay orders the glow relative to that window, so windows in front of a background target stay in front of its glow. With no window id the glow stays frontmost, and a target that is off screen hides it.
+
 ## [0.12.0] - 2026-12-12
 
 ### Changed
