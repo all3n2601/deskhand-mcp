@@ -6,6 +6,10 @@ Versions before 0.11.0 were released by the upstream project, [Munim Computer Us
 
 ## [Unreleased]
 
+### Changed
+
+- The npm package's README now has a quick start for Claude Code, Codex and Cursor, the macOS permission commands, how the launcher downloads and caches the binary, and links to the docs. It was three lines.
+
 ## [0.12.1] - 2026-12-13
 
 ### Fixed
