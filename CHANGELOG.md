@@ -6,6 +6,8 @@ Versions before 0.11.0 were released by the upstream project, [Munim Computer Us
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-13
+
 ### Fixed
 
 - **The "Deskhand is using" glow covered windows in front of its target (macOS).** The glow was always frontmost. The highlight now carries the target window's id and the overlay orders the glow relative to that window, so windows in front of a background target stay in front of its glow. With no window id the glow stays frontmost, and a target that is off screen hides it.
@@ -61,6 +63,7 @@ First release of Deskhand as its own project: published to npm as [`deskhand-mcp
 - **"Chrome's native host is not connected" while a host was still alive.** Chrome's extension opens one native host per registered name, and the bridge remembered only the newest connection, so dropping it reported no host even if the older one was connected. The bridge now tracks every live host and fails only the calls that were waiting on the one that dropped.
 - **A native host that hung before running.** A host Chrome launched from a binary under `~/Desktop`, `~/Documents` or `~/Downloads` could block in macOS's protected-folder check before `main`. `install-native-host` now copies the binary to `~/Library/Application Support/deskhand/deskhand` and the wrappers run the copy.
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.1
 [0.12.0]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.0
 [0.11.0]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.11.0
