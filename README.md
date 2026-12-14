@@ -29,9 +29,9 @@ It is an [MCP](https://modelcontextprotocol.io) server for coding agents (Claude
 </p>
 
 <p align="center">
-  <video src="https://github.com/user-attachments/assets/2a65d614-b63e-4847-afcc-6fc168802aa4" width="720" controls muted loop playsinline></video>
+  <img src=".github/resources/hero-take.webp" width="720" alt="A Claude session in T3 Code calling Deskhand tools while a background browser tab and a TextEdit window update on the right">
   <br>
-  <sub>A real recording, not an illustration: a Claude session in T3 Code calling Deskhand tools while a background browser tab and a TextEdit window update on the right. Does not play? <a href="docs/site/img/hero-take.mp4">Open the mp4</a>.</sub>
+  <sub>A real recording, not an illustration: a Claude session in T3 Code calling Deskhand tools while a background browser tab and a TextEdit window update on the right. <a href="docs/site/img/hero-take.mp4">Open the full-quality mp4</a>.</sub>
 </p>
 
 ```sh
@@ -75,6 +75,13 @@ Behind those prompts the agent uses the tools in [Tools](#tools-56): `get_app_st
 ## How Deskhand is different
 
 These are properties of Deskhand that were checked in this repository and on a Mac (see [docs/verification.md](docs/verification.md)). No other computer-use server was built or run for this README, so it makes no head-to-head claims against any of them; [compare it yourself](#compare-it-yourself) lists the questions to ask.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/resources/guardrails-dark.svg">
+    <img alt="Four safeguards: background-only mode, a policy you control, passwords kept out of the conversation, and verified edits." src=".github/resources/guardrails-light.svg" width="800">
+  </picture>
+</p>
 
 | Property | What it means for you | Seen live |
 | -------- | --------------------- | --------- |
@@ -165,15 +172,12 @@ For Codex or Cursor, put the same absolute path in `command`.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A["Agents<br/>Claude Code, Codex, Cursor,<br/>T3 Code, any MCP client"] -- stdio --> B["Broker<br/>one per user"]
-    B --> W["Worker<br/>accessibility trees,<br/>events to one window"]
-    B --> R["Browser bridge<br/>native messaging"]
-    W --> APPS["Your apps"]
-    R --> C["Chrome"]
-    R --> F["Firefox (Zen)"]
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/resources/how-it-works-dark.svg">
+    <img alt="Agents talk over stdio to one broker per user. The broker reaches a worker that reads accessibility trees and sends events to one window of your apps, and a browser bridge that reaches Chrome and Firefox (Zen) over native messaging." src=".github/resources/how-it-works-light.svg" width="800">
+  </picture>
+</p>
 
 The agent reads an app's accessibility tree, and every control gets an element id. It acts on an id, and the worker delivers the action to that one window instead of to the screen, so your pointer and focus are not involved. For web pages, the browser extension reads and fills the page from inside your browser and talks to the server over native messaging. Ownership, recovery and the health check are described in [docs/reliability.md](docs/reliability.md).
 
@@ -238,6 +242,13 @@ These include the round trip through the Zen extension and its native host, and 
 What passed in tests, and what did not run, is in [docs/verification.md](docs/verification.md).
 
 ## Working alongside you
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/resources/background-by-design-dark.svg">
+    <img alt="A lit agent window sits behind your own window. While the agent edits text in it, your pointer and your frontmost app stay where they were." src=".github/resources/background-by-design-light.svg" width="800">
+  </picture>
+</p>
 
 **macOS.** Element actions use accessibility; coordinate actions are delivered as events addressed to the target window. Verified here: pointer and frontmost app unchanged during an element click and a verified text edit in a background app.
 

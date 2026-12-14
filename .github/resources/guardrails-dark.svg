@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="896" height="332" viewBox="0 0 896 332" role="img" aria-labelledby="t d">
+<title id="t">Guardrails</title>
+<desc id="d">Four safeguards: background-only mode refuses foreground handoffs, a policy file can block apps and sites, passwords never reach the model, and edits are read back to verify them.</desc>
+<defs><marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0 0L9 4.5L0 9z" fill="#9ba5cc"/></marker></defs>
+<rect width="896" height="332" rx="16" fill="#0f1428"/>
+<rect x="24" y="24" width="416" height="132" rx="12" fill="#171f3d" stroke="#34406e" stroke-width="1.5"/>
+<rect x="24" y="40" width="4" height="26" rx="2" fill="#ffb547"/>
+<text x="44" y="59" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="600" fill="#e9ecf7" text-anchor="start">Background-only mode</text>
+<text x="44" y="86" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="400" fill="#9ba5cc" text-anchor="start">An agent that must not interrupt you cannot, even if it</text>
+<text x="44" y="104" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="400" fill="#9ba5cc" text-anchor="start">tries. Foreground handoffs are refused.</text>
+<rect x="44" y="118" width="376" height="26" rx="8" fill="#0f1428" stroke="#34406e" stroke-width="1"/>
+<text x="56" y="135" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="500" fill="#ffd08a" text-anchor="start">error: foreground_required</text>
+<rect x="456" y="24" width="416" height="132" rx="12" fill="#171f3d" stroke="#34406e" stroke-width="1.5"/>
+<rect x="456" y="40" width="4" height="26" rx="2" fill="#ffb547"/>
+<text x="476" y="59" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="600" fill="#e9ecf7" text-anchor="start">A policy you control</text>
+<text x="476" y="86" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="400" fill="#9ba5cc" text-anchor="start">A policy.json can block apps and sites. A broken file</text>
+<text x="476" y="104" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="400" fill="#9ba5cc" text-anchor="start">blocks everything instead of being ignored.</text>
+<rect x="476" y="118" width="376" height="26" rx="8" fill="#0f1428" stroke="#34406e" stroke-width="1"/>
+<text x="488" y="135" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="500" fill="#ffd08a" text-anchor="start">error: policy_blocked</text>
+<rect x="24" y="172" width="416" height="132" rx="12" fill="#171f3d" stroke="#34406e" stroke-width="1.5"/>
+<rect x="24" y="188" width="4" height="26" rx="2" fill="#ffb547"/>
+<text x="44" y="207" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="600" fill="#e9ecf7" text-anchor="start">Passwords stay out of the conversation</text>
+<text x="44" y="234" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="400" fill="#9ba5cc" text-anchor="start">Password and one-time-code fields are refused. You type</text>
+<text x="44" y="252" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="400" fill="#9ba5cc" text-anchor="start">a secret into a prompt the model never sees.</text>
+<rect x="44" y="266" width="376" height="26" rx="8" fill="#0f1428" stroke="#34406e" stroke-width="1"/>
+<text x="56" y="283" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="500" fill="#ffd08a" text-anchor="start">browser_request_credentials</text>
+<rect x="456" y="172" width="416" height="132" rx="12" fill="#171f3d" stroke="#34406e" stroke-width="1.5"/>
+<rect x="456" y="188" width="4" height="26" rx="2" fill="#ffb547"/>
+<text x="476" y="207" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="600" fill="#e9ecf7" text-anchor="start">Verified edits</text>
+<text x="476" y="234" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="400" fill="#9ba5cc" text-anchor="start">edit_text reads the value back, so the agent knows the</text>
+<text x="476" y="252" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="400" fill="#9ba5cc" text-anchor="start">text landed instead of assuming it did.</text>
+<rect x="476" y="266" width="376" height="26" rx="8" fill="#0f1428" stroke="#34406e" stroke-width="1"/>
+<text x="488" y="283" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="500" fill="#ffd08a" text-anchor="start">appended to e3 via accessibility; verified</text>
+</svg>
