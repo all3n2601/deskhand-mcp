@@ -3,15 +3,15 @@
 <desc id="d">Agents talk over stdio to one broker per user. The broker uses a worker that reads accessibility trees and sends events to one window of your apps, and a browser bridge that reaches Chrome and Firefox (Zen) over native messaging.</desc>
 <defs><marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0 0L9 4.5L0 9z" fill="#9ba5cc"/></marker></defs>
 <rect width="880" height="360" rx="16" fill="#0f1428"/>
-<rect x="24" y="75" width="210" height="210" rx="12" fill="#171f3d" stroke="#34406e" stroke-width="1.5"/>
-<text x="129" y="108" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="600" fill="#e9ecf7" text-anchor="middle">Agents</text>
-<text x="129" y="146" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">Claude Code</text>
-<text x="129" y="174" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">Codex</text>
-<text x="129" y="202" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">Cursor</text>
-<text x="129" y="230" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">T3 Code</text>
-<text x="129" y="258" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">any MCP client</text>
-<path d="M234 180 H266" fill="none" stroke="#9ba5cc" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
-<text x="250" y="168" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="500" fill="#9ba5cc" text-anchor="middle">stdio</text>
+<rect x="24" y="75" width="196" height="210" rx="12" fill="#171f3d" stroke="#34406e" stroke-width="1.5"/>
+<text x="122" y="108" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="600" fill="#e9ecf7" text-anchor="middle">Agents</text>
+<text x="122" y="146" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">Claude Code</text>
+<text x="122" y="174" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">Codex</text>
+<text x="122" y="202" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">Cursor</text>
+<text x="122" y="230" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">T3 Code</text>
+<text x="122" y="258" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="400" fill="#9ba5cc" text-anchor="middle">any MCP client</text>
+<path d="M220 180 H266" fill="none" stroke="#9ba5cc" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="243" y="168" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="500" fill="#9ba5cc" text-anchor="middle">stdio</text>
 <rect x="270" y="135" width="150" height="90" rx="12" fill="#1d2749" stroke="#ffb547" stroke-width="2"/>
 <text x="345" y="172" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="600" fill="#e9ecf7" text-anchor="middle">Broker</text>
 <text x="345" y="195" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="400" fill="#9ba5cc" text-anchor="middle">one per user</text>
