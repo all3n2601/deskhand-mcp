@@ -16,7 +16,7 @@ const owned = (id) => created.has(id) || adopted.has(id);
 // new `select` takes the tab over again, every command that writes to it or asks for a credential is refused here as not_found.
 const released = new Set();
 // A count per tab that goes up each time the worker lets the tab go (the daemon released or closed it, the person's Clean up did, the tab went
-// away). A request that began while the worker held the tab and is still under way when this changes is dropped: ownership checked once at
+// away) or the requests on it are cancelled (by tab, a revert, a release). A request that began while the worker held the tab and is still under way when this changes is dropped: ownership checked once at
 // the start is not ownership at the end (a credential prompt must not open, nor fill, for a tab let go of in between, even if it was taken
 // over again meanwhile).
 const letGoCount = new Map();
@@ -190,10 +190,13 @@ async function listTabs() {
 // Run a command in a tab's page agent, injecting it first if needed. Pages the browser
 // forbids scripting (chrome://, the web store, PDF viewer) answer "unsupported". With `frameId` the command runs in
 // that one frame of the tab (R6.2: a frame of another origin), never in the tab's own document.
-async function inPage(tabId, cmd, frameId) {
+// `stillValid`, when given, is asked once the page agent is in and before the command (the one that carries a person's typed values, for
+// one) is sent: nothing waits between its answer and the call, so a tab let go of during the injection is never written to.
+async function inPage(tabId, cmd, frameId, stillValid) {
   const target = frameId === undefined ? { tabId } : { tabId, frameIds: [frameId] };
   try {
     await api.scripting.executeScript({ target, files: ["content.js"] });
+    if (stillValid && !stillValid()) return { err: "not_found" };
     const [res] = await api.scripting.executeScript({
       target,
       func: (c) => globalThis.__deskhand.run(c),
@@ -1108,7 +1111,9 @@ async function complete(p, answer) {
   if (!now || now.url !== p.expectUrl) return { err: "conflict" };
   if (!owned(p.tab) || letGoOf(p.tab) !== p.held) return { ok: { origin, outcome: "cancelled" } }; // let go of while the person typed: nothing is filled
   const entries = p.spec.fields.filter((f) => typeof answer.values[f.el] === "string").map((f) => ({ token: f.token, value: answer.values[f.el] }));
-  const r = await unlessDialog(p.tab, () => inPage(p.tab, { cmd: "cred_fill", entries, expect_url: p.expectUrl }));
+  const stillValid = () => sameSession() && owned(p.tab) && letGoOf(p.tab) === p.held;
+  const r = await unlessDialog(p.tab, () => inPage(p.tab, { cmd: "cred_fill", entries, expect_url: p.expectUrl }, undefined, stillValid));
+  if (r.err === "not_found" && !stillValid()) return { ok: { origin, outcome: "cancelled" } }; // let go of while the page agent was going in
   if (r.err) return { err: r.err };
   const byToken = new Map(p.spec.fields.map((f) => [f.token, f.el]));
   const ids = (list) => (Array.isArray(list) ? list : []).map((t) => byToken.get(t)).filter(Boolean);
@@ -1119,6 +1124,7 @@ async function complete(p, answer) {
 
 // every prompt of a tab ends as a cancel: the tab went, was let go, moved to another address, or the agent withdrew it
 function cancelPrompts(tab) {
+  letGo(tab); // also ends a request still being described, which has no prompt to cancel yet
   for (const [id, p] of [...prompts]) if (p.tab === tab) finishPrompt(id, { cancelled: true });
 }
 

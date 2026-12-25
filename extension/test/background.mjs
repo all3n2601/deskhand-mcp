@@ -117,7 +117,7 @@ function makeBrowser(opts = {}) {
       onRemoved: { addListener: (f) => b.windowGone.push(f) },
     },
     scripting: { executeScript: async ({ target, func, args }) => {
-      if (!func) return [];
+      if (!func) { await b.onInject?.(target); return []; } // the page agent going in
       (b.scripted ??= []).push(target);
       if (target?.allFrames && b.probeResults) return b.probeResults; // the probe of every frame of a tab (R6.2)
       if (!b.pageAnswer) throw new Error("not scriptable in this fake");
@@ -1471,6 +1471,15 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   r = await pending;
   check("so is one overtaken by a release and a re-select", r.err === "not_found" && prompts().length === 0, JSON.stringify(r));
 
+  // a by-tab cancel (the agent withdrawing a request whose ticket never reached it) while the page is being described
+  await take();
+  pending = request();
+  await until(() => gate !== null);
+  await ask(b, { cmd: "credentials_cancel", tab });
+  gate(); gate = null;
+  r = await pending;
+  check("so is one withdrawn by tab while the page is being described", r.err === "not_found" && prompts().length === 0, JSON.stringify(r));
+
   // the person approves, and the tab is let go while the worker looks the tab up before filling
   hold = false;
   await take();
@@ -1487,6 +1496,17 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   let out = null;
   for (let i = 0; i < 100 && !out; i++) { const st = await ask(b, { cmd: "credentials_status", ticket: started.ok.ticket }); if (st.err || st.ok.outcome !== "pending") out = st; else await sleep(10); }
   check("an approved request whose tab is let go before the fill is cancelled and fills nothing", out?.ok?.outcome === "cancelled" && filled === null, JSON.stringify([out, filled]));
+
+  // and once more, with the tab let go while the page agent is being injected: the last moment before the values are sent
+  await take();
+  const second = await request();
+  await until(() => prompts().length === 2);
+  const w2 = prompts()[1];
+  b.onInject = async () => { b.onInject = null; await send({ type: "deskhand-cleanup" }, options); };
+  await send({ type: "deskhand-prompt-answer", id: w2.url.split("#")[1], approved: true, values: { 3: "ada" } }, { id: "fakeextid", tab: { id: 999, windowId: w2.id }, url: w2.url });
+  let out2 = null;
+  for (let i = 0; i < 100 && !out2; i++) { const st = await ask(b, { cmd: "credentials_status", ticket: second.ok.ticket }); if (st.err || st.ok.outcome !== "pending") out2 = st; else await sleep(10); }
+  check("an approved request whose tab is let go while the page agent goes in fills nothing", out2?.ok?.outcome === "cancelled" && filled === null && b.onInject === null, JSON.stringify([out2, filled]));
 }
 
 // ---- B11 and the options page's Clean up: let go of what is left behind ----
