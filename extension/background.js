@@ -15,6 +15,13 @@ const owned = (id) => created.has(id) || adopted.has(id);
 // Tabs the person's Clean up let go of while the daemon still thought it held them. The daemon is not told (see `cleanUp`), so until a
 // new `select` takes the tab over again, every command that writes to it or asks for a credential is refused here as not_found.
 const released = new Set();
+// A count per tab that goes up each time the worker lets the tab go (the daemon released or closed it, the person's Clean up did, the tab went
+// away). A request that began while the worker held the tab and is still under way when this changes is dropped: ownership checked once at
+// the start is not ownership at the end (a credential prompt must not open, nor fill, for a tab let go of in between, even if it was taken
+// over again meanwhile).
+const letGoCount = new Map();
+const letGo = (id) => letGoCount.set(id, (letGoCount.get(id) ?? 0) + 1);
+const letGoOf = (id) => letGoCount.get(id) ?? 0;
 // Commands that change a page or ask for a credential. (Reads of a tab the daemon was never given are allowed, as before; the debugger
 // commands and the tab commands already check `owned`.)
 const WRITES = new Set(["click", "append", "set", "hover", "key", "key_probe", "type", "focus", "scroll", "dropdown", "credentials"]);
@@ -273,7 +280,7 @@ function openForAgent(url) {
 }
 
 function closeCreated() {
-  for (const id of [...created, ...adopted]) detach(id);
+  for (const id of [...created, ...adopted]) { detach(id); letGo(id); }
   declined.clear();
   for (const id of created) api.tabs.remove(id).catch(() => {});
   created.clear();
@@ -492,7 +499,7 @@ async function cleanUp() {
   const prompting = prompts.size;
   for (const id of [...prompts.keys()]) finishPrompt(id, { cancelled: true });
   const held = new Set([...created, ...adopted]);
-  for (const id of held) released.add(id);
+  for (const id of held) { released.add(id); letGo(id); }
   created.clear();
   adopted.clear();
   declined.clear();
@@ -1020,6 +1027,7 @@ async function tabCommand(msg) {
       if (!owned(msg.tab)) return { err: "not_found" }; // never a tab we were not given
       created.delete(msg.tab);
       adopted.delete(msg.tab);
+      letGo(msg.tab);
       detach(msg.tab);
       declined.delete(msg.tab);
       await api.tabs.remove(msg.tab);
@@ -1029,6 +1037,7 @@ async function tabCommand(msg) {
       cancelPrompts(msg.tab);
       created.delete(msg.tab);
       adopted.delete(msg.tab);
+      letGo(msg.tab);
       detach(msg.tab);
       declined.delete(msg.tab);
       return { ok: {} };
@@ -1041,6 +1050,7 @@ async function tabCommand(msg) {
       if (msg.close === true) {
         created.delete(msg.tab);
         adopted.delete(msg.tab);
+        letGo(msg.tab);
         detach(msg.tab);
         await api.tabs.remove(msg.tab);
       } else {
@@ -1096,6 +1106,7 @@ async function complete(p, answer) {
   const now = await api.tabs.get(p.tab).catch(() => null);
   if (!sameSession()) return { ok: { origin, outcome: "cancelled" } }; // it went away and came back while the tab was looked up
   if (!now || now.url !== p.expectUrl) return { err: "conflict" };
+  if (!owned(p.tab) || letGoOf(p.tab) !== p.held) return { ok: { origin, outcome: "cancelled" } }; // let go of while the person typed: nothing is filled
   const entries = p.spec.fields.filter((f) => typeof answer.values[f.el] === "string").map((f) => ({ token: f.token, value: answer.values[f.el] }));
   const r = await unlessDialog(p.tab, () => inPage(p.tab, { cmd: "cred_fill", entries, expect_url: p.expectUrl }));
   if (r.err) return { err: r.err };
@@ -1154,6 +1165,7 @@ async function credentials(msg, from = port) {
   if (!Array.isArray(els) || els.length < 1 || els.length > 6 || new Set(els).size !== els.length || !els.every((e) => typeof e === "string" && /^\d+(\.\d+)*$/.test(e))) return { err: "invalid_input" };
   const kinds = Array.isArray(msg.kinds) ? msg.kinds : [];
   if (!owned(msg.tab)) return { err: "not_found" }; // audit B14: the daemon checks this too; the extension does not rely on that
+  const held = letGoOf(msg.tab);
   const tab = await api.tabs.get(msg.tab);
   if (!tab.url || tab.url !== msg.expect_url || !isWeb(tab.url)) return { err: "not_found" };
   const url = new URL(tab.url);
@@ -1169,8 +1181,10 @@ async function credentials(msg, from = port) {
   const shown = { origin, secure: secureOrigin(url), reason: plain(msg.reason, 300), fields: fields.map((f) => ({ el: f.el, kind: f.kind, label: f.label })) };
   const wanted = Number.isFinite(msg.timeout_ms) ? msg.timeout_ms : CRED_DEFAULT_MS;
   const ms = Math.min(Math.max(wanted, CRED_MIN_MS), CRED_MAX_MS);
+  // the tab may have been let go while the page was looked at: no prompt is opened for it (nothing between this and `prompts.set` waits)
+  if (!owned(msg.tab) || letGoOf(msg.tab) !== held) return { err: "not_found" };
   const id = crypto.randomUUID(), ticket = crypto.randomUUID();
-  const p = { ticket, from, tab: msg.tab, expectUrl: msg.expect_url, spec: { origin, fields, shown }, windowId: null, timer: setTimeout(() => finishPrompt(id, { timedOut: true }), ms) };
+  const p = { ticket, from, tab: msg.tab, held, expectUrl: msg.expect_url, spec: { origin, fields, shown }, windowId: null, timer: setTimeout(() => finishPrompt(id, { timedOut: true }), ms) };
   prompts.set(id, p);
   inflight.set(ticket, p);
   try {
@@ -1286,7 +1300,7 @@ api.runtime.onMessage.addListener((m, sender, respond) => {
 async function rewatch(tabId) {
   if (watching && tabId !== undefined) await inPage(tabId, { cmd: "watch", on: true });
 }
-api.tabs.onRemoved.addListener((tabId) => { released.delete(tabId); created.delete(tabId); adopted.delete(tabId); dbg.delete(tabId); typeBinds.delete(tabId); });
+api.tabs.onRemoved.addListener((tabId) => { letGo(tabId); released.delete(tabId); created.delete(tabId); adopted.delete(tabId); dbg.delete(tabId); typeBinds.delete(tabId); });
 api.tabs.onActivated.addListener(({ tabId }) => rewatch(tabId));
 api.tabs.onUpdated.addListener((tabId, info, tab) => { if (info.status === "complete" && tab.active) rewatch(tabId); });
 

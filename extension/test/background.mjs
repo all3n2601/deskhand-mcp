@@ -1437,6 +1437,58 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   c.hostMissing = false;
 }
 
+// ---- a credential request overtaken by Clean up, a release or a release and re-select while it is under way (security review) ----
+{
+  const b = makeBrowser();
+  const url = "https://bank.test/login";
+  const tab = b.add({ url, title: "Sign in" });
+  const options = { id: "fakeextid", url: "chrome-extension://fakeextid/options.html" };
+  const send = (m, sender) => new Promise((res) => { let answered = false; const respond = (v) => { answered = true; res(v); }; for (const f of b.runtimeListeners) f(m, sender, respond); setTimeout(() => { if (!answered) res("no answer"); }, 100); });
+  let gate = null, hold = true, filled = null;
+  b.pageAnswer = async (c) => {
+    if (c.cmd === "cred_describe") { if (hold) await new Promise((r) => (gate = r)); return { ok: { fields: c.els.map((el) => ({ el, token: "tok" + el, type: "text", label: "User" })) } }; }
+    if (c.cmd === "cred_fill") { filled = c.entries; return { ok: { filled: c.entries.map((e) => e.token), gone: [], empty: [], rejected: [] } }; }
+    return { ok: {} };
+  };
+  const prompts = () => b.log.windows.filter((w) => w.url?.includes("prompt.html"));
+  const take = () => ask(b, { cmd: "select", tab, show: false });
+  const request = () => ask(b, { cmd: "credentials", tab, els: ["3"], reason: "to sign you in", timeout_ms: 60000, expect_url: url });
+
+  await take();
+  let pending = request();
+  await until(() => gate !== null);
+  check("Clean up while the page is being described", (await send({ type: "deskhand-cleanup" }, options))?.released === 1);
+  gate(); gate = null;
+  let r = await pending;
+  check("a request overtaken by Clean up opens no prompt and answers not_found", r.err === "not_found" && prompts().length === 0, JSON.stringify(r));
+
+  await take();
+  pending = request();
+  await until(() => gate !== null);
+  await ask(b, { cmd: "release", tab });
+  await take(); // released and taken over again while the page was being described: a new grant, not the one the request began under
+  gate(); gate = null;
+  r = await pending;
+  check("so is one overtaken by a release and a re-select", r.err === "not_found" && prompts().length === 0, JSON.stringify(r));
+
+  // the person approves, and the tab is let go while the worker looks the tab up before filling
+  hold = false;
+  await take();
+  const started = await request();
+  await until(() => prompts().length === 1);
+  const w = prompts()[0];
+  const id = w.url.split("#")[1];
+  b.getDelay = 60;
+  const answered = send({ type: "deskhand-prompt-answer", id, approved: true, values: { 3: "ada" } }, { id: "fakeextid", tab: { id: 999, windowId: w.id }, url: w.url }); // (no reply is ever sent to it: not awaited)
+  await sleep(10); // the worker is now looking the tab up, 60 ms
+  await send({ type: "deskhand-cleanup" }, options);
+  await answered;
+  b.getDelay = 0;
+  let out = null;
+  for (let i = 0; i < 100 && !out; i++) { const st = await ask(b, { cmd: "credentials_status", ticket: started.ok.ticket }); if (st.err || st.ok.outcome !== "pending") out = st; else await sleep(10); }
+  check("an approved request whose tab is let go before the fill is cancelled and fills nothing", out?.ok?.outcome === "cancelled" && filled === null, JSON.stringify([out, filled]));
+}
+
 // ---- B11 and the options page's Clean up: let go of what is left behind ----
 {
   // B11: a worker that restarts with the switch OFF still lets go of tabs the browser shows as attached to it
