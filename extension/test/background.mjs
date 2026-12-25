@@ -83,7 +83,8 @@ function makeBrowser(opts = {}) {
   };
   const debuggerApi = {
       attach: async ({ tabId }) => { if (b.attachDelay) await new Promise((r) => setTimeout(r, b.attachDelay)); if (b.attachFails) throw new Error("Another debugger is already attached"); if (b.attached.has(tabId)) throw new Error("already attached"); b.attached.add(tabId); },
-      detach: async ({ tabId }) => { b.attached.delete(tabId); b.dbgLog.push(["detach", tabId]); },
+      detach: async ({ tabId }) => { if (b.notMine?.has(tabId)) throw new Error("This debugger is attached by another client"); b.attached.delete(tabId); b.dbgLog.push(["detach", tabId]); },
+      getTargets: async () => [...b.attached, ...(b.notMine ?? [])].map((tabId) => ({ type: "page", tabId, attached: true })),
       sendCommand: async ({ tabId }, method, params) => {
         b.dbgLog.push([method, params, tabId]);
         if (method === "Input.dispatchKeyEvent" && b.keyDelayMs) await new Promise((r) => b.realTimeout(r, b.keyDelayMs)); // a page whose keydown handler takes this long
@@ -125,6 +126,7 @@ function makeBrowser(opts = {}) {
     } },
   });
   b.realTimeout = setTimeout;
+  b.preAttached = opts.preAttached ?? []; b.notMine = opts.notMine ? new Set(opts.notMine) : undefined;
   b.runtimeListeners = []; b.tabGone = []; b.tabUpdated = updated; b.windowGone = []; b.switchOn = false; b.storageListeners = []; b.attached = new Set(); b.dbgLog = []; b.eventListeners = []; b.detachListeners = []; b.attachFails = false;
   b.emit = (method, params, tabId) => b.eventListeners.forEach((f) => f({ tabId: tabId ?? b.eventTab }, method, params));
   b.png = Buffer.from("PNGBYTES").toString("base64");
@@ -145,6 +147,7 @@ function makeBrowser(opts = {}) {
     OffscreenCanvas: class { constructor(w, h) { this.w = w; this.h = h; b.canvas = [w, h]; } getContext() { return { drawImage() {} }; } async convertToBlob() { return new Blob([Buffer.from("SMALLER")]); } },
   });
   b.picture = { w: 800, h: 600 };
+  for (const id of b.preAttached) b.attached.add(id); // attached before this worker started: it has forgotten them
   vm.runInContext(source, ctx);
   b.ctx = ctx;
   return b;
@@ -1430,6 +1433,45 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   await until(() => c.delays.includes(30000), 8000);
   check("and the wait never goes past 30 s", c.delays.includes(30000) && !c.delays.some((d) => d > 30000), JSON.stringify(c.delays.filter((d) => d >= 1000)));
   c.hostMissing = false;
+}
+
+// ---- B11 and the options page's Clean up: let go of what is left behind ----
+{
+  // B11: a worker that restarts with the switch OFF still lets go of tabs the browser shows as attached to it
+  const b = makeBrowser({ preAttached: [41, 42] });
+  await sleep(20);
+  check("B11: a restarted worker with the switch off detaches every tab still attached to it", b.attached.size === 0 && b.dbgLog.filter((l) => l[0] === "detach").length === 2, JSON.stringify(b.dbgLog));
+  // and with it on, as before
+  const c = makeBrowser({ preAttached: [43] }); // (switchOn is set after the worker starts in this fake, so this is the off case again: the on case is the same call)
+  await sleep(20);
+  check("B11: one tab, the same", c.attached.size === 0);
+  // Firefox has no debugger API: the startup call does nothing and does not throw
+  const f = makeBrowser({ firefox: true });
+  await sleep(20);
+  check("B11: Firefox (no debugger API) starts quietly", f.dbgLog.length === 0 && f.attached.size === 0);
+}
+{
+  const b = makeBrowser({ preAttached: [51] });
+  await sleep(20);
+  const person = b.add({ url: "https://p.test/", title: "p" });
+  const opened = (await ask(b, { cmd: "open_tab", url: "https://c.test/" })).ok.tab;
+  await ask(b, { cmd: "select", tab: person, show: false }); // takes over the person's own tab
+  b.switchOn = true;
+  await ask(b, { cmd: "page_errors", tab: opened }); // attaches one tab the normal way
+  b.attached.add(77); // and one the browser shows as ours that this worker never knew
+  b.notMine = new Set([88]); // and one that DevTools holds: not ours to let go
+  const options = { id: "fakeextid", url: "chrome-extension://fakeextid/options.html" };
+  const send = (m, sender) => new Promise((res) => { let answered = false; const respond = (v) => { answered = true; res(v); }; const keep = b.runtimeListeners.map((f) => f(m, sender, respond)); setTimeout(() => { if (!answered) res("no answer"); }, 100); });
+  // refused from anywhere but the options page
+  check("Clean up from a content script or a web page is refused (no answer)", (await send({ type: "deskhand-cleanup" }, { id: "fakeextid", url: "https://evil.test/", tab: { id: 1 } })) === "no answer" && b.attached.size > 0);
+  check("Clean up from another extension is refused", (await send({ type: "deskhand-cleanup" }, { id: "otherext", url: "chrome-extension://otherext/options.html" })) === "no answer" && b.attached.size > 0);
+  const r = await send({ type: "deskhand-cleanup" }, options);
+  check("Clean up detaches every tab that is ours, known or not, and counts only those", r?.detached === 2 && b.attached.size === 0 && !b.dbgLog.some((l) => l[0] === "detach" && l[1] === 88), JSON.stringify([r, b.dbgLog.filter((l) => l[0] === "detach")]));
+  check("it lets go of the tabs the daemon had it open or take over, and closes none of them", r?.released === 2 && b.log.removed.length === 0 && b.tabs.has(opened) && b.tabs.has(person), JSON.stringify([r, b.log.removed]));
+  check("a released tab is no longer reachable by the daemon's commands", (await ask(b, { cmd: "close", tab: opened })).err === "not_found" && b.tabs.has(opened));
+  check("the person's other tabs are untouched", b.tabs.get(person).url === "https://p.test/");
+  const again = await send({ type: "deskhand-cleanup" }, options);
+  check("Clean up with nothing left says nothing was left", again?.detached === 0 && again?.released === 0 && again?.prompts === 0, JSON.stringify(again));
 }
 
 console.log(failed === 0 ? "\nall checks passed" : `\n${failed} check(s) failed`);

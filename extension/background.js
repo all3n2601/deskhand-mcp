@@ -454,11 +454,44 @@ api.storage?.onChanged?.addListener((changes, area) => {
 });
 // the switch is only ever flipped from the options page: not by a content script in a web page's world
 try { api.storage?.local?.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }); } catch (_) { /* older browsers */ }
-// a restarted service worker has forgotten which tabs it held: let go of anything the browser still shows as attached to us
-(async () => {
-  if (!(await debuggerOn())) return;
-  try { for (const t of await api.debugger.getTargets()) if (t.attached && t.tabId !== undefined) Promise.resolve(api.debugger.detach({ tabId: t.tabId })).catch(() => {}); } catch (_) { /* none */ }
-})();
+// Let go of every tab the browser still shows as attached to this extension, and say how many were really let go. A restarted
+// service worker has forgotten which tabs it held, so this does not look at `dbg`. It also does not look at the switch (audit B11):
+// a person who turned the switch off while the worker was suspended or had crashed would otherwise keep Chrome's "started debugging
+// this browser" bar on those tabs for good. Detaching needs no permission beyond the manifest's, and a target that another client
+// (DevTools, another extension) holds refuses the detach, which is not counted.
+async function detachAttached(known = []) {
+  if (!debuggerSupported() || typeof api.debugger?.detach !== "function") return 0;
+  const ids = new Set(known);
+  try {
+    if (typeof api.debugger.getTargets === "function") for (const t of await api.debugger.getTargets()) if (t.attached && t.tabId !== undefined) ids.add(t.tabId);
+  } catch (_) { /* none */ }
+  let n = 0;
+  await Promise.all([...ids].map(async (id) => {
+    dbg.delete(id);
+    typeBinds.delete(id);
+    try { await api.debugger.detach({ tabId: id }); n++; } catch (_) { /* not attached to us */ }
+  }));
+  return n;
+}
+void detachAttached();
+
+// The person's own "let go of everything" (the options page's Clean up button): for when a provider or the browser stopped halfway and
+// something is left. It never closes a tab, never touches a tab the daemon did not hand us, and says what it did.
+//   detached: debugger attachments let go (Chrome's debugging bar goes with them), whatever the switch says
+//   released: tabs this worker held for the daemon (opened or taken over) that it holds no longer; they stay open and are the person's
+//   prompts:  credential prompts that were waiting, answered "cancelled" so nobody waits for them
+// The daemon is not told: its next command on a released tab answers not_found, which is the same answer a closed tab gets.
+async function cleanUp() {
+  const prompting = prompts.size;
+  for (const id of [...prompts.keys()]) finishPrompt(id, { cancelled: true });
+  const released = new Set([...created, ...adopted]).size;
+  created.clear();
+  adopted.clear();
+  declined.clear();
+  for (const [id, st] of [...dbg]) for (const w of st.waiters) w(false); // a command waiting on a dialog is not claimed to have met one
+  const detached = await detachAttached([...dbg.keys()]);
+  return { detached, released, prompts: prompting };
+}
 
 // Attach to a tab the daemon owns, if the person allowed the debugger. Null when it is not allowed or cannot be done.
 function attach(tabId) {
@@ -1227,6 +1260,12 @@ async function onCommand(msg, from = port) {
 // Page events -> daemon
 api.runtime.onMessage.addListener((m, sender, respond) => {
   if (typeof m?.type === "string" && m.type.startsWith("deskhand-prompt-")) return onPromptMessage(m, sender, respond);
+  // the options page's Clean up button, and nothing else: not a content script (its sender.url is the web page's), not a web page
+  if (m?.type === "deskhand-cleanup") {
+    if (sender?.id !== api.runtime.id || String(sender.url ?? "").split("#")[0] !== api.runtime.getURL("options.html")) return false;
+    cleanUp().then(respond, () => respond({ err: "failed" }));
+    return true;
+  }
   if (m?.type === "deskhand-event" && sender.tab && watching) {
     port?.postMessage({ type: "event", tab: sender.tab.id, url: m.url, event: m.event });
   }
