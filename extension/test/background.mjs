@@ -1113,6 +1113,7 @@ async function ask(b, msg) {
   const b = makeBrowser();
   const url = "https://bank.test/login";
   const tab = b.add({ url, title: "Sign in", active: false });
+  await ask(b, { cmd: "select", tab, show: false }); // the daemon took the tab over first (audit B14: the extension refuses a credential request on any other)
   const SECRET = "hunter2-s3cret";
   let described = 0, filledWith = null, fillReply = null;
   b.pageAnswer = async (c) => {
@@ -1127,6 +1128,7 @@ async function ask(b, msg) {
   const status = (ticket) => ask(b, { cmd: "credentials_status", ticket });
   // start a request: it answers at once with a ticket, and the window is open
   const open = async (extra = {}) => {
+    await ask(b, { cmd: "select", tab, show: false }); // the daemon holds the tab (a closed or released one is taken over again)
     const before = b.log.windows.length;
     const started = await ask(b, { cmd: "credentials", tab, els: ["3", "5"], kinds: ["username"], reason: "to sign you in", timeout_ms: 60000, expect_url: url, ...extra });
     for (let i = 0; i < 100 && b.log.windows.length === before && !started.err; i++) await sleep(5);
@@ -1470,6 +1472,18 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   check("it lets go of the tabs the daemon had it open or take over, and closes none of them", r?.released === 2 && b.log.removed.length === 0 && b.tabs.has(opened) && b.tabs.has(person), JSON.stringify([r, b.log.removed]));
   check("a released tab is no longer reachable by the daemon's commands", (await ask(b, { cmd: "close", tab: opened })).err === "not_found" && b.tabs.has(opened));
   check("the person's other tabs are untouched", b.tabs.get(person).url === "https://p.test/");
+  // what the person let go of is not written to or asked for credentials, though the daemon still thinks it holds the tab (audit review)
+  b.pageAnswer = async () => ({ ok: {} });
+  for (const cmd of ["click", "set", "type", "append", "key", "hover", "focus", "scroll", "dropdown", "credentials"]) {
+    const r = await ask(b, { cmd, tab: opened, el: "1", text: "x", key: "a", els: ["1"], expect_url: b.tabs.get(opened).url });
+    check(`after Clean up, ${cmd} on a released tab is refused as not_found and reaches no page`, r.err === "not_found", JSON.stringify(r));
+  }
+  check("none of those wrote to the released page", !(b.scripted ?? []).some((t) => t.tabId === opened));
+  check("a read of the page is still answered (reads of a tab the daemon was never given always were)", (await ask(b, { cmd: "snapshot", tab: opened })).err !== "not_found");
+  await ask(b, { cmd: "select", tab: opened, show: false });
+  check("taking the tab over again with select makes it writable again", (await ask(b, { cmd: "click", tab: opened, el: "1" })).err !== "not_found");
+  const retaken = await send({ type: "deskhand-cleanup" }, options);
+  check("Clean up again lets go of the tab that was taken over again, and of nothing else", retaken?.detached === 1 && retaken?.released === 1 && retaken?.prompts === 0, JSON.stringify(retaken));
   const again = await send({ type: "deskhand-cleanup" }, options);
   check("Clean up with nothing left says nothing was left", again?.detached === 0 && again?.released === 0 && again?.prompts === 0, JSON.stringify(again));
 }

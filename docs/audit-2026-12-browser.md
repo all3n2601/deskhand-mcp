@@ -45,7 +45,7 @@ Each finding was re-read against `origin/main` at `8b28823` (the audit itself wa
 | B11 | **Fixed** (this change) | The startup detach no longer looks at the debugger switch: a restarted worker lets go of every tab the browser shows as attached to it (`detachAttached()` in `background.js`), and the options page has a Clean up button that does the same on demand. Unit-tested against the fake browser and run in real headless Chrome for Testing (`extension/test/e2e/scenarios/11-cleanup.mjs`). Not run: a worker killed by the browser while a tab was attached. |
 | B12 | **Open** | `BrowserPlatform::tree` still sends `snapshot` without `expect_url`; `inPage` still injects before any URL check. |
 | B13 | **Open** (the dialog-message and upload-summary part is fixed in #124) | `redact_json` still leaves `title`, `validation`, `name` and `options[].label`; `page_errors` still does not filter request URLs through `SitePolicy`. |
-| B14 | **Open** | `credentials()` in `background.js` still has no `owned(msg.tab)` check. |
+| B14 | **Fixed** (this change) | `credentials()` in `background.js` now refuses a tab the worker was not given (`not_found`). |
 | B15 | **Open** | The `onMessage` relay still forwards `m.url`, and `onInput` does not check `isTrusted`. |
 | B16 | **Open** | The dialog message is still cut to 500 characters before the risk check. |
 | B17 | **Open** | `manifest()` still does not validate Chrome ids against `^[a-p]{32}$`. |

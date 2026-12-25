@@ -12,6 +12,12 @@ let port = null;
 const created = new Set();
 const adopted = new Set();
 const owned = (id) => created.has(id) || adopted.has(id);
+// Tabs the person's Clean up let go of while the daemon still thought it held them. The daemon is not told (see `cleanUp`), so until a
+// new `select` takes the tab over again, every command that writes to it or asks for a credential is refused here as not_found.
+const released = new Set();
+// Commands that change a page or ask for a credential. (Reads of a tab the daemon was never given are allowed, as before; the debugger
+// commands and the tab commands already check `owned`.)
+const WRITES = new Set(["click", "append", "set", "hover", "key", "key_probe", "type", "focus", "scroll", "dropdown", "credentials"]);
 let retry = 1000;
 let watching = false;
 
@@ -480,17 +486,19 @@ void detachAttached();
 //   detached: debugger attachments let go (Chrome's debugging bar goes with them), whatever the switch says
 //   released: tabs this worker held for the daemon (opened or taken over) that it holds no longer; they stay open and are the person's
 //   prompts:  credential prompts that were waiting, answered "cancelled" so nobody waits for them
-// The daemon is not told: its next command on a released tab answers not_found, which is the same answer a closed tab gets.
+// The daemon is not told (that needs a protocol change), so the extension itself refuses it: every command that writes to a released tab or
+// asks for a credential on it answers not_found, as for a closed tab, until a `select` takes the tab over again (`released`, `WRITES`).
 async function cleanUp() {
   const prompting = prompts.size;
   for (const id of [...prompts.keys()]) finishPrompt(id, { cancelled: true });
-  const released = new Set([...created, ...adopted]).size;
+  const held = new Set([...created, ...adopted]);
+  for (const id of held) released.add(id);
   created.clear();
   adopted.clear();
   declined.clear();
   for (const [id, st] of [...dbg]) for (const w of st.waiters) w(false); // a command waiting on a dialog is not claimed to have met one
   const detached = await detachAttached([...dbg.keys()]);
-  return { detached, released, prompts: prompting };
+  return { detached, released: held.size, prompts: prompting };
 }
 
 // Attach to a tab the daemon owns, if the person allowed the debugger. Null when it is not allowed or cannot be done.
@@ -1004,6 +1012,7 @@ async function tabCommand(msg) {
       // it is: then the person's view is untouched and the page is driven in the background
       if (msg.show !== false) await api.tabs.update(msg.tab, { active: true });
       if (!created.has(msg.tab)) adopted.add(msg.tab);
+      released.delete(msg.tab); // taken over again, on purpose
       await attach(msg.tab);
       return { ok: await landed(msg.tab, false) };
     }
@@ -1144,6 +1153,7 @@ async function credentials(msg, from = port) {
   const els = msg.els;
   if (!Array.isArray(els) || els.length < 1 || els.length > 6 || new Set(els).size !== els.length || !els.every((e) => typeof e === "string" && /^\d+(\.\d+)*$/.test(e))) return { err: "invalid_input" };
   const kinds = Array.isArray(msg.kinds) ? msg.kinds : [];
+  if (!owned(msg.tab)) return { err: "not_found" }; // audit B14: the daemon checks this too; the extension does not rely on that
   const tab = await api.tabs.get(msg.tab);
   if (!tab.url || tab.url !== msg.expect_url || !isWeb(tab.url)) return { err: "not_found" };
   const url = new URL(tab.url);
@@ -1211,6 +1221,7 @@ async function onCommand(msg, from = port) {
   const reply = replyOn(from);
   try {
     if (cmd === "tabs") return reply(id, { ok: await listTabs() });
+    if (WRITES.has(cmd) && released.has(msg.tab)) return reply(id, { err: "not_found" }); // let go by Clean up: not ours any more
     // a command for a frame of another origin (R6.2), whatever it is, never goes anywhere but through here: four commands, and the
     // page agent in the frame checks the rest
     if (msg.frame !== undefined) {
@@ -1275,7 +1286,7 @@ api.runtime.onMessage.addListener((m, sender, respond) => {
 async function rewatch(tabId) {
   if (watching && tabId !== undefined) await inPage(tabId, { cmd: "watch", on: true });
 }
-api.tabs.onRemoved.addListener((tabId) => { created.delete(tabId); adopted.delete(tabId); dbg.delete(tabId); typeBinds.delete(tabId); });
+api.tabs.onRemoved.addListener((tabId) => { released.delete(tabId); created.delete(tabId); adopted.delete(tabId); dbg.delete(tabId); typeBinds.delete(tabId); });
 api.tabs.onActivated.addListener(({ tabId }) => rewatch(tabId));
 api.tabs.onUpdated.addListener((tabId, info, tab) => { if (info.status === "complete" && tab.active) rewatch(tabId); });
 
