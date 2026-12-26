@@ -43,3 +43,20 @@ api.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.debugger) void show();
 });
 void show();
+
+// Clean up: ask the service worker to let go of everything it holds (see `cleanUp` in background.js).
+const cleanupButton = document.getElementById("cleanup-run");
+const cleanupStatus = document.getElementById("cleanup-status");
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+cleanupButton.addEventListener("click", async () => {
+  cleanupButton.disabled = true;
+  try {
+    const r = await api.runtime.sendMessage({ type: "deskhand-cleanup" });
+    if (!r || r.err) throw new Error("no answer");
+    cleanupStatus.textContent = `Let go of ${plural(r.detached, "debugger attachment", "debugger attachments")}, ${plural(r.released, "tab", "tabs")} (left open) and ${plural(r.prompts, "waiting prompt", "waiting prompts")}.`;
+  } catch (_) {
+    cleanupStatus.textContent = "Could not clean up: the extension did not answer. Reload it from the browser's extensions page.";
+  } finally {
+    cleanupButton.disabled = false;
+  }
+});

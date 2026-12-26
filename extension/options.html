@@ -89,6 +89,7 @@
     color: var(--warn);
   }
   .warning p { margin: .4rem 0 0; }
+  .cleanup { margin: 1.5rem 0 0; }
   .small { color: var(--muted); font-size: .9rem; margin: 1rem 0 0; }
   .error { color: var(--warn); font-weight: 500; margin: .75rem 0 0; }
   [hidden] { display: none !important; }
@@ -108,6 +109,12 @@
       <h2 id="warning-heading">Warning: debugger access</h2>
       <p><strong>Off by default.</strong> Keep this off unless you need these features and trust the local deskhand daemon and site policy.</p>
       <p>When on, Chrome attaches the debugger only to tabs deskhand opened or you handed it, and displays a debugging banner ("started debugging this browser") on those tabs. Cancelling that banner or turning this switch off detaches all affected tabs. Chrome hands the extension request and response headers inside debugger events; the extension ignores them, never stores or forwards them, and never asks for cookies or response bodies.</p>
+    </section>
+    <section id="cleanup" class="cleanup" aria-labelledby="cleanup-heading">
+      <h2 id="cleanup-heading">Clean up</h2>
+      <p>Deskhand lets go of its tabs and the debugger when a task ends. If a provider or the browser stopped halfway, this lets go of everything now: it detaches the debugger from every tab (Chrome's "started debugging this browser" bar goes away, whatever the switch above says), forgets the tabs deskhand had opened or taken over, and cancels any password prompt still waiting. It closes no tab and changes nothing on any page.</p>
+      <button id="cleanup-run" type="button">Clean up now</button>
+      <p id="cleanup-status" class="small" role="status" aria-live="polite"></p>
     </section>
     <p class="small">Even when enabled, this extension does nothing unless the deskhand native host is installed and a local deskhand daemon is running and permitted to use this browser. Chrome lists the <code>debugger</code> permission at install time because Chrome does not allow it to be optional; this switch controls whether it is ever used.</p>
   </main>

@@ -12,6 +12,19 @@ let port = null;
 const created = new Set();
 const adopted = new Set();
 const owned = (id) => created.has(id) || adopted.has(id);
+// Tabs the person's Clean up let go of while the daemon still thought it held them. The daemon is not told (see `cleanUp`), so until a
+// new `select` takes the tab over again, every command that writes to it or asks for a credential is refused here as not_found.
+const released = new Set();
+// A count per tab that goes up each time the worker lets the tab go (the daemon released or closed it, the person's Clean up did, the tab went
+// away) or the requests on it are cancelled (by tab, a revert, a release). A request that began while the worker held the tab and is still under way when this changes is dropped: ownership checked once at
+// the start is not ownership at the end (a credential prompt must not open, nor fill, for a tab let go of in between, even if it was taken
+// over again meanwhile).
+const letGoCount = new Map();
+const letGo = (id) => letGoCount.set(id, (letGoCount.get(id) ?? 0) + 1);
+const letGoOf = (id) => letGoCount.get(id) ?? 0;
+// Commands that change a page or ask for a credential. (Reads of a tab the daemon was never given are allowed, as before; the debugger
+// commands and the tab commands already check `owned`.)
+const WRITES = new Set(["click", "append", "set", "hover", "key", "key_probe", "type", "focus", "scroll", "dropdown", "credentials"]);
 let retry = 1000;
 let watching = false;
 
@@ -177,10 +190,13 @@ async function listTabs() {
 // Run a command in a tab's page agent, injecting it first if needed. Pages the browser
 // forbids scripting (chrome://, the web store, PDF viewer) answer "unsupported". With `frameId` the command runs in
 // that one frame of the tab (R6.2: a frame of another origin), never in the tab's own document.
-async function inPage(tabId, cmd, frameId) {
+// `stillValid`, when given, is asked once the page agent is in and before the command (the one that carries a person's typed values, for
+// one) is sent: nothing waits between its answer and the call, so a tab let go of during the injection is never written to.
+async function inPage(tabId, cmd, frameId, stillValid) {
   const target = frameId === undefined ? { tabId } : { tabId, frameIds: [frameId] };
   try {
     await api.scripting.executeScript({ target, files: ["content.js"] });
+    if (stillValid && !stillValid()) return { err: "not_found" };
     const [res] = await api.scripting.executeScript({
       target,
       func: (c) => globalThis.__deskhand.run(c),
@@ -267,7 +283,7 @@ function openForAgent(url) {
 }
 
 function closeCreated() {
-  for (const id of [...created, ...adopted]) detach(id);
+  for (const id of [...created, ...adopted]) { detach(id); letGo(id); }
   declined.clear();
   for (const id of created) api.tabs.remove(id).catch(() => {});
   created.clear();
@@ -454,11 +470,46 @@ api.storage?.onChanged?.addListener((changes, area) => {
 });
 // the switch is only ever flipped from the options page: not by a content script in a web page's world
 try { api.storage?.local?.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }); } catch (_) { /* older browsers */ }
-// a restarted service worker has forgotten which tabs it held: let go of anything the browser still shows as attached to us
-(async () => {
-  if (!(await debuggerOn())) return;
-  try { for (const t of await api.debugger.getTargets()) if (t.attached && t.tabId !== undefined) Promise.resolve(api.debugger.detach({ tabId: t.tabId })).catch(() => {}); } catch (_) { /* none */ }
-})();
+// Let go of every tab the browser still shows as attached to this extension, and say how many were really let go. A restarted
+// service worker has forgotten which tabs it held, so this does not look at `dbg`. It also does not look at the switch (audit B11):
+// a person who turned the switch off while the worker was suspended or had crashed would otherwise keep Chrome's "started debugging
+// this browser" bar on those tabs for good. Detaching needs no permission beyond the manifest's, and a target that another client
+// (DevTools, another extension) holds refuses the detach, which is not counted.
+async function detachAttached(known = []) {
+  if (!debuggerSupported() || typeof api.debugger?.detach !== "function") return 0;
+  const ids = new Set(known);
+  try {
+    if (typeof api.debugger.getTargets === "function") for (const t of await api.debugger.getTargets()) if (t.attached && t.tabId !== undefined) ids.add(t.tabId);
+  } catch (_) { /* none */ }
+  let n = 0;
+  await Promise.all([...ids].map(async (id) => {
+    dbg.delete(id);
+    typeBinds.delete(id);
+    try { await api.debugger.detach({ tabId: id }); n++; } catch (_) { /* not attached to us */ }
+  }));
+  return n;
+}
+void detachAttached();
+
+// The person's own "let go of everything" (the options page's Clean up button): for when a provider or the browser stopped halfway and
+// something is left. It never closes a tab, never touches a tab the daemon did not hand us, and says what it did.
+//   detached: debugger attachments let go (Chrome's debugging bar goes with them), whatever the switch says
+//   released: tabs this worker held for the daemon (opened or taken over) that it holds no longer; they stay open and are the person's
+//   prompts:  credential prompts that were waiting, answered "cancelled" so nobody waits for them
+// The daemon is not told (that needs a protocol change), so the extension itself refuses it: every command that writes to a released tab or
+// asks for a credential on it answers not_found, as for a closed tab, until a `select` takes the tab over again (`released`, `WRITES`).
+async function cleanUp() {
+  const prompting = prompts.size;
+  for (const id of [...prompts.keys()]) finishPrompt(id, { cancelled: true });
+  const held = new Set([...created, ...adopted]);
+  for (const id of held) { released.add(id); letGo(id); }
+  created.clear();
+  adopted.clear();
+  declined.clear();
+  for (const [id, st] of [...dbg]) for (const w of st.waiters) w(false); // a command waiting on a dialog is not claimed to have met one
+  const detached = await detachAttached([...dbg.keys()]);
+  return { detached, released: held.size, prompts: prompting };
+}
 
 // Attach to a tab the daemon owns, if the person allowed the debugger. Null when it is not allowed or cannot be done.
 function attach(tabId) {
@@ -971,6 +1022,7 @@ async function tabCommand(msg) {
       // it is: then the person's view is untouched and the page is driven in the background
       if (msg.show !== false) await api.tabs.update(msg.tab, { active: true });
       if (!created.has(msg.tab)) adopted.add(msg.tab);
+      released.delete(msg.tab); // taken over again, on purpose
       await attach(msg.tab);
       return { ok: await landed(msg.tab, false) };
     }
@@ -978,6 +1030,7 @@ async function tabCommand(msg) {
       if (!owned(msg.tab)) return { err: "not_found" }; // never a tab we were not given
       created.delete(msg.tab);
       adopted.delete(msg.tab);
+      letGo(msg.tab);
       detach(msg.tab);
       declined.delete(msg.tab);
       await api.tabs.remove(msg.tab);
@@ -987,6 +1040,7 @@ async function tabCommand(msg) {
       cancelPrompts(msg.tab);
       created.delete(msg.tab);
       adopted.delete(msg.tab);
+      letGo(msg.tab);
       detach(msg.tab);
       declined.delete(msg.tab);
       return { ok: {} };
@@ -999,6 +1053,7 @@ async function tabCommand(msg) {
       if (msg.close === true) {
         created.delete(msg.tab);
         adopted.delete(msg.tab);
+        letGo(msg.tab);
         detach(msg.tab);
         await api.tabs.remove(msg.tab);
       } else {
@@ -1054,8 +1109,11 @@ async function complete(p, answer) {
   const now = await api.tabs.get(p.tab).catch(() => null);
   if (!sameSession()) return { ok: { origin, outcome: "cancelled" } }; // it went away and came back while the tab was looked up
   if (!now || now.url !== p.expectUrl) return { err: "conflict" };
+  if (!owned(p.tab) || letGoOf(p.tab) !== p.held) return { ok: { origin, outcome: "cancelled" } }; // let go of while the person typed: nothing is filled
   const entries = p.spec.fields.filter((f) => typeof answer.values[f.el] === "string").map((f) => ({ token: f.token, value: answer.values[f.el] }));
-  const r = await unlessDialog(p.tab, () => inPage(p.tab, { cmd: "cred_fill", entries, expect_url: p.expectUrl }));
+  const stillValid = () => sameSession() && owned(p.tab) && letGoOf(p.tab) === p.held;
+  const r = await unlessDialog(p.tab, () => inPage(p.tab, { cmd: "cred_fill", entries, expect_url: p.expectUrl }, undefined, stillValid));
+  if (r.err === "not_found" && !stillValid()) return { ok: { origin, outcome: "cancelled" } }; // let go of while the page agent was going in
   if (r.err) return { err: r.err };
   const byToken = new Map(p.spec.fields.map((f) => [f.token, f.el]));
   const ids = (list) => (Array.isArray(list) ? list : []).map((t) => byToken.get(t)).filter(Boolean);
@@ -1066,6 +1124,7 @@ async function complete(p, answer) {
 
 // every prompt of a tab ends as a cancel: the tab went, was let go, moved to another address, or the agent withdrew it
 function cancelPrompts(tab) {
+  letGo(tab); // also ends a request still being described, which has no prompt to cancel yet
   for (const [id, p] of [...prompts]) if (p.tab === tab) finishPrompt(id, { cancelled: true });
 }
 
@@ -1111,6 +1170,8 @@ async function credentials(msg, from = port) {
   const els = msg.els;
   if (!Array.isArray(els) || els.length < 1 || els.length > 6 || new Set(els).size !== els.length || !els.every((e) => typeof e === "string" && /^\d+(\.\d+)*$/.test(e))) return { err: "invalid_input" };
   const kinds = Array.isArray(msg.kinds) ? msg.kinds : [];
+  if (!owned(msg.tab)) return { err: "not_found" }; // audit B14: the daemon checks this too; the extension does not rely on that
+  const held = letGoOf(msg.tab);
   const tab = await api.tabs.get(msg.tab);
   if (!tab.url || tab.url !== msg.expect_url || !isWeb(tab.url)) return { err: "not_found" };
   const url = new URL(tab.url);
@@ -1126,8 +1187,10 @@ async function credentials(msg, from = port) {
   const shown = { origin, secure: secureOrigin(url), reason: plain(msg.reason, 300), fields: fields.map((f) => ({ el: f.el, kind: f.kind, label: f.label })) };
   const wanted = Number.isFinite(msg.timeout_ms) ? msg.timeout_ms : CRED_DEFAULT_MS;
   const ms = Math.min(Math.max(wanted, CRED_MIN_MS), CRED_MAX_MS);
+  // the tab may have been let go while the page was looked at: no prompt is opened for it (nothing between this and `prompts.set` waits)
+  if (!owned(msg.tab) || letGoOf(msg.tab) !== held) return { err: "not_found" };
   const id = crypto.randomUUID(), ticket = crypto.randomUUID();
-  const p = { ticket, from, tab: msg.tab, expectUrl: msg.expect_url, spec: { origin, fields, shown }, windowId: null, timer: setTimeout(() => finishPrompt(id, { timedOut: true }), ms) };
+  const p = { ticket, from, tab: msg.tab, held, expectUrl: msg.expect_url, spec: { origin, fields, shown }, windowId: null, timer: setTimeout(() => finishPrompt(id, { timedOut: true }), ms) };
   prompts.set(id, p);
   inflight.set(ticket, p);
   try {
@@ -1178,6 +1241,7 @@ async function onCommand(msg, from = port) {
   const reply = replyOn(from);
   try {
     if (cmd === "tabs") return reply(id, { ok: await listTabs() });
+    if (WRITES.has(cmd) && released.has(msg.tab)) return reply(id, { err: "not_found" }); // let go by Clean up: not ours any more
     // a command for a frame of another origin (R6.2), whatever it is, never goes anywhere but through here: four commands, and the
     // page agent in the frame checks the rest
     if (msg.frame !== undefined) {
@@ -1227,6 +1291,12 @@ async function onCommand(msg, from = port) {
 // Page events -> daemon
 api.runtime.onMessage.addListener((m, sender, respond) => {
   if (typeof m?.type === "string" && m.type.startsWith("deskhand-prompt-")) return onPromptMessage(m, sender, respond);
+  // the options page's Clean up button, and nothing else: not a content script (its sender.url is the web page's), not a web page
+  if (m?.type === "deskhand-cleanup") {
+    if (sender?.id !== api.runtime.id || String(sender.url ?? "").split("#")[0] !== api.runtime.getURL("options.html")) return false;
+    cleanUp().then(respond, () => respond({ err: "failed" }));
+    return true;
+  }
   if (m?.type === "deskhand-event" && sender.tab && watching) {
     port?.postMessage({ type: "event", tab: sender.tab.id, url: m.url, event: m.event });
   }
@@ -1236,7 +1306,7 @@ api.runtime.onMessage.addListener((m, sender, respond) => {
 async function rewatch(tabId) {
   if (watching && tabId !== undefined) await inPage(tabId, { cmd: "watch", on: true });
 }
-api.tabs.onRemoved.addListener((tabId) => { created.delete(tabId); adopted.delete(tabId); dbg.delete(tabId); typeBinds.delete(tabId); });
+api.tabs.onRemoved.addListener((tabId) => { letGo(tabId); released.delete(tabId); created.delete(tabId); adopted.delete(tabId); dbg.delete(tabId); typeBinds.delete(tabId); });
 api.tabs.onActivated.addListener(({ tabId }) => rewatch(tabId));
 api.tabs.onUpdated.addListener((tabId, info, tab) => { if (info.status === "complete" && tab.active) rewatch(tabId); });
 

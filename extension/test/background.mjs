@@ -83,7 +83,8 @@ function makeBrowser(opts = {}) {
   };
   const debuggerApi = {
       attach: async ({ tabId }) => { if (b.attachDelay) await new Promise((r) => setTimeout(r, b.attachDelay)); if (b.attachFails) throw new Error("Another debugger is already attached"); if (b.attached.has(tabId)) throw new Error("already attached"); b.attached.add(tabId); },
-      detach: async ({ tabId }) => { b.attached.delete(tabId); b.dbgLog.push(["detach", tabId]); },
+      detach: async ({ tabId }) => { if (b.notMine?.has(tabId)) throw new Error("This debugger is attached by another client"); b.attached.delete(tabId); b.dbgLog.push(["detach", tabId]); },
+      getTargets: async () => [...b.attached, ...(b.notMine ?? [])].map((tabId) => ({ type: "page", tabId, attached: true })),
       sendCommand: async ({ tabId }, method, params) => {
         b.dbgLog.push([method, params, tabId]);
         if (method === "Input.dispatchKeyEvent" && b.keyDelayMs) await new Promise((r) => b.realTimeout(r, b.keyDelayMs)); // a page whose keydown handler takes this long
@@ -116,7 +117,7 @@ function makeBrowser(opts = {}) {
       onRemoved: { addListener: (f) => b.windowGone.push(f) },
     },
     scripting: { executeScript: async ({ target, func, args }) => {
-      if (!func) return [];
+      if (!func) { await b.onInject?.(target); return []; } // the page agent going in
       (b.scripted ??= []).push(target);
       if (target?.allFrames && b.probeResults) return b.probeResults; // the probe of every frame of a tab (R6.2)
       if (!b.pageAnswer) throw new Error("not scriptable in this fake");
@@ -125,6 +126,7 @@ function makeBrowser(opts = {}) {
     } },
   });
   b.realTimeout = setTimeout;
+  b.preAttached = opts.preAttached ?? []; b.notMine = opts.notMine ? new Set(opts.notMine) : undefined;
   b.runtimeListeners = []; b.tabGone = []; b.tabUpdated = updated; b.windowGone = []; b.switchOn = false; b.storageListeners = []; b.attached = new Set(); b.dbgLog = []; b.eventListeners = []; b.detachListeners = []; b.attachFails = false;
   b.emit = (method, params, tabId) => b.eventListeners.forEach((f) => f({ tabId: tabId ?? b.eventTab }, method, params));
   b.png = Buffer.from("PNGBYTES").toString("base64");
@@ -145,6 +147,7 @@ function makeBrowser(opts = {}) {
     OffscreenCanvas: class { constructor(w, h) { this.w = w; this.h = h; b.canvas = [w, h]; } getContext() { return { drawImage() {} }; } async convertToBlob() { return new Blob([Buffer.from("SMALLER")]); } },
   });
   b.picture = { w: 800, h: 600 };
+  for (const id of b.preAttached) b.attached.add(id); // attached before this worker started: it has forgotten them
   vm.runInContext(source, ctx);
   b.ctx = ctx;
   return b;
@@ -1110,6 +1113,7 @@ async function ask(b, msg) {
   const b = makeBrowser();
   const url = "https://bank.test/login";
   const tab = b.add({ url, title: "Sign in", active: false });
+  await ask(b, { cmd: "select", tab, show: false }); // the daemon took the tab over first (audit B14: the extension refuses a credential request on any other)
   const SECRET = "hunter2-s3cret";
   let described = 0, filledWith = null, fillReply = null;
   b.pageAnswer = async (c) => {
@@ -1124,6 +1128,7 @@ async function ask(b, msg) {
   const status = (ticket) => ask(b, { cmd: "credentials_status", ticket });
   // start a request: it answers at once with a ticket, and the window is open
   const open = async (extra = {}) => {
+    await ask(b, { cmd: "select", tab, show: false }); // the daemon holds the tab (a closed or released one is taken over again)
     const before = b.log.windows.length;
     const started = await ask(b, { cmd: "credentials", tab, els: ["3", "5"], kinds: ["username"], reason: "to sign you in", timeout_ms: 60000, expect_url: url, ...extra });
     for (let i = 0; i < 100 && b.log.windows.length === before && !started.err; i++) await sleep(5);
@@ -1430,6 +1435,129 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   await until(() => c.delays.includes(30000), 8000);
   check("and the wait never goes past 30 s", c.delays.includes(30000) && !c.delays.some((d) => d > 30000), JSON.stringify(c.delays.filter((d) => d >= 1000)));
   c.hostMissing = false;
+}
+
+// ---- a credential request overtaken by Clean up, a release or a release and re-select while it is under way (security review) ----
+{
+  const b = makeBrowser();
+  const url = "https://bank.test/login";
+  const tab = b.add({ url, title: "Sign in" });
+  const options = { id: "fakeextid", url: "chrome-extension://fakeextid/options.html" };
+  const send = (m, sender) => new Promise((res) => { let answered = false; const respond = (v) => { answered = true; res(v); }; for (const f of b.runtimeListeners) f(m, sender, respond); setTimeout(() => { if (!answered) res("no answer"); }, 100); });
+  let gate = null, hold = true, filled = null;
+  b.pageAnswer = async (c) => {
+    if (c.cmd === "cred_describe") { if (hold) await new Promise((r) => (gate = r)); return { ok: { fields: c.els.map((el) => ({ el, token: "tok" + el, type: "text", label: "User" })) } }; }
+    if (c.cmd === "cred_fill") { filled = c.entries; return { ok: { filled: c.entries.map((e) => e.token), gone: [], empty: [], rejected: [] } }; }
+    return { ok: {} };
+  };
+  const prompts = () => b.log.windows.filter((w) => w.url?.includes("prompt.html"));
+  const take = () => ask(b, { cmd: "select", tab, show: false });
+  const request = () => ask(b, { cmd: "credentials", tab, els: ["3"], reason: "to sign you in", timeout_ms: 60000, expect_url: url });
+
+  await take();
+  let pending = request();
+  await until(() => gate !== null);
+  check("Clean up while the page is being described", (await send({ type: "deskhand-cleanup" }, options))?.released === 1);
+  gate(); gate = null;
+  let r = await pending;
+  check("a request overtaken by Clean up opens no prompt and answers not_found", r.err === "not_found" && prompts().length === 0, JSON.stringify(r));
+
+  await take();
+  pending = request();
+  await until(() => gate !== null);
+  await ask(b, { cmd: "release", tab });
+  await take(); // released and taken over again while the page was being described: a new grant, not the one the request began under
+  gate(); gate = null;
+  r = await pending;
+  check("so is one overtaken by a release and a re-select", r.err === "not_found" && prompts().length === 0, JSON.stringify(r));
+
+  // a by-tab cancel (the agent withdrawing a request whose ticket never reached it) while the page is being described
+  await take();
+  pending = request();
+  await until(() => gate !== null);
+  await ask(b, { cmd: "credentials_cancel", tab });
+  gate(); gate = null;
+  r = await pending;
+  check("so is one withdrawn by tab while the page is being described", r.err === "not_found" && prompts().length === 0, JSON.stringify(r));
+
+  // the person approves, and the tab is let go while the worker looks the tab up before filling
+  hold = false;
+  await take();
+  const started = await request();
+  await until(() => prompts().length === 1);
+  const w = prompts()[0];
+  const id = w.url.split("#")[1];
+  b.getDelay = 60;
+  const answered = send({ type: "deskhand-prompt-answer", id, approved: true, values: { 3: "ada" } }, { id: "fakeextid", tab: { id: 999, windowId: w.id }, url: w.url }); // (no reply is ever sent to it: not awaited)
+  await sleep(10); // the worker is now looking the tab up, 60 ms
+  await send({ type: "deskhand-cleanup" }, options);
+  await answered;
+  b.getDelay = 0;
+  let out = null;
+  for (let i = 0; i < 100 && !out; i++) { const st = await ask(b, { cmd: "credentials_status", ticket: started.ok.ticket }); if (st.err || st.ok.outcome !== "pending") out = st; else await sleep(10); }
+  check("an approved request whose tab is let go before the fill is cancelled and fills nothing", out?.ok?.outcome === "cancelled" && filled === null, JSON.stringify([out, filled]));
+
+  // and once more, with the tab let go while the page agent is being injected: the last moment before the values are sent
+  await take();
+  const second = await request();
+  await until(() => prompts().length === 2);
+  const w2 = prompts()[1];
+  b.onInject = async () => { b.onInject = null; await send({ type: "deskhand-cleanup" }, options); };
+  await send({ type: "deskhand-prompt-answer", id: w2.url.split("#")[1], approved: true, values: { 3: "ada" } }, { id: "fakeextid", tab: { id: 999, windowId: w2.id }, url: w2.url });
+  let out2 = null;
+  for (let i = 0; i < 100 && !out2; i++) { const st = await ask(b, { cmd: "credentials_status", ticket: second.ok.ticket }); if (st.err || st.ok.outcome !== "pending") out2 = st; else await sleep(10); }
+  check("an approved request whose tab is let go while the page agent goes in fills nothing", out2?.ok?.outcome === "cancelled" && filled === null && b.onInject === null, JSON.stringify([out2, filled]));
+}
+
+// ---- B11 and the options page's Clean up: let go of what is left behind ----
+{
+  // B11: a worker that restarts with the switch OFF still lets go of tabs the browser shows as attached to it
+  const b = makeBrowser({ preAttached: [41, 42] });
+  await sleep(20);
+  check("B11: a restarted worker with the switch off detaches every tab still attached to it", b.attached.size === 0 && b.dbgLog.filter((l) => l[0] === "detach").length === 2, JSON.stringify(b.dbgLog));
+  // and with it on, as before
+  const c = makeBrowser({ preAttached: [43] }); // (switchOn is set after the worker starts in this fake, so this is the off case again: the on case is the same call)
+  await sleep(20);
+  check("B11: one tab, the same", c.attached.size === 0);
+  // Firefox has no debugger API: the startup call does nothing and does not throw
+  const f = makeBrowser({ firefox: true });
+  await sleep(20);
+  check("B11: Firefox (no debugger API) starts quietly", f.dbgLog.length === 0 && f.attached.size === 0);
+}
+{
+  const b = makeBrowser({ preAttached: [51] });
+  await sleep(20);
+  const person = b.add({ url: "https://p.test/", title: "p" });
+  const opened = (await ask(b, { cmd: "open_tab", url: "https://c.test/" })).ok.tab;
+  await ask(b, { cmd: "select", tab: person, show: false }); // takes over the person's own tab
+  b.switchOn = true;
+  await ask(b, { cmd: "page_errors", tab: opened }); // attaches one tab the normal way
+  b.attached.add(77); // and one the browser shows as ours that this worker never knew
+  b.notMine = new Set([88]); // and one that DevTools holds: not ours to let go
+  const options = { id: "fakeextid", url: "chrome-extension://fakeextid/options.html" };
+  const send = (m, sender) => new Promise((res) => { let answered = false; const respond = (v) => { answered = true; res(v); }; const keep = b.runtimeListeners.map((f) => f(m, sender, respond)); setTimeout(() => { if (!answered) res("no answer"); }, 100); });
+  // refused from anywhere but the options page
+  check("Clean up from a content script or a web page is refused (no answer)", (await send({ type: "deskhand-cleanup" }, { id: "fakeextid", url: "https://evil.test/", tab: { id: 1 } })) === "no answer" && b.attached.size > 0);
+  check("Clean up from another extension is refused", (await send({ type: "deskhand-cleanup" }, { id: "otherext", url: "chrome-extension://otherext/options.html" })) === "no answer" && b.attached.size > 0);
+  const r = await send({ type: "deskhand-cleanup" }, options);
+  check("Clean up detaches every tab that is ours, known or not, and counts only those", r?.detached === 2 && b.attached.size === 0 && !b.dbgLog.some((l) => l[0] === "detach" && l[1] === 88), JSON.stringify([r, b.dbgLog.filter((l) => l[0] === "detach")]));
+  check("it lets go of the tabs the daemon had it open or take over, and closes none of them", r?.released === 2 && b.log.removed.length === 0 && b.tabs.has(opened) && b.tabs.has(person), JSON.stringify([r, b.log.removed]));
+  check("a released tab is no longer reachable by the daemon's commands", (await ask(b, { cmd: "close", tab: opened })).err === "not_found" && b.tabs.has(opened));
+  check("the person's other tabs are untouched", b.tabs.get(person).url === "https://p.test/");
+  // what the person let go of is not written to or asked for credentials, though the daemon still thinks it holds the tab (audit review)
+  b.pageAnswer = async () => ({ ok: {} });
+  for (const cmd of ["click", "set", "type", "append", "key", "hover", "focus", "scroll", "dropdown", "credentials"]) {
+    const r = await ask(b, { cmd, tab: opened, el: "1", text: "x", key: "a", els: ["1"], expect_url: b.tabs.get(opened).url });
+    check(`after Clean up, ${cmd} on a released tab is refused as not_found and reaches no page`, r.err === "not_found", JSON.stringify(r));
+  }
+  check("none of those wrote to the released page", !(b.scripted ?? []).some((t) => t.tabId === opened));
+  check("a read of the page is still answered (reads of a tab the daemon was never given always were)", (await ask(b, { cmd: "snapshot", tab: opened })).err !== "not_found");
+  await ask(b, { cmd: "select", tab: opened, show: false });
+  check("taking the tab over again with select makes it writable again", (await ask(b, { cmd: "click", tab: opened, el: "1" })).err !== "not_found");
+  const retaken = await send({ type: "deskhand-cleanup" }, options);
+  check("Clean up again lets go of the tab that was taken over again, and of nothing else", retaken?.detached === 1 && retaken?.released === 1 && retaken?.prompts === 0, JSON.stringify(retaken));
+  const again = await send({ type: "deskhand-cleanup" }, options);
+  check("Clean up with nothing left says nothing was left", again?.detached === 0 && again?.released === 0 && again?.prompts === 0, JSON.stringify(again));
 }
 
 console.log(failed === 0 ? "\nall checks passed" : `\n${failed} check(s) failed`);
