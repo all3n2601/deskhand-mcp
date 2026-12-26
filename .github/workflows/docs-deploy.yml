@@ -1,19 +1,22 @@
 name: docs-deploy
-# Manual-only deployment of the offline docs site (docs/site.md, R8.5) to GitHub Pages.
+# Deploys the offline docs site (docs/site.md, R8.5) to GitHub Pages: https://all3n2601.github.io/deskhand-mcp/
 #
-# STATUS: NEVER RUN. GitHub Pages is NOT enabled on this repository.
-# - No automatic triggers (no push, no pull_request, no schedule).
-# - Requires typing exactly `deploy` in the `confirm` input.
-# - Uses no repository secrets (GitHub Pages deploys via OIDC id-token).
-# See docs/site.md for how the owner enables GitHub Pages and runs this workflow later.
+# - Runs on a push to main that touches the site's inputs, or by hand (Actions > docs-deploy > Run workflow).
+# - Never on a pull request or a schedule, and both jobs refuse any ref but main, so a manual run from a branch builds nothing.
+# - Uses no repository secrets (GitHub Pages deploys via OIDC id-token). Pages must be set to "GitHub Actions" as its source.
+# CI builds and verifies the same site on every pull request (the docs-site job); this workflow only publishes it.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "book.toml"
+      - "ci/docs-site-exclude.json"
+      - "scripts/build-docs-site.mjs"
+      - "scripts/check-docs-site.mjs"
+      - "CHANGELOG.md"
+      - ".github/workflows/docs-deploy.yml"
   workflow_dispatch:
-    inputs:
-      confirm:
-        description: "Type exactly 'deploy' to publish dist/docs-site to GitHub Pages"
-        required: true
-        default: ""
-        type: string
 
 permissions:
   contents: read
@@ -24,7 +27,7 @@ concurrency:
 
 jobs:
   build:
-    if: ${{ inputs.confirm == 'deploy' }}
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     # A job-level permissions block replaces the workflow default, so contents is repeated.
     # actions/configure-pages only reads the Pages settings (GET /repos/{repo}/pages): pages: read.
@@ -39,14 +42,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-      - name: Guard confirmation input
-        env:
-          CONFIRM_INPUT: ${{ inputs.confirm }}
-        run: |
-          if [ "$CONFIRM_INPUT" != "deploy" ]; then
-            echo "::error::refusing to deploy: confirm input must be exactly 'deploy'"
-            exit 1
-          fi
       - name: Install pinned mdBook v0.5.4 (SHA-256 verified)
         run: |
           set -eu
@@ -68,7 +63,7 @@ jobs:
           path: dist/docs-site
 
   deploy:
-    if: ${{ inputs.confirm == 'deploy' }}
+    if: ${{ github.ref == 'refs/heads/main' }}
     needs: build
     runs-on: ubuntu-24.04
     permissions:

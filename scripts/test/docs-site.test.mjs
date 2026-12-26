@@ -210,12 +210,14 @@ describe("built HTML offline and link checks", () => {
 });
 
 describe("deploy workflow safety", () => {
-  it("docs-deploy.yml is workflow_dispatch only and requires confirm == 'deploy'", () => {
+  it("docs-deploy.yml runs on a push to main or by hand, never on a pull request or a schedule, and both jobs refuse any other ref", () => {
     const yml = readFileSync(join(REPO_ROOT, ".github/workflows/docs-deploy.yml"), "utf8");
     assert.match(yml, /\bworkflow_dispatch:/);
-    assert.doesNotMatch(yml, /^\s*(?:push|pull_request|schedule):/m);
-    assert.match(yml, /\bconfirm:/);
-    assert.match(yml, /inputs\.confirm == 'deploy'/);
+    assert.match(yml, /^\s*push:\s*\n\s+branches: \[main\]/m);
+    assert.doesNotMatch(yml, /^\s*(?:pull_request|pull_request_target|schedule):/m);
+    const jobs = yml.slice(yml.indexOf("\njobs:"));
+    assert.equal((jobs.match(/if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/g) ?? []).length, 2, "build and deploy each check the ref");
+    assert.doesNotMatch(yml, /confirm/);
   });
 
   it("the build job reads Pages settings (pages: read) and nothing writes outside the deploy job", () => {
