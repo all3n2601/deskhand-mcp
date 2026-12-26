@@ -339,3 +339,25 @@ describe("non-Markdown files under docs/", () => {
     }
   });
 });
+
+describe("site branding", () => {
+  it("opens on the introduction page and ships a favicon and brand CSS that book.toml names", () => {
+    const summary = readFileSync(join(REPO_ROOT, "docs/SUMMARY.md"), "utf8");
+    const firstLink = summary.match(/\]\(([^)]+)\)/);
+    assert.equal(firstLink?.[1], "introduction.md");
+    const book = readFileSync(join(REPO_ROOT, "book.toml"), "utf8");
+    assert.match(book, /^theme = "book-theme"$/m);
+    assert.match(book, /^additional-css = \["book-theme\/deskhand\.css"\]$/m);
+    assert.ok(readFileSync(join(REPO_ROOT, "book-theme/favicon.svg"), "utf8").includes("<svg"));
+    const css = readFileSync(join(REPO_ROOT, "book-theme/deskhand.css"), "utf8");
+    assert.ok(!/@import|url\(\s*["']?https?:/i.test(css), "the site CSS must not load anything from outside");
+  });
+
+  it("the logo files are plain SVG with no script", () => {
+    for (const f of ["logo.svg", "logo-dark.svg", "logo-mark.svg", "hero.svg", "social-preview.svg"]) {
+      const svg = readFileSync(join(REPO_ROOT, "docs/assets", f), "utf8");
+      assert.ok(svg.trimStart().startsWith("<svg"), `${f} is an SVG`);
+      assert.ok(!/<script/i.test(svg), `${f} has no <script>`);
+    }
+  });
+});

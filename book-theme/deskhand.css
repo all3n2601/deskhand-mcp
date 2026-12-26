@@ -1,0 +1,43 @@
+/* deskhand docs site: brand colours and small layout touches on top of mdBook's themes.
+   No remote fonts, images or imports: the site is checked to load nothing from outside. */
+
+html.light, html:not(.js) {
+  --links: #1f6fd1;
+  --sidebar-active: #1f6fd1;
+  --searchresults-header-fg: #1f6fd1;
+  --inline-code-color: #b33a00;
+}
+html.rust, html.coal, html.navy, html.ayu {
+  --links: #5aa7f5;
+  --sidebar-active: #5aa7f5;
+  --searchresults-header-fg: #5aa7f5;
+}
+
+.menu-title {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.content main {
+  max-width: 880px;
+}
+
+.content main img {
+  max-width: 100%;
+  height: auto;
+}
+
+/* The banner and diagrams on the first page. */
+.content main p > img[src$="hero.svg"] {
+  border-radius: 14px;
+  margin-bottom: 0.5rem;
+}
+
+/* A short row of facts under the banner. */
+.content main table {
+  width: 100%;
+}
+
+.content main blockquote {
+  border-inline-start: 4px solid var(--links);
+}

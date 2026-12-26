@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 850 256" width="850" height="256" role="img" aria-labelledby="t">
+<title id="t">deskhand</title>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Helvetica, Arial, sans-serif}</style>
+<rect x="8" y="8" width="240" height="240" rx="58" fill="#191919"/>
+<rect x="8.75" y="8.75" width="238.5" height="238.5" rx="57.25" fill="none" stroke="#2e2e2e" stroke-width="1.5"/>
+<g transform="translate(16 5)">
+<circle cx="112" cy="136" r="44" fill="none" stroke="#efefef" stroke-width="22"/>
+<rect x="145" y="52" width="22" height="139" rx="11" fill="#efefef"/>
+<circle cx="112" cy="136" r="15" fill="#338ced"/>
+</g>
+<text x="284" y="170" font-size="128" font-weight="700" letter-spacing="-4" fill="#191919">desk<tspan fill="#338ced">hand</tspan></text>
+</svg>

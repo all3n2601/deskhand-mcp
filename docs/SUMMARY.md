@@ -1,5 +1,7 @@
 # Summary
 
+[Introduction](introduction.md)
+
 # Getting Started
 
 - [Quick start](quickstart.md)

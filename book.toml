@@ -4,7 +4,7 @@
 
 [book]
 title = "deskhand"
-description = "Offline documentation for deskhand"
+description = "Documentation for deskhand, a computer-use engine for AI agents: verified writes, rules you set, a record you can check."
 language = "en"
 src = "docs"
 
@@ -20,6 +20,8 @@ preferred-dark-theme = "coal"
 mathjax-support = false
 no-section-label = true
 git-repository-url = "https://github.com/all3n2601/deskhand-mcp"
+theme = "book-theme"
+additional-css = ["book-theme/deskhand.css"]
 edit-url-template = "https://github.com/all3n2601/deskhand-mcp/edit/main/{path}"
 
 [output.html.search]
