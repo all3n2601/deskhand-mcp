@@ -1,0 +1,84 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>deskhand fixture</title>
+<style>.gone{display:none}.invisible{visibility:hidden}</style></head>
+<body>
+  <header><h1>Sign up</h1><nav><a href="/home">Home</a> <a href="/help" aria-label="Get help">?</a></nav></header>
+  <main>
+    <div class="wrapper"><div class="inner">
+      <form id="f">
+        <label for="name">Full name</label><input id="name" type="text" value="">
+        <input id="email" type="email" aria-label="Email address" value="a@b.c">
+        <input id="pw" type="password" value="hunter2-secret" aria-label="Password">
+        <textarea id="bio" placeholder="Tell us about yourself"></textarea>
+        <select id="plan" aria-label="Plan"><option>Free</option><option selected>Pro</option></select>
+        <input id="agree" type="checkbox" aria-label="I agree">
+        <input id="num" type="number" aria-label="Seats" value="3">
+        <input id="locked" type="text" aria-label="Locked field" value="x" readonly>
+        <button id="submit" type="button">Create account</button>
+        <input id="go" type="submit" value="Go">
+        <div role="button" id="fake" aria-label="Fake button">press</div>
+      </form>
+      <div id="rich" contenteditable="true" aria-label="Notes">start</div>
+      <button id="hidden-btn" class="gone">Secret admin</button>
+      <button id="invisible-btn" class="invisible">Invisible</button>
+      <button id="aria-hidden-btn" aria-hidden="true">Aria hidden</button>
+      <div class="gone"><a href="/x">Hidden link</a></div>
+      <img src="data:," alt="Logo">
+      <p>Some plain text that is not interactive.</p>
+      <iframe srcdoc="<button>in a frame</button>"></iframe>
+      <!-- fill, select, hover and key fixtures -->
+      <form id="f2" onsubmit="window.log.push('f2-submit'); return false;">
+        <input id="revert" type="text" aria-label="Reverting field" value="orig">
+        <input id="revert-late" type="text" aria-label="Late reverting field" value="orig">
+        <input id="mail" type="email" aria-label="Mail field" value="">
+        <textarea id="area" aria-label="Notes area">old line 1&#10;old line 2</textarea>
+        <select id="dup" aria-label="Duplicates"><option value="a">Same</option><option value="b">Same</option><option value="c" disabled>Off</option><option value="d">Unique</option></select>
+        <select id="multi" multiple aria-label="Multi"><option>x</option><option>y</option><option>z</option><option disabled>w</option><optgroup label="Locked" disabled><option>g</option></optgroup><option disabled selected>keep</option></select>
+        <input id="news" type="checkbox" aria-label="Newsletter" checked>
+        <input id="blocked-box" type="checkbox" aria-label="Blocked box">
+        <input id="ra" type="radio" name="r" aria-label="Radio A"><input id="rb" type="radio" name="r" aria-label="Radio B" checked>
+        <input id="disabled-in" type="text" aria-label="Disabled field" value="d" disabled>
+        <div role="button" id="hov" aria-label="Hover target">hover me</div>
+        <input id="keys" type="text" aria-label="Key sink">
+        <input id="nokey" type="text" aria-label="Key refuser">
+        <input id="pw2" type="password" aria-label="Second password">
+      </form>
+      <!-- form listing fixtures -->
+      <form id="f3">
+        <input id="req" type="text" aria-label="Required name" required>
+        <input id="pat" type="text" aria-label="Pattern field" pattern="[0-9]+" value="abc">
+        <input id="aria-inv" type="text" aria-label="Aria invalid field" aria-invalid="true">
+        <input id="otp" type="text" aria-label="Verification code" autocomplete="one-time-code" value="424242">
+        <input id="card" type="text" aria-label="Card number" autocomplete="cc-number" value="4111111111111111">
+        <input id="file" type="file" aria-label="Resume">
+        <input id="when" type="date" aria-label="Start date" value="2026-01-02">
+        <select id="size" aria-label="Size"><option value="s">Small</option><option value="m" selected>Medium</option><option value="x" disabled>Huge</option></select>
+        <input id="rg1" type="radio" name="color" value="red" aria-label="Red"><input id="rg2" type="radio" name="color" value="blue" aria-label="Blue" checked>
+        <div id="cw" role="combobox" aria-label="Custom combo" tabindex="0">pick</div>
+        <input id="hid" type="hidden" name="token" value="HIDDENTOKEN">
+        <input id="off" type="text" aria-label="Off field" value="no" disabled>
+        <select id="ccm" aria-label="Expiry month" autocomplete="cc-exp-month"><option>01</option><option>02</option></select>
+        <fieldset disabled><input id="fs" type="text" aria-label="Fieldset field" value="z"></fieldset>
+      </form>
+    </div></div>
+  </main>
+  <script>
+    window.log = [];
+    document.getElementById('pw').setCustomValidity("Password 'Summer2024!' is breached");
+    document.getElementById('submit').addEventListener('click', () => window.log.push('submit'));
+    document.getElementById('name').addEventListener('input', e => window.log.push('name:' + e.target.value));
+    document.getElementById('bio').addEventListener('change', () => window.log.push('bio-change'));
+    for (const id of ['revert']) document.getElementById(id).addEventListener('input', e => { e.target.value = 'orig'; });
+    document.getElementById('revert-late').addEventListener('input', e => { setTimeout(() => { e.target.value = 'orig'; }, 10); });
+    document.getElementById('blocked-box').addEventListener('click', e => e.preventDefault());
+    for (const id of ['dup', 'multi']) document.getElementById(id).addEventListener('change', e => window.log.push('sel:' + id + ':' + e.target.value));
+    document.getElementById('news').addEventListener('change', e => window.log.push('news:' + e.target.checked));
+    document.getElementById('mail').addEventListener('input', e => window.log.push('mail-input:' + e.inputType));
+    for (const t of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove', 'click']) document.getElementById('hov').addEventListener(t, e => window.log.push('hov:' + t + ':' + e.isTrusted));
+    const flags = e => (e.ctrlKey ? 'c' : '') + (e.altKey ? 'a' : '') + (e.shiftKey ? 's' : '') + (e.metaKey ? 'm' : '');
+    for (const t of ['keydown', 'keypress', 'keyup']) document.getElementById('keys').addEventListener(t, e => window.log.push(t + ':' + e.key + ':' + e.code + ':' + e.keyCode + ':' + flags(e) + ':' + e.isTrusted));
+    for (const t of ['keydown', 'keypress', 'keyup']) document.getElementById('nokey').addEventListener(t, e => { window.log.push('nk-' + t + ':' + e.key); if (t === 'keydown') e.preventDefault(); });
+    for (const t of ['keydown', 'keypress', 'keyup']) document.getElementById('pw2').addEventListener(t, e => window.log.push('pw-' + t));
+    document.getElementById('hidden-btn').addEventListener('click', () => window.log.push('HIDDEN CLICKED'));
+  </script>
+</body></html>

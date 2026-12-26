@@ -1,0 +1,75 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.all3n2601/deskhand-mcp",
+  "title": "deskhand",
+  "description": "Read and operate native desktop apps via accessibility APIs, under an allow/deny policy you set.",
+  "websiteUrl": "https://github.com/all3n2601/deskhand-mcp",
+  "repository": {
+    "url": "https://github.com/all3n2601/deskhand-mcp",
+    "source": "github"
+  },
+  "version": "0.0.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "deskhand-mcp",
+      "version": "0.0.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" },
+        {
+          "type": "named",
+          "name": "--allow",
+          "description": "Recommended. Comma-separated apps the agent may touch, by the names list_apps shows. Without it, every app not in --deny is open to the agent.",
+          "valueHint": "TextEdit,Notes",
+          "isRequired": false
+        },
+        {
+          "type": "named",
+          "name": "--deny",
+          "description": "Comma-separated apps the agent may never touch (wins over --allow).",
+          "valueHint": "Mail,Messages",
+          "isRequired": false
+        },
+        {
+          "type": "named",
+          "name": "--clipboard",
+          "description": "Let the agent use the clipboard. Off unless you choose one.",
+          "choices": ["read", "write", "both"],
+          "isRequired": false
+        }
+      ]
+    },
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/all3n2601/deskhand-sandbox:0.0.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "runtimeHint": "docker",
+      "runtimeArguments": [
+        { "type": "named", "name": "--interactive", "description": "Keep stdin open: the MCP client talks to the server over it." },
+        { "type": "named", "name": "--rm", "description": "Remove the container when the client disconnects." },
+        { "type": "named", "name": "--network", "value": "none", "description": "No network at all: deskhand needs only unix sockets inside the container." },
+        { "type": "named", "name": "--read-only", "description": "Read-only root file system." },
+        { "type": "named", "name": "--tmpfs", "value": "/tmp:rw,noexec,nosuid,nodev,mode=1777", "description": "Memory-backed /tmp for the sockets and caches the virtual desktop writes." },
+        { "type": "named", "name": "--cap-drop", "value": "ALL", "description": "No Linux capabilities." },
+        { "type": "named", "name": "--security-opt", "value": "no-new-privileges", "description": "No way to gain any." }
+      ],
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" }
+      ],
+      "environmentVariables": [
+        {
+          "name": "DESKHAND_SANDBOX_ALLOW",
+          "description": "Comma-separated app names the agent may touch inside the container. Defaults to the bundled test app only.",
+          "default": "deskhand-fixture",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

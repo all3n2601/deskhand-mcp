@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <!-- Deskhand: your window in front, the agent's window behind it, lit. -->
-  <rect x="6" y="6" width="116" height="116" rx="30" fill="#141b36"/>
-  <rect x="6.5" y="6.5" width="115" height="115" rx="29.5" fill="none" stroke="#ffffff" stroke-opacity="0.1"/>
-  <rect x="44" y="24" width="60" height="50" rx="10" fill="#ffb547"/>
-  <rect x="24" y="48" width="62" height="54" rx="10" fill="#141b36" stroke="#e9ecf7" stroke-width="8"/>
-  <path d="M28 66h54" stroke="#e9ecf7" stroke-width="6"/>
-</svg>

@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Security vulnerability
-    url: https://github.com/all3n2601/deskhand-mcp/security/policy
-    about: Do not open a public issue. Follow the security policy to report it privately.
+  - name: Report a security vulnerability
+    url: https://github.com/all3n2601/deskhand-mcp/security/advisories/new
+    about: Please do not open a public issue for a vulnerability. Report it privately here.
+  - name: Documentation
+    url: https://github.com/all3n2601/deskhand-mcp/blob/main/docs/quickstart.md
+    about: The quick start, the tool reference and the trust model.

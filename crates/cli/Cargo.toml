@@ -1,0 +1,42 @@
+[package]
+name = "deskhand-cli"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+
+[[bin]]
+name = "deskhand"
+path = "src/main.rs"
+
+[[bin]]
+name = "deskhand-browser-host"
+path = "src/bin/browser_host.rs"
+
+[dependencies]
+deskhand-core = { path = "../core" }
+deskhand-rpc = { path = "../rpc" }
+deskhand-trace = { path = "../trace" }
+deskhand-eval = { path = "../eval" }
+deskhand-mcp = { path = "../mcp" }
+deskhand-browser = { path = "../browser" }
+deskhand-plugins = { path = "../plugins" }
+deskhand-recipes = { path = "../recipes" }
+deskhand-observability = { path = "../observability" }
+serde_json = "1.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+deskhand-platform-macos = { path = "../platform-macos" }
+# approval by Touch ID or password (`--approver auth`): LocalAuthentication, called with a completion block
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { package = "objc2-foundation", version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+deskhand-platform-linux = { path = "../platform-linux" }
+
+[target.'cfg(windows)'.dependencies]
+deskhand-platform-windows = { path = "../platform-windows" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
