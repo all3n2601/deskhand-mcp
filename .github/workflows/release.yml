@@ -673,7 +673,7 @@ jobs:
   # the public key that came with it, and fails if a file the plan promised is missing. Then it writes what
   # publishing will do into the run summary. Not run for a dry run (that one is the unsigned build only).
   collect-assets:
-    needs: [plan, sign, package-unsigned, package-linux, package-windows, smoke-linux, smoke-windows, sign-linux, sign-windows]
+    needs: [plan, sign, package-unsigned, package-linux, package-windows, smoke-linux, smoke-windows, sign-linux, sign-windows, firefox-addon]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.mode != 'dry-run' }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -703,6 +703,11 @@ jobs:
         with:
           name: ${{ needs.package-windows.outputs.artifact }}
           path: out
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.firefox-addon.result == 'success'
+        with:
+          name: firefox-addon
+          path: out
       - name: Check the files
         env:
           MODE: ${{ needs.plan.outputs.mode }}
@@ -710,6 +715,7 @@ jobs:
           SIGN_LINUX: ${{ needs.plan.outputs.sign_linux }}
           BUILD_WINDOWS: ${{ needs.plan.outputs.build_windows }}
           SIGN_WINDOWS: ${{ needs.plan.outputs.sign_windows }}
+          FIREFOX_ADDON: ${{ needs.firefox-addon.result == 'success' }}
         run: |
           set -euo pipefail
           cd out
@@ -728,6 +734,7 @@ jobs:
             gpgconf --kill gpg-agent || true
           fi
           if [ "$SIGN_WINDOWS" = true ]; then expect 'deskhand-*-windows-x86_64.zip'; fi
+          if [ "$FIREFOX_ADDON" = true ]; then expect 'deskhand-firefox-*.xpi'; expect 'firefox-updates.json'; fi
       - name: Write the draft's title and notes, and say what publishing will do
         env:
           MODE: ${{ needs.plan.outputs.mode }}
@@ -797,6 +804,42 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --prerelease \
             --title "$(cat meta/title.txt)" --notes-file meta/notes.md out/*
+
+  # The Firefox add-on of a tagged release: signed by Mozilla beforehand (prepare-release.yml commits it as
+  # extension/signed/deskhand-firefox-<version>.xpi), built again here from the tagged source, and checked to be
+  # signed and to be exactly that source. Missing, unsigned or stale stops the release, since Mozilla signs each
+  # version once and the fix is a new version. It also writes the update manifest the add-on polls
+  # (firefox-updates.json, the update_url of the signed copy) and a checksum. No secrets; only on a tag.
+  firefox-addon:
+    needs: [plan]
+    if: ${{ startsWith(github.ref, 'refs/tags/') && needs.plan.outputs.mode != 'dry-run' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Check the signed add-on and write its update manifest
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          sh extension/build.sh firefox extension/dist/firefox
+          node scripts/firefox-addon.mjs verify "$version"
+          mkdir out
+          cp "extension/signed/deskhand-firefox-$version.xpi" out/
+          node scripts/firefox-addon.mjs updates "$version" "out/deskhand-firefox-$version.xpi" > out/firefox-updates.json
+          (cd out && sha256sum "deskhand-firefox-$version.xpi" > "deskhand-firefox-$version.xpi.sha256")
+          ls -l out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: firefox-addon
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
 
   # The sandbox image (docker/Dockerfile, docs/sandbox.md): built from this checkout and smoke-tested the way the
   # docs say to run it. Built on every run, so a dry run and a rehearsal exercise it. Pushing is the next job's, and
