@@ -1,89 +1,67 @@
-# Contributing to Deskhand
+# Contributing to deskhand
 
-Thanks for helping. Deskhand drives a person's real desktop apps and signed-in browsers, so changes are held to a high bar for safety and for not interrupting the user. This page covers how to build, test and send a change.
+Thank you for helping. deskhand lets an agent operate a person's machine, so changes are reviewed for safety as well as for correctness. This page says how to build it, how to propose a change, and what a change must have before it merges.
 
-## Ground rules
+By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). To report a vulnerability, use the private route in [SECURITY.md](SECURITY.md), not a public issue.
 
-- **Background first.** An action must never move the user's pointer, take focus or open a window unless the tool is documented to. `COMPUTER_USE_BACKGROUND_ONLY=1` must keep refusing those fallbacks with `foreground_required`.
-- **Fail closed.** If a target, frame, snapshot or policy cannot be verified, refuse before mutating anything. Never retry blindly with coordinates.
-- **Secrets stay out.** Password and one-time-code fields are refused, and their values never appear in tool output, logs or tests.
-- **Same schema everywhere.** The Swift (macOS) and Rust (Windows/Linux) servers advertise the same tool schemas. A tool only one platform can run goes in `MACOS_ONLY_TOOLS` in `windows-linux/src/tools.rs`.
+## Getting started
 
-## Setup
-
-| Part | Needs | Build |
-| ---- | ----- | ----- |
-| macOS server | macOS 14+, Xcode command line tools | `cd macos && swift build -c release` |
-| Windows/Linux server | The Rust toolchain pinned in `rust-toolchain.toml` (rustup installs it on first use) | `cd windows-linux && cargo build --release` |
-| Extensions and scripts | Node 22 | none; plain JavaScript |
-
-On Linux, install the screen-capture build dependencies listed under **Build** in the README.
-
-## Tests
-
-CI runs everything below on every pull request. Run what your change touches before pushing.
+You need a [Rust toolchain](https://rustup.rs) (stable) and, for the extension and the scripts, Node 18 or newer. The [quick start](docs/quickstart.md) covers the macOS permissions.
 
 ```sh
-# Rust (Windows/Linux server)
-cd windows-linux
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-
-# Swift (macOS server)
-cd macos && swift build -c release && swift test
-
-# Extensions, Zen page scripts and tool parity
-node --test chrome-extension/background.test.mjs
-node --test firefox-extension/background.test.mjs
-node scripts/build-zen-page-scripts.test.mjs
-node scripts/check-tool-parity.mjs
-node scripts/tool-defs.mjs --check
-
-# Real Chrome (a throwaway Chrome for Testing profile, never your own)
-node scripts/snapshot-dom.test.mjs --chrome <Chrome for Testing binary>
-node scripts/e2e-browser.mjs --server <deskhand binary> --chrome <Chrome for Testing binary>
+git clone https://github.com/all3n2601/deskhand-mcp && cd deskhand
+cargo build -p deskhand-cli --locked
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-The README's **Tests** section lists the macOS process, broker and bridge scripts.
+The browser extension and the scripts have their own tests, which CI runs:
 
-Clippy on macOS reports `never used` warnings for code that only the Linux or Windows builds use. CI lints those targets, so ignore them locally and watch the Linux and Windows jobs.
+```sh
+node extension/test/background.mjs         # the service worker, against a fake browser
+node --test scripts/test/*.test.mjs        # packaging and docs scripts
+node extension/test/e2e/run.mjs            # headless Chrome for Testing, throwaway profile (CI job browser-e2e); see extension/README.md
+```
+
+The CI jobs in [.github/workflows/ci.yml](.github/workflows/ci.yml) are the full list of checks a change has to pass, per platform.
 
 ## Making a change
 
-1. **Branch from `main`.** `main` is protected: nothing is pushed to it directly, and a pull request needs its checks green before it merges. Use a short descriptive branch name such as `feat/fill-date-inputs` or `fix/upload-stale-input`.
-2. **Write the test first.** Watch it fail for the right reason, then make it pass. Browser behavior is tested against real Chrome with `snapshot-dom.test.mjs`; Rust and Swift logic have unit tests next to the code.
-3. **Keep the change one thing.** Large mechanical changes (formatting, file moves) go in their own commit so reviews stay readable.
-4. **Update the docs** the change makes wrong: the README, `docs/`, and `skills/deskhand/SKILL.md` if an agent would behave differently.
+1. **Look first.** Search the [issues](https://github.com/all3n2601/deskhand-mcp/issues) and [docs/roadmap.md](docs/roadmap.md). For anything bigger than a small fix, open an issue (or comment on one) before you write code, so the design can be agreed first.
+2. **Branch from `main`.** Use a short name with a type prefix, such as `fix/stale-id-refind` or `docs/quickstart-linux`. One change per branch.
+3. **Write the change** to the [definition of done](#definition-of-done-for-a-change) below. Keep it focused; unrelated cleanups go in their own pull request.
+4. **Commit messages and PR titles** follow `type(scope): what changed`, in the present tense, for example `fix(macos): the indicator helper never takes the front`. Types in use: `feat`, `fix`, `perf`, `docs`, `test`, `build`, `ci`, `refactor`. A roadmap row can go in brackets at the end of the title, for example `(R7.4)`. Pull requests are **squash-merged**, so the PR title becomes the commit on `main`: make it say what the change does.
+5. **Open a pull request** against `main` and fill in the template: what and why, the design, and how it was checked. Say where each check ran (fakes, CI or a real machine) and what was **not** run. Do not claim a check that did not happen.
+6. **CI and review.** CI must be green. A maintainer reviews every pull request; review findings are fixed in the same pull request. Push follow-up commits to the same branch rather than opening a new one.
+7. **Merge.** A maintainer squash-merges, and the branch is deleted. If `main` moved and the pull request conflicts, update your branch from `main` and resolve it. `CHANGELOG.md` is the file most likely to conflict; keep both entries.
 
-### Rules for specific areas
+Small fixes (typos, a doc correction) can skip the issue and go straight to a pull request.
 
-- **Tool definitions.** Edit them with `scripts/tool-defs.mjs`, which rewrites the Swift list (`macos/Sources/ToolSchemas.swift`) and the Rust list (`windows-linux/src/tools.rs`) together. Then `node scripts/check-tool-parity.mjs` must pass. Instructions text lives in `ServerIdentity.swift` and `SERVER_INSTRUCTIONS` and must match.
-- **Chrome page code.** `chrome-extension/background.js` is the single source for in-page readers and form logic. After changing it, regenerate the Zen copy with `node scripts/build-zen-page-scripts.mjs` and commit the result.
-- **Rust.** Code is formatted with `cargo fmt` and must pass clippy with `-D warnings`. Items used by only one platform get a narrow `#[cfg_attr(..., allow(dead_code))]`, not a blanket allow.
-- **Swift.** Add new code to the file for its concern under `macos/Sources/`; `main.swift` holds only the entry point.
-- **Benchmarks and the capability matrix.** After changing numbers, redraw the charts with `node scripts/readme-charts.mjs`.
-- **Toolchain.** Bump `rust-toolchain.toml` on purpose, in its own pull request, after fixing whatever the new clippy flags.
+## Definition of done for a change
+1. The design is in the PR description: what it can break, what it refuses.
+2. Typed in the core (`Action`, `Outcome`, `Node`), additive on the wire, with a protocol-version note if the wire changes.
+3. Tests with fake time or `FakePlatform`; **a mutation check** (break the rule, see the test fail, restore) for any safety rule.
+4. A real check on a safe app (TextEdit, Finder, Calculator) recorded in `docs/manual-tests.md`; never a private app, and never an app the person is using without asking.
+5. The Linux and Windows CI jobs exercise it, or the PR says exactly why not.
+6. `cargo clippy --workspace --all-targets -- -D warnings` is clean on the stable toolchain; `cargo test --workspace` passes.
+7. Docs and the parity table (`docs/parity.md`) are updated in the same PR (a change to a tool also regenerates `docs/tools.md`: `UPDATE_SNAPSHOTS=1 cargo test -p deskhand-mcp`, and adds a line to `CHANGELOG.md`); claims about speed or size come with a command that reproduces them.
+8. Security-review findings are fixed in the same PR.
 
-## Commits and pull requests
+The plan these rules serve is [docs/roadmap.md](docs/roadmap.md).
 
-- Commit subjects use [Conventional Commits](https://www.conventionalcommits.org/): `feat(browser): ...`, `fix(windows): ...`, `refactor(macos): ...`, `ci: ...`, `docs: ...`, `test: ...`, `chore: ...`. Say why in the body when it is not obvious.
-- Pull requests are **squash-merged**, so the PR title becomes the commit on `main`: write it as a Conventional Commit subject.
-- Fill in the pull request template. Say what you tested and what you could not (for example, Linux or Windows paths you could not run locally).
-- Required checks: `cargo test (ubuntu-latest)`, `cargo test (windows-latest)`, `swift build (macOS)` and `extension tests and tool parity`. Fix a red check on the branch; do not retry until it passes by luck.
+## Sourcing and licensing
+We write our own code.
 
-## Releasing
+- **Ideas, techniques and platform knowledge** from other projects may be used freely, and are credited in [NOTICE](NOTICE). Say where in the PR description.
+- **Code** may be copied or adapted only from a project whose licence allows it (Apache-2.0, MIT, BSD), and only if all of this happens in the same PR, before merge:
+  1. its licence text or NOTICE is added to [NOTICE](NOTICE), with the project, the version or commit, and the licence;
+  2. every changed or borrowed file carries this header (below the copyright line), and the changes are listed in NOTICE:
+     ```
+     // Portions adapted from <project> <version/commit> (<licence>), <url>.
+     // Changed: <one line of what was changed>.
+     ```
+  3. the README credit still names the project.
+- No code is copied from a project without a licence, or with an unclear one.
+- Third-party data (icons, fixtures) follows the same rule.
 
-Maintainers cut releases as described in [docs/releasing.md](docs/releasing.md). User-visible changes get a line in [CHANGELOG.md](CHANGELOG.md) under the next version. [docs/README.md](docs/README.md) indexes the rest of the documentation.
-
-## Reporting bugs and security issues
-
-Use the issue forms for bugs and feature requests. Do **not** open a public issue for a vulnerability; follow [SECURITY.md](SECURITY.md).
-
-## Code of conduct
-
-Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
-
-## License
-
-By contributing you agree that your work is licensed under the project's [Apache-2.0 license](LICENSE).
+The plan these rules serve is [docs/roadmap.md](docs/roadmap.md).

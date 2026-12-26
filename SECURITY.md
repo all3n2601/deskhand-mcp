@@ -1,25 +1,20 @@
 # Security policy
 
-Deskhand reads and acts on a person's desktop apps and signed-in browsers. A flaw here can expose or change things the user never meant to share, so please report problems privately.
+deskhand lets an agent operate a person's desktop, so security reports are taken seriously.
 
 ## Reporting a vulnerability
 
-Do **not** open a public issue or pull request. Use GitHub's private reporting instead: open the repository's **Security** tab and choose **Report a vulnerability**. Include what you found, the platform and version, and the smallest steps that reproduce it. Do not include real credentials or other people's data.
+**Do not open a public issue.** Report it privately through GitHub:
+[Report a vulnerability](https://github.com/all3n2601/deskhand-mcp/security/advisories/new).
 
-You should get an acknowledgement within a week. Fixes for confirmed issues ship in a patch release and are credited to you unless you prefer otherwise.
+Please include what you found, how to reproduce it, the platform and version or commit, and what an attacker gains. A maintainer will acknowledge the report, work on a fix with you in the private advisory, and credit you when it is published, unless you prefer not to be named.
 
 ## What counts
 
-In scope, for example:
+The model of what deskhand protects, and what it does not, is in [docs/trust.md](docs/trust.md). Examples of what we want to hear about: a way around policy, approvals, the risky-label gate, the taint guard, budgets or the stop key; a secret (a typed password, a credential) that is read, logged or returned; the audit log being altered without detection; a path or hard-link trick that reaches a protected file; a way for a web page or an app's own text to take over the agent.
 
-- an agent action that moves the pointer, takes focus or opens a window while background-only mode is on
-- a way around the app or site policy, the secure-field refusal, or the credential prompt
-- one session reading, driving or closing another session's tabs or windows
-- a path that leaks a secret value into tool output, logs or the support folder
-- the native-messaging hosts or the broker accepting a peer they should refuse
-
-Out of scope: problems that need the attacker to already control the user's account or machine, and behavior that is documented as macOS-only or unsupported.
+Out of scope: problems that need an attacker who already controls the person's account or the machine as the same user, and the limits that [docs/trust.md](docs/trust.md) already states are not a boundary.
 
 ## Supported versions
 
-Only the latest release receives fixes.
+No version has been released yet (every crate is `0.0.1`). Fixes land on `main`. Once releases exist, this page will say which are supported.

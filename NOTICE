@@ -1,0 +1,21 @@
+deskhand
+Copyright 2026 the deskhand contributors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Third-party code: none included at this time. If code from another
+Apache-2.0 or MIT project is added, its NOTICE or licence text and the list of
+changed files must be added here before merging (see CONTRIBUTING.md).
+
+Related projects (compared with or interoperated with, not code):
+
+- Munim Computer Use, https://github.com/munimtechnologies/munim-computer-use,
+  Apache-2.0, by Munim Technologies. deskhand is benchmarked and compared
+  against it (docs/vs-munim.md).
+- deskhand-mcp, a fork of the project above, whose repository this now is. Its
+  earlier code was replaced and survives only in the git history, under the same
+  Apache-2.0 licence. Only
+  its tool names are mentioned, in docs/migrating-from-deskhand-mcp.md; no
+  code is shared.
+
+Every line of Rust in this repository was written for deskhand.

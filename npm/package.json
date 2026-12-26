@@ -1,38 +1,36 @@
 {
   "name": "deskhand-mcp",
-  "version": "0.12.2",
-  "description": "Computer Use MCP server for any coding agent — accessibility-first desktop control on macOS, Windows and Linux, background input, agent pointer, zoom, your signed-in Chrome. Downloads the signed native binary from GitHub Releases on first run.",
-  "keywords": [
-    "accessibility",
-    "agents",
-    "claude-code",
-    "codex",
-    "computer-use",
-    "computer-use-agent",
-    "cua",
-    "cursor",
-    "desktop-automation",
-    "gui-agent",
-    "mcp",
-    "mcp-server",
-    "model-context-protocol"
-  ],
-  "homepage": "https://github.com/all3n2601/deskhand-mcp",
-  "bugs": "https://github.com/all3n2601/deskhand-mcp/issues",
+  "mcpName": "io.github.all3n2601/deskhand-mcp",
+  "version": "0.0.1",
+  "description": "Launcher for deskhand, a computer-use engine for AI agents (MCP server over stdio). Downloads the signed release binary and verifies its SHA-256 first.",
+  "private": true,
   "license": "Apache-2.0",
-  "author": "all3n2601",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/all3n2601/deskhand-mcp.git"
+    "url": "git+https://github.com/all3n2601/deskhand-mcp.git",
+    "directory": "npm"
   },
+  "homepage": "https://github.com/all3n2601/deskhand-mcp",
+  "bugs": "https://github.com/all3n2601/deskhand-mcp/issues",
   "bin": {
     "deskhand": "bin/deskhand.js"
   },
+  "scripts": {
+    "postinstall": "node lib/postinstall.js",
+    "test": "node --test test/*.test.js"
+  },
   "files": [
-    "bin"
+    "bin/",
+    "lib/",
+    "README.md"
   ],
   "engines": {
     "node": ">=18"
   },
-  "mcpName": "io.github.all3n2601/deskhand-mcp"
+  "keywords": [
+    "mcp",
+    "computer-use",
+    "accessibility",
+    "automation"
+  ]
 }

@@ -1,153 +1,935 @@
-name: CI
-
+name: ci
+# Pull requests are tested as the merge result; main is tested after every merge. A branch push without a
+# pull request is not run twice (it used to be, once as a push and once as the pull request); run it by hand
+# with workflow_dispatch if it needs a run before its pull request exists. A pushed v* tag is tested too, so a
+# tag on a commit that never went through main still gets tests and clippy (release.yml runs beside it; the
+# two workflows share no concurrency group and neither waits for the other).
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
+# Read-only token for every job: nothing here writes to the repository, and checkouts do not keep it.
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run; runs on main always finish.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_TERM_COLOR: always
+  # Incremental artifacts are useless in a fresh checkout and make the cache bigger.
+  CARGO_INCREMENTAL: "0"
+
+# Every cargo command is --locked: Cargo.lock is reviewed (docs/releasing.md), so a build that would change
+# it fails instead of resolving new versions. The Rust cache (registry and target, keyed by Cargo.lock and the
+# compiler) is saved only from main; pull requests restore it and never write to it.
 jobs:
-  rust:
-    name: cargo test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+  test:
     strategy:
-      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-    defaults:
-      run:
-        working-directory: windows-linux
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Install Linux build dependencies
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # On Linux, Node 22 (global WebSocket) and the runner's Chrome let the extension page-agent test and the
+      # trace-viewer test run for real inside cargo test instead of skipping; elsewhere they skip and say so.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: runner.os == 'Linux'
-        # xcap pulls in PipeWire/libspa (through bindgen, hence libclang), DRM,
-        # GBM, EGL and Wayland for screen capture, plus XCB for X11. AT-SPI,
-        # D-Bus (zbus), XTEST (x11rb) and the clipboard are pure Rust.
+        with:
+          node-version: "22"
+      - name: Use the runner's Chrome for the browser tests (from here on a skip is a failure)
+        if: runner.os == 'Linux'
+        run: |
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || true)"
+          if [ -z "$chrome" ]; then echo "::error::no Chrome or Chromium on this runner"; exit 1; fi
+          "$chrome" --version
+          echo "DESKHAND_CHROMIUM=$chrome" >> "$GITHUB_ENV"
+          echo "DESKHAND_REQUIRE_CHROMIUM=1" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --locked
+      # cargo test already compares docs/tools.md and the tool-list snapshots; this regenerates them and shows
+      # the diff (and any new snapshot file nobody committed) so the fix is in the log. It runs after a failed
+      # cargo test too (a stale snapshot is exactly what fails it), and fails the job itself when anything
+      # differs or the regeneration does not run.
+      - name: Generated tool reference and snapshots are committed
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          regen=0
+          UPDATE_SNAPSHOTS=1 cargo test --locked -p deskhand-mcp --test tool_docs --test parity || regen=$?
+          changed="$(git status --porcelain -- docs/tools.md crates/mcp/tests/snapshots)"
+          if [ -n "$changed" ]; then
+            echo "$changed"
+            git --no-pager diff -- docs/tools.md crates/mcp/tests/snapshots
+            echo "::error::docs/tools.md or crates/mcp/tests/snapshots is out of date: run UPDATE_SNAPSHOTS=1 cargo test -p deskhand-mcp and commit the result"
+            exit 1
+          fi
+          if [ "$regen" -ne 0 ]; then
+            echo "::error::regenerating docs/tools.md and the snapshots failed (exit $regen), so they could not be compared"
+            exit "$regen"
+          fi
+          echo "docs/tools.md and crates/mcp/tests/snapshots are current"
+
+  # Warnings are errors, on each OS (each compiles different code).
+  clippy:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  # The real AT-SPI backend, against a real GTK app on a virtual display.
+  linux-atspi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install the accessibility stack and a GTK3 test app runtime
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config clang libclang-dev \
-            libpipewire-0.3-dev libspa-0.2-dev \
-            libdrm-dev libgbm-dev libegl-dev libwayland-dev \
-            libxcb1-dev libxcb-randr0-dev
-      - name: Install the pinned Rust toolchain
-        # Version and components come from rust-toolchain.toml.
-        run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: windows-linux
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - name: Install Python for Windows native-host regression
-        if: runner.os == 'Windows'
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.11'
-      - name: Windows native-host backend EOF and restart
-        if: runner.os == 'Windows'
-        working-directory: .
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-x11 xvfb x11-utils openbox python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 libatk-adaptor tesseract-ocr tesseract-ocr-eng
+      # R2.6: the optional OCR recogniser. A picture drawn by the test (known text, no window: Linux has no window capture yet)
+      # is read by the real `tesseract` program through the code `ocr` uses; from here on a missing program is a failure.
+      - name: Read a generated picture of known text with tesseract
         run: |
-          cargo build --locked --manifest-path windows-linux/Cargo.toml
-          python scripts/test-native-host-restart.py --binary windows-linux/target/debug/deskhand.exe
-      - name: run_steps over stdio
-        if: runner.os == 'Windows'
-        working-directory: .
-        run: node scripts/run-steps.test.mjs windows-linux/target/debug/deskhand.exe
-      - name: MCP protocol eras over stdio
-        working-directory: .
-        # cargo test builds the test harness, not the server binary. Cargo 1.100
-        # keeps that harness under target/debug/build, so the protocol check
-        # has to build the binary it runs.
-        run: |
-          cargo build --locked --manifest-path windows-linux/Cargo.toml
-          node scripts/mcp-protocol.test.mjs "windows-linux/target/debug/deskhand${{ runner.os == 'Windows' && '.exe' || '' }}"
-      - name: browser tools end to end (real Chrome)
-        if: runner.os == 'Linux'
-        working-directory: .
-        run: |
-          cargo build --release --locked --manifest-path windows-linux/Cargo.toml
-          chrome=$(npx -y @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/cft" | tail -1 | sed 's/^[^ ]* //')
-          node scripts/snapshot-dom.test.mjs --chrome "$chrome"
-          node scripts/e2e-browser.mjs --server "$PWD/windows-linux/target/release/deskhand" --chrome "$chrome"
-          node scripts/driver-eval.mjs --only chrome --chrome "$chrome"
+          tesseract --version
+          cargo test -p deskhand-platform-linux --lib --locked -- --ignored --nocapture tesseract_reads
+      - run: cargo build -p deskhand-cli --locked
+      - name: Drive the GTK fixture through the deskhand CLI
+        run: dbus-run-session -- xvfb-run -a sh ci/linux-atspi-test.sh
 
-  swift:
-    name: swift build (macOS)
-    runs-on: macos-15
-    timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: macos
-    steps:
-      - uses: actions/checkout@v7
-      - run: swift build -c release
-      - run: swift test
-      - name: coordinated process cleanup and cancellation
-        working-directory: .
-        run: node scripts/lifecycle-process.test.mjs macos/.build/release/deskhand
-      - name: per-user broker multiplexing and cleanup
-        working-directory: .
-        run: node scripts/broker.test.mjs macos/.build/release/deskhand
-      - name: T3-only wrapper boundary
-        working-directory: .
-        run: node scripts/t3-only-wrapper.test.mjs
-      - name: native hosts share one bridge
-        working-directory: .
-        run: node scripts/bridge-hosts.test.mjs macos/.build/release/deskhand
-      - name: signed Zen add-on matches its source
-        working-directory: .
-        run: node scripts/zen-signed.test.mjs
-      - name: native host installer keeps the host out of protected folders
-        working-directory: .
-        run: node scripts/install-native-host.test.mjs macos/.build/release/deskhand
-      - name: run_steps over stdio
-        working-directory: .
-        run: node scripts/run-steps.test.mjs macos/.build/release/deskhand
-      - name: MCP protocol eras over stdio
-        working-directory: .
-        run: node scripts/mcp-protocol.test.mjs macos/.build/release/deskhand
-      - name: bridge keeps serving new peers with many connected
-        working-directory: .
-        run: node scripts/bridge-peers.test.mjs macos/.build/release/deskhand 120
-      - name: Zen owner diagnostics and reconnect replacement
-        working-directory: .
-        run: node scripts/zen-bridge.test.mjs macos/.build/release/deskhand
-      - name: browser tools end to end (real Chrome)
-        working-directory: .
-        run: |
-          chrome=$(npx -y @puppeteer/browsers install chrome@stable --path "$RUNNER_TEMP/cft" | tail -1 | sed 's/^[^ ]* //')
-          node scripts/e2e-browser.mjs --server "$PWD/macos/.build/release/deskhand" --chrome "$chrome"
-          node scripts/driver-eval.mjs --chrome "$chrome" --server "$PWD/macos/.build/release/deskhand"
-
-  node:
-    name: extension tests and tool parity
+  # R7.8 against real things (docs/observability.md#checked-against-a-real-collector): the real daemon (AT-SPI backend,
+  # a real GTK app on a virtual display) watched with `deskhand top` and exporting to a real OpenTelemetry Collector
+  # (the contrib image, pinned by digest), whose file exporter writes back what it parsed. ci/linux-otel-top.sh checks
+  # top's table, JSON and piped refresh, the collector's counters, gauge and per-action histogram, and that neither top
+  # nor the collector ever sees the app name or the typed text. The collector listens on loopback only.
+  observability-live:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          node-version: 22
-      - run: node --test chrome-extension/background.test.mjs
-      - run: node --test firefox-extension/background.test.mjs
-      - run: node scripts/build-zen-page-scripts.test.mjs
-      - run: node scripts/snapshot-cleanup.test.mjs
-      - run: node scripts/build-extension.test.mjs
-      - run: node scripts/release-version.test.mjs
-      - run: node scripts/zen-updates.test.mjs
-      - run: node scripts/mcp-client.test.mjs
-      - run: git fetch --no-tags origin main
-      - run: node scripts/failure-construction.test.mjs origin/main
-      - run: node scripts/check-tool-parity.mjs
-      - run: node scripts/tool-defs.mjs --check
-      - run: node --check npm/bin/deskhand.js
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install the accessibility stack and a GTK3 test app runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-x11 xvfb x11-utils openbox python3-gi gir1.2-gtk-3.0 gir1.2-atspi-2.0 libatk-adaptor
+      - run: cargo build -p deskhand-cli --locked
+      - name: Start an OpenTelemetry Collector (OTLP/HTTP on 127.0.0.1:4318, file exporter)
+        run: |
+          mkdir -p "$RUNNER_TEMP/otel" && chmod 0777 "$RUNNER_TEMP/otel"
+          docker run -d --name otelcol -p 127.0.0.1:4318:4318 \
+            -v "$PWD/ci/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro" -v "$RUNNER_TEMP/otel:/out" \
+            otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+          for _ in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:4318/v1/metrics || true)
+            [ "$code" = 200 ] && break
+            sleep 1
+          done
+          docker logs otelcol 2>&1 | tail -20
+          [ "$code" = 200 ] || { echo "::error::the collector never answered on 127.0.0.1:4318 (last status $code)"; exit 1; }
+      - name: Watch the real daemon with deskhand top and export to the collector
+        env:
+          OTEL_OUT: ${{ runner.temp }}/otel/metrics.jsonl
+        run: dbus-run-session -- xvfb-run -a sh ci/linux-otel-top.sh
+      - name: Collector log
+        if: ${{ always() }}
+        run: docker logs otelcol 2>&1 | tail -60; docker rm -f otelcol >/dev/null 2>&1 || true
+
+  # The sandbox image (docs/sandbox.md): built from this checkout, then smoke-tested inside itself, run the way the
+  # docs say to run it (no network, read-only root, no capabilities, not root). The image is only built here: it
+  # is not pushed to any registry and no job logs in to one.
+  docker-sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # Before the slow build: the scripts the image runs, checked without Docker (shellcheck, the MCP smoke test parses,
+      # and the entrypoint's settings through its `config` mode, docker/test/entrypoint_test.sh).
+      - name: Check the sandbox scripts
+        run: |
+          command -v shellcheck >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck; }
+          shellcheck --version | sed -n 2p
+          shellcheck -S warning docker/entrypoint.sh docker/smoke.sh docker/test/entrypoint_test.sh docker/test/own-app/50-own-app
+          python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' docker/mcp_smoke.py
+          bash docker/test/entrypoint_test.sh
+      - name: Build the image
+        run: docker build -f docker/Dockerfile -t deskhand-sandbox:ci .
+      - name: Image size
+        # what Docker reports (on a containerd image store this can be the compressed size), and the uncompressed layers
+        run: |
+          docker image inspect deskhand-sandbox:ci --format '{{.Size}}' | awk '{ printf "docker image inspect: %.0f MB\n", $1 / 1000000 }'
+          docker save deskhand-sandbox:ci | wc -c | awk '{ printf "docker save (uncompressed layers): %.0f MB\n", $1 / 1000000 }'
+      # Screenshots, OCR, press_key and the GTK4 fixture are checked here too (docker/mcp_smoke.py), with the same flags.
+      - name: Smoke test inside the container
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
+            --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g \
+            -e DESKHAND_SMOKE_HARDENED=1 \
+            deskhand-sandbox:ci smoke
+      # An app of your own, the way docs/sandbox.md says to add one: an image FROM this one with a script in
+      # /etc/deskhand-sandbox/start.d (docker/test/own-app), allowed and waited for by name, then the same smoke test.
+      - name: Your own app through start.d
+        run: |
+          docker build --build-arg BASE=deskhand-sandbox:ci -t deskhand-sandbox-own:ci docker/test/own-app
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
+            --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g \
+            -e DESKHAND_SMOKE_HARDENED=1 \
+            -e DESKHAND_SANDBOX_ALLOW=deskhand-fixture,smoke-own-app -e DESKHAND_SANDBOX_WAIT=smoke-own-app \
+            -e DESKHAND_SMOKE_OWN_APP=smoke-own-app \
+            deskhand-sandbox-own:ci smoke
+
+  # The same checks against more real toolkits (R2.10): GTK3, GTK4, Qt 6 and Electron each show a long list and a
+  # table (rows folded off-screen, bounds, clipping to the scroll area), a dialog, a text field and buttons over
+  # AT-SPI; GTK4 and Qt 6 again at other versions in a Debian trixie container; then real applications. One matrix
+  # leg per toolkit, so the toolkits run side by side instead of one after another (the job used to run them in
+  # sequence, about 100 s each, and was the slowest of the whole workflow). Each leg builds deskhand-cli on its own
+  # (a cached build, under 30 s) and installs the same packages; legs do not stop each other (fail-fast off).
+  linux-atspi-toolkits:
+    name: linux-atspi-toolkits (${{ matrix.toolkit }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolkit: [gtk3, gtk4, qt6, electron, trixie-gtk4, trixie-qt6, real-apps]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # Every leg builds the same thing, so they share one cache entry (the job id is in the key, the matrix value is
+      # not) and only one leg saves it: the others would each tar and upload the same 190 MB and lose the race.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.toolkit == 'gtk3' }}
+      - name: Install the accessibility stack and the GTK3, GTK4 and Qt6 runtimes
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-x11 xvfb x11-utils openbox python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-atspi-2.0 libatk-adaptor python3-pyqt6 libxcb-cursor0
+      - run: cargo build -p deskhand-cli --locked
+      - name: GTK3
+        if: matrix.toolkit == 'gtk3'
+        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh gtk3
+      - name: GTK4
+        if: matrix.toolkit == 'gtk4'
+        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh gtk4
+      # Qt 5 (PyQt5 from apt) was tried and is not here: its accessibility bridge never registers with the registry in
+      # this session ("Not connected to D-Bus server"), so there is nothing to read; the same on Debian trixie (Qt 5.15.15,
+      # `sh ci/linux/trixie-toolkits.sh qt5`); see docs/conformance.md.
+      - name: Qt6 (PyQt6)
+        if: matrix.toolkit == 'qt6'
+        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh qt6
+      # Electron: the real thing (npm's electron, a few seconds to fetch), a one-window app with the same page.
+      - name: Electron
+        if: matrix.toolkit == 'electron'
+        run: |
+          npm install --prefix ci/linux/toolkits/electron --no-save --no-audit --no-fund electron@33
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh electron
+      # The same fixtures, driver and benchmark on other toolkit versions than the runner's (ubuntu-latest is Ubuntu 26.04:
+      # GTK 4.22, Qt 6.10): GTK 4.18 and Qt 6.8 from Debian trixie, in a container on this runner (ci/linux/trixie-toolkits.sh;
+      # each leg builds the image for itself). Qt 5.15 was tried there too and still never registers.
+      - name: GTK4 (Debian trixie, GTK 4.18)
+        if: matrix.toolkit == 'trixie-gtk4'
+        run: sh ci/linux/trixie-toolkits.sh gtk4
+      - name: Qt6 (Debian trixie, Qt 6.8)
+        if: matrix.toolkit == 'trixie-qt6'
+        run: sh ci/linux/trixie-toolkits.sh qt6
+      # Real applications, not fixtures (ci/linux/real_apps_check.py): GNOME Calculator (GTK4, libadwaita), a GTK3 file
+      # chooser on /usr/bin (yad) and the GTK3 widget factory, started and killed under Xvfb.
+      - name: Real applications (GNOME Calculator, a GTK3 file chooser, GTK3 widget factory)
+        if: matrix.toolkit == 'real-apps'
+        run: |
+          sudo apt-get install -y --no-install-recommends gnome-calculator yad gtk-3-examples
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-real-apps.sh
+      - name: Publish cache benchmark summary (Linux)
+        if: ${{ !cancelled() }}
+        run: |
+          if ls artifacts/cache-bench-*.md >/dev/null 2>&1; then
+            cat artifacts/cache-bench-*.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: cache-bench-linux-${{ matrix.toolkit }}
+          path: artifacts/cache-bench-*
+          # the real-applications leg runs no benchmark
+          if-no-files-found: ${{ matrix.toolkit == 'real-apps' && 'ignore' || 'warn' }}
+          retention-days: 14
+
+  # The real UI Automation backend, against a real WinForms window.
+  windows-uia:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build -p deskhand-cli --locked
+      - name: Drive the WinForms fixture through the deskhand CLI
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-test.ps1
+      - name: Publish cache benchmark summary (Windows)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if ls artifacts/cache-bench-*.md >/dev/null 2>&1; then
+            cat artifacts/cache-bench-*.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: cache-bench-windows
+          path: artifacts/cache-bench-*
+          if-no-files-found: warn
+          retention-days: 14
+
+  # R2.10 on Windows: the same checks as `linux-atspi-toolkits`, over UI Automation, against one fixture per toolkit (WinForms
+  # with a Win32 ListView and a DataGridView, WPF, WinUI 3) started on the runner's interactive session. Every step runs even
+  # if an earlier one failed; the raw UI Automation dumps and deskhand's trees are uploaded whatever happened.
+  windows-uia-toolkits:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build -p deskhand-cli --locked
+      - name: WinForms (Win32 ListView, DataGridView)
+        if: ${{ !cancelled() }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-toolkits.ps1 winforms
+      - name: WPF
+        if: ${{ !cancelled() }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-toolkits.ps1 wpf
+      - name: WinUI 3 (unpackaged, self-contained)
+        if: ${{ !cancelled() }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-toolkits.ps1 winui
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-uia-toolkit-dumps
+          path: toolkit-dumps
+          if-no-files-found: warn
+      # R5.3: the WPF and WinUI cached-against-uncached timings (ci/windows-uia-toolkits.ps1 runs bench/cache_bench.py)
+      - name: Publish cache benchmark summary (WPF, WinUI)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if ls artifacts/cache-bench-*.md >/dev/null 2>&1; then
+            cat artifacts/cache-bench-*.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: cache-bench-windows-toolkits
+          path: artifacts/cache-bench-*
+          if-no-files-found: warn
+          retention-days: 14
+
+  # The Python SDK (sdk/python): unit tests against an in-process mock daemon, then (on one leg) an
+  # integration test against the real daemon's fake backend. No real apps are touched.
+  sdk-python:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Unit tests
+        working-directory: sdk/python
+        run: python -m unittest discover -s tests -t . -p "test_*.py" -v
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.python-version == '3.13'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the daemon
+        if: matrix.python-version == '3.13'
+        run: cargo build -p deskhand-cli --locked
+      - name: Integration test against the fake backend
+        if: matrix.python-version == '3.13'
+        working-directory: sdk/python
+        run: python -m unittest tests.integration_test -v
+
+  # The TypeScript SDK (sdk/typescript): build, type check, unit tests, then (on one leg) an integration
+  # test against the real daemon's fake backend. No real apps are touched.
+  sdk-typescript:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        node-version: ["18", "22"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Install, build and type check
+        working-directory: sdk/typescript
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+      - name: Unit tests
+        working-directory: sdk/typescript
+        run: node --test test/*.test.mjs
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.node-version == '22'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the daemon
+        if: matrix.node-version == '22'
+        run: cargo build -p deskhand-cli --locked
+      - name: Integration test against the fake backend
+        if: matrix.node-version == '22'
+        working-directory: sdk/typescript
+        run: node --test test/integration.mjs
+
+  # The extension's own tests, run directly with Node (no Rust build): the id check, the service worker
+  # against a fake browser, and the page agent in the runner's real headless Chrome. run.mjs exits 77 when it
+  # finds no Chromium; this job provides one, so here a skip is reported and fails the job.
+  extension:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Use the runner's Chrome for the browser tests (from here on a skip is a failure)
+        run: |
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || true)"
+          if [ -z "$chrome" ]; then echo "::error::no Chrome or Chromium on this runner"; exit 1; fi
+          "$chrome" --version
+          echo "DESKHAND_CHROMIUM=$chrome" >> "$GITHUB_ENV"
+          echo "DESKHAND_REQUIRE_CHROMIUM=1" >> "$GITHUB_ENV"
+      - name: Extension ids match crates/browser/src/install.rs
+        run: node extension/test/id.mjs
+      - name: Service worker against a fake browser
+        run: node extension/test/background.mjs
+      - name: Page agent in a real headless Chrome
+        run: |
+          set +e
+          node extension/test/run.mjs
+          code=$?
+          set -e
+          case "$code" in
+            0) echo "run.mjs: PASSED in $DESKHAND_CHROMIUM" ;;
+            77) echo "::error::run.mjs SKIPPED (exit 77), but this job provides Node 22 and Chrome: treated as a failure"; exit 1 ;;
+            *) echo "::error::run.mjs FAILED (exit $code)"; exit "$code" ;;
+          esac
+      - name: Open shadow roots and selector waits in a real headless Chrome
+        run: |
+          set +e
+          node extension/test/shadow.mjs
+          code=$?
+          set -e
+          case "$code" in
+            0) echo "shadow.mjs: PASSED in $DESKHAND_CHROMIUM" ;;
+            77) echo "::error::shadow.mjs SKIPPED (exit 77), but this job provides Node 22 and Chrome: treated as a failure"; exit 1 ;;
+            *) echo "::error::shadow.mjs FAILED (exit $code)"; exit "$code" ;;
+          esac
+      - name: Frames of another origin in a real headless Chrome
+        run: |
+          set +e
+          node extension/test/xframes.mjs
+          code=$?
+          set -e
+          case "$code" in
+            0) echo "xframes.mjs: PASSED in $DESKHAND_CHROMIUM" ;;
+            77) echo "::error::xframes.mjs SKIPPED (exit 77), but this job provides Node 22 and Chrome: treated as a failure"; exit 1 ;;
+            *) echo "::error::xframes.mjs FAILED (exit $code)"; exit "$code" ;;
+          esac
+      - name: The Firefox test's manifest plan never reaches the real home
+        run: node extension/test/firefox-safety.mjs
+      - name: Not run here
+        run: |
+          echo "extension/test/firefox.mjs: runs in the firefox-extension job (real Firefox on Linux, throwaway HOME). Against Zen on macOS it is run by hand (docs/manual-tests.md)."
+          echo "extension/test/xframes-live.mjs and the other *-live.mjs scripts: NOT RUN in CI as such. The browser-e2e job below drives the real extension, native host and daemon in Chrome for Testing on Linux and macOS (extension/test/e2e/run.mjs) and covers the same ground."
+          echo "extension/test/viewer.mjs: runs inside cargo test (crates/trace/tests/viewer_browser.rs) on the Linux leg of the test job, where a skip also fails."
+
+  # The extension in a real Firefox (R6.5): Mozilla's build installed by setup-firefox (pinned by commit), the extension
+  # built for Firefox and installed as a temporary add-on over WebDriver BiDi, the real daemon and native host with HOME
+  # pointed at a throwaway directory (the manifest goes there, never into the runner's home), and fixtures on 127.0.0.1.
+  # firefox.mjs exits 77 when it finds no browser or build; DESKHAND_REQUIRE_FIREFOX=1 makes that a failure here.
+  firefox-extension:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # the current release, and the ESR line (the manifest's strict_min_version is 115)
+        firefox: [latest, latest-esr]
+    name: firefox-extension (${{ matrix.firefox }})
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      # The action is pinned by commit, but the Firefox it downloads is deliberately floating (latest / latest-esr, straight from
+      # Mozilla) and its checksum is not verified here: the point of this job is to catch a new Firefox breaking the extension.
+      # It runs headless against 127.0.0.1 fixtures with read-only permissions and no secrets.
+      - uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1.7.2
+        id: firefox
+        with:
+          firefox-version: ${{ matrix.firefox }}
+      - name: Firefox
+        env:
+          FIREFOX_BIN: ${{ steps.firefox.outputs.firefox-path }}
+        run: |
+          echo "path: $FIREFOX_BIN"
+          "$FIREFOX_BIN" --version
+      - name: The manifest plan never reaches the real home
+        run: node extension/test/firefox-safety.mjs
+      - run: cargo build -p deskhand-cli --locked
+      - name: Extension, native host and daemon in a real headless Firefox
+        env:
+          FIREFOX_BIN: ${{ steps.firefox.outputs.firefox-path }}
+          DESKHAND_REQUIRE_FIREFOX: "1"
+        run: node extension/test/firefox.mjs
+
+  # The browser features end to end through the real chain (R6.2, R6.3, R6.7 to R6.12): headless Chrome for Testing with a
+  # throwaway profile and the extension loaded, the native host the browser starts, the daemon and `deskhand mcp` over stdio,
+  # driven against 127.0.0.1 fixture pages and checked in the real page (extension/test/e2e, docs/manual-tests.md). Chrome
+  # for Testing comes from Playwright's pinned build, not the runner's Chrome: branded Chrome 137 and later ignores
+  # --load-extension. Headless only, nothing is shown; a skip is a failure here (DESKHAND_REQUIRE_E2E). Logs, the tool-call
+  # transcript, the audit log and screenshots are uploaded whatever the result.
+  browser-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Build deskhand and the native host
+        run: cargo build -p deskhand-cli --locked
+      - name: Chrome for Testing (Playwright's pinned build, into its own cache)
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then deps="--with-deps"; else deps=""; fi
+          npx --yes playwright@1.66.1 install $deps chromium
+      - name: Browser end to end (extension/test/e2e/run.mjs)
+        env:
+          DESKHAND_REQUIRE_E2E: "1"
+          DESKHAND_E2E_ARTIFACTS: ${{ github.workspace }}/e2e-out
+        run: node extension/test/e2e/run.mjs
+      - name: The harness's own safety properties (a failed start cleans up; it only empties a folder it made)
+        env:
+          DESKHAND_REQUIRE_E2E: "1"
+        run: node extension/test/e2e/cleanup-check.mjs
+      - name: Keep the logs, transcript, audit log and screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: browser-e2e-${{ matrix.os }}
+          path: e2e-out/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # The npm launcher (npm/, unpublished) and the release scripts' tests: Node only, no network, no
+  # dependencies, on the oldest and newest Node the launcher supports.
+  node-scripts:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        node-version: ["18", "22"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: npm launcher tests
+        working-directory: npm
+        run: npm test
+      - name: Release script tests (scripts/test)
+        run: node --test scripts/test/*.test.mjs
+
+  # Package validation (R8.2, R8.3; docs/packaging-validation.md). Nothing is published, submitted or pushed, and no
+  # step has a secret: each job runs scripts/validate-packages.mjs on a checkout, with the unsigned fixture checksums
+  # (scripts/test/fixtures/dry-run-checksums) standing in for a release. The formula and manifests it generates say
+  # in their first line that they are not for publishing.
+  #
+  # The launcher: `npm pack`, install the tarball into a throwaway prefix without downloading a binary, run the
+  # installed `deskhand` against stand-in binaries (exit codes 127, 0, 7, 126; stdin and stdout pass through).
+  package-npm:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, node-version: "18" }
+          - { os: ubuntu-24.04, node-version: "22" }
+          # npm 11 blocks a dependency's install scripts unless the project approves them (docs/packaging-validation.md):
+          # the runners' own npm is 10.x, so this leg installs the npm the owner's machine has.
+          - { os: ubuntu-24.04, node-version: "22", npm: "11.20.0" }
+          - { os: macos-latest, node-version: "22" }
+          - { os: windows-latest, node-version: "22" }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
+      - name: Pin npm
+        if: matrix.npm
+        run: npm install -g npm@${{ matrix.npm }}
+      - run: npm --version
+      - name: Pack the launcher, install the tarball, run it
+        run: node scripts/validate-packages.mjs --only npm
+
+  # The Homebrew formula in a throwaway local tap (`brew tap-new --no-git`, never a repository, never pushed):
+  # `brew style` and `brew audit --strict --formula`, offline. The audit's online checks (the URL answers, the
+  # checksum matches, the repository is notable) need a real release and are left to the owner.
+  package-brew:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - run: brew --version
+      - name: Generate the formula and run brew style and brew audit --strict on it
+        run: node scripts/validate-packages.mjs --only brew
+
+  # The winget manifests: generated, checked against the pinned Microsoft 1.6.0 schemas, then `winget validate
+  # --manifest` (windows-latest has winget.exe; the step FAILS if a future image does not, instead of skipping),
+  # then a copy with its installer URL and hash removed, which winget validate must refuse.
+  package-winget:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Tool versions
+        shell: pwsh
+        run: |
+          ruby --version
+          winget --version
+      - name: Generate, check against the pinned schemas, winget validate
+        run: node scripts/validate-packages.mjs --only gen,schema,winget
+
+  # Install from the generated packages, not just validate them (R8.2; docs/packaging-validation.md). A real build is
+  # packed by the release scripts exactly as a release packs it (unsigned), the formula or manifest is generated from
+  # its .sha256 with --allow-unsigned, and only the download URL is pointed at the local build (file:// for Homebrew,
+  # a file server on 127.0.0.1 for winget). Then the package manager installs it, the installed `deskhand` runs, it is
+  # uninstalled, and a copy with a wrong hash must be refused. Nothing is published or pushed; no secret.
+  package-brew-install:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      # this runner's architecture only (DESKHAND_UNIVERSAL=0): the formula's on_arm leg is the one installed
+      - name: Build and pack the macOS zip like a release (unsigned)
+        env:
+          DESKHAND_UNIVERSAL: "0"
+        run: scripts/release-macos.sh build && scripts/release-macos.sh package
+      - run: brew --version
+      - name: brew install, brew test, run, brew uninstall; a wrong sha256 must be refused
+        run: node scripts/validate-packages.mjs --only brew-install --checksums dist
+
+  # The Windows zip as a release makes it: built on Windows, packed on Linux by the same script (it needs zip and file).
+  package-winget-build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: scripts/release-unsigned.sh windows build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-unsigned-windows-x86_64
+          path: dist/stage
+          if-no-files-found: error
+          retention-days: 1
+
+  package-winget-zip:
+    needs: package-winget-build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-unsigned-windows-x86_64
+          path: dist/stage
+      - run: scripts/release-unsigned.sh windows package
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-deskhand-windows-unsigned
+          path: |
+            dist/deskhand-*-windows-*.zip
+            dist/deskhand-*-windows-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  package-winget-install:
+    needs: package-winget-zip
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-deskhand-windows-unsigned
+          path: dist
+      - name: Tool versions
+        shell: pwsh
+        run: |
+          ruby --version
+          winget --version
+      - name: winget install --manifest, run, winget uninstall; a wrong InstallerSha256 must be refused
+        run: node scripts/validate-packages.mjs --only winget-install --checksums dist
+
+  # The MCP registry entry (R8.3; docs/packaging-validation.md): npm/server.json checked with the official registry's
+  # own validation code, built from a pinned commit of modelcontextprotocol/registry, plus the registry's anonymous
+  # publish-time lookups (npm metadata, the OCI image's labels on ghcr.io). Nothing is sent to the registry, nothing is
+  # published, no secret. A failed lookup is a warning (nothing is published yet); a rule the entry breaks fails the
+  # job, and five broken copies must be refused. The runner's Go fetches the toolchain the registry's go.mod names.
+  mcp-registry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - run: go version
+      - name: Validate npm/server.json with the registry's validators
+        env:
+          GOTOOLCHAIN: auto
+        run: node scripts/validate-mcp-registry.mjs --online --mutations
+
+  # Both extensions built with extension/build.sh and zipped (manifest.json at the root, the layout the
+  # browser stores take), after checking that every version in the tree is the workspace version and that the
+  # store-submission facts hold (description length, icons, required manifest keys, listing text, assets).
+  # chrome-store.zip is the Chrome upload: the chrome package without the pinned key.
+  package-extension:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Every version matches the workspace version (crates, extension manifests, npm)
+        run: node scripts/check-versions.mjs
+      - name: Store submission checks (description length, icons, required keys, listing text, assets)
+        run: node scripts/check-extension-store.mjs
+      - name: Packaging is deterministic and the zips hold only what the manifests reference
+        run: node extension/test/package.mjs
+      - name: Build and zip the Chrome, Chrome Web Store and Firefox extensions
+        run: |
+          version="$(node -p 'require("./extension/manifest.chrome.json").version')"
+          mkdir -p dist/extension
+          for target in chrome chrome-store firefox; do
+            # build.sh prints the unpacked directory, then "<zip>  sha256:<hash>"; it writes a deterministic <dir>.zip itself.
+            dir="$(sh extension/build.sh "$target" "$PWD/dist/extension/$target" | head -n 1)"
+            test -f "$dir/manifest.json"
+            zip_path="$PWD/dist/extension/deskhand-extension-$target-$version.zip"
+            mv "$dir.zip" "$zip_path"
+            unzip -l "$zip_path"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: deskhand-extension
+          path: dist/extension/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  # Offline docs site (R8.5, docs/site.md): checks nav coverage, source Markdown links, builds with a pinned
+  # mdBook release (SHA-256 verified), and verifies rendered HTML has no broken links/anchors and no external
+  # JS, CSS, fonts, CDNs, or analytics. Uploads the built site as an artifact only (never deploys).
+  docs-site:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Install pinned mdBook v0.5.4 (SHA-256 verified)
+        run: |
+          set -eu
+          version="0.5.4"
+          archive="mdbook-v${version}-x86_64-unknown-linux-musl.tar.gz"
+          expected="5222beabd3e37dc5be0d18ff99b79058469354db5c220153a1b92db5ba12be89"
+          tmp="$(mktemp -d)"
+          curl -sSfL -o "$tmp/$archive" "https://github.com/rust-lang/mdBook/releases/download/v${version}/${archive}"
+          echo "$expected  $tmp/$archive" | sha256sum -c -
+          tar -xzf "$tmp/$archive" -C "$tmp"
+          chmod +x "$tmp/mdbook"
+          echo "MDBOOK_BIN=$tmp/mdbook" >> "$GITHUB_ENV"
+          "$tmp/mdbook" --version
+      - name: Build docs site and run offline link and asset checks
+        run: node scripts/build-docs-site.mjs --mdbook "$MDBOOK_BIN"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docs-site
+          path: dist/docs-site/
+          if-no-files-found: error
+          retention-days: 14
+
+  # Dependency audit with cargo-deny (deny.toml): RustSec advisories, licences, banned and duplicate crates,
+  # and sources. Non-blocking for now: the cargo-deny step may fail without failing the job, and a finding
+  # shows as a warning annotation on the run (and in the step's log), so the job stays green but the finding
+  # is visible. Make it blocking (drop the step's continue-on-error and the warning step) once it has stayed
+  # clean for a while.
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - id: deny
+        continue-on-error: true
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          arguments: --all-features
+      - name: Report cargo-deny findings
+        if: steps.deny.outcome == 'failure'
+        run: echo "::warning::cargo-deny reported findings (non-blocking); see the cargo-deny step's log"
+
+  # R4.7: timeboxed libFuzzer run for every untrusted-input parser (docs/fuzzing.md).
+  # The deterministic property and seed-corpus tests run inside `cargo test --workspace --locked` above
+  # and are strictly blocking on all three OSes. Only the timeboxed libFuzzer step below is non-blocking
+  # at first (findings show as warning annotations and uploaded artifacts); drop continue-on-error once
+  # it has stayed clean.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # Non-blocking like the run itself: a crates.io or rustup outage must not turn CI red. The version is pinned
+      # (with --locked) so a new cargo-fuzz release cannot change what runs; there is no unlocked fallback.
+      - id: install
+        name: Install nightly toolchain (this job only) and cargo-fuzz
+        continue-on-error: true
+        env:
+          CARGO_FUZZ_VERSION: 0.13.2
+        run: |
+          rustup toolchain install nightly --profile minimal
+          rustup component add --toolchain nightly rust-src
+          if ! cargo +nightly fuzz --version 2>/dev/null | grep -q "cargo-fuzz $CARGO_FUZZ_VERSION"; then
+            cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked --force
+          fi
+          cargo +nightly --version
+          cargo +nightly fuzz --version
+      - name: Report a failed install
+        if: steps.install.outcome == 'failure'
+        run: echo "::warning::could not install nightly or cargo-fuzz (non-blocking); the libFuzzer step is skipped"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - id: libfuzzer
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        working-directory: fuzz
+        run: |
+          set -u
+          budget="${FUZZ_SECONDS:-60}"
+          failed=""
+          mkdir -p artifacts
+          for target in rpc_line mcp_jsonrpc bridge_line native_host_frame policy_file recipe_toml audit_log; do
+            echo "::group::fuzz $target (${budget}s)"
+            if ! cargo +nightly fuzz run "$target" "corpus/$target" -- -max_total_time="$budget" -print_final_stats=1; then
+              echo "::warning::libFuzzer target $target reported a failure (non-blocking); inspect uploaded fuzz artifacts"
+              failed="$failed $target"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "FAILED_TARGETS=$failed" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+      - name: Report libFuzzer findings
+        if: steps.libfuzzer.outcome == 'failure'
+        run: echo "::warning::libFuzzer reported findings on:${{ steps.libfuzzer.outputs.FAILED_TARGETS }} (non-blocking); see uploaded fuzz-corpus-and-artifacts"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: fuzz-corpus-and-artifacts
+          path: |
+            fuzz/corpus
+            fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 14

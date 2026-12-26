@@ -1,10 +1,8 @@
-macos/.build/
-windows-linux/target/
-dist/
-.DS_Store
-
-# Playwright MCP session output
-.playwright-mcp/
-
-# web-ext sign leaves this behind
-firefox-extension/.amo-upload-uuid
+target/
+extension/dist/
+node_modules/
+/dist/
+__pycache__/
+*.pyc
+/extension/test/e2e/out/
+deskhand-selftest-results/

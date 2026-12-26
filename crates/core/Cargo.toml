@@ -1,0 +1,17 @@
+[package]
+name = "deskhand-core"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+serde_json = "1.0"
+
+# protect.rs: a file's id and link count, so a hard link to a protected file is caught on Windows too (already in the lock file
+# through deskhand-rpc)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
