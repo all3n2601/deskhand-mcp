@@ -56,6 +56,9 @@ const { targetFor } = createRequire(import.meta.url)("../npm/lib/targets.js");
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const FIXTURE_CHECKSUMS = join(ROOT, "scripts/test/fixtures/dry-run-checksums");
+// The fixtures are named for this version whatever the crates say, so a release bump must not change what they are checked as.
+export const FIXTURE_VERSION = "0.0.1";
+const isFixture = (dir) => resolve(dir) === FIXTURE_CHECKSUMS;
 export const SCHEMA_DIR = join(ROOT, "packaging/winget/schemas");
 export const BREW_TAP = "deskhand-ci/validate";
 const TAP_MARKER = ".deskhand-validate-packages";
@@ -84,6 +87,7 @@ const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest(
 /** Writes the manifests for `only` ("brew", "winget" or null for both) into `out`. Returns { ok, log }. */
 function generate(out, checksums, only) {
   const args = [join(ROOT, "scripts/gen-package-manifests.mjs"), "--checksums", checksums, "--out", out, "--allow-unsigned", "--check"];
+  if (isFixture(checksums)) args.push("--version", FIXTURE_VERSION);
   if (only) args.push("--only", only);
   const r = run(process.execPath, args);
   return { ok: r.status === 0, log: `${r.stdout}${r.stderr}`.trim() };
@@ -615,7 +619,7 @@ export function main(argv) {
     else return usage();
   }
   if (o.steps.some((s) => !STEPS.includes(s) && !INSTALL_STEPS.includes(s))) return usage();
-  const version = cargoVersion();
+  const version = isFixture(o.checksums) ? FIXTURE_VERSION : cargoVersion();
   if (!version) { console.error("cannot read the version from crates/cli/Cargo.toml"); return 1; }
 
   const work = o.keep ? resolve(o.keep) : mkdtempSync(join(tmpdir(), "dh-validate-pkgs-"));
