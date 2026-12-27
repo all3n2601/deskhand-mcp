@@ -228,6 +228,25 @@ mod tests {
         }
     }
 
+    /// A registry key of this test process's own, never one a browser reads.
+    #[cfg(windows)]
+    fn throwaway_registry_base() -> String {
+        format!(r"Software\DeskhandTest-{}", std::process::id())
+    }
+
+    /// String only: no registry key is read or written. `DESKHAND_NMH_REGISTRY_ROOT` moves every key `install` and `uninstall`
+    /// touch off `HKCU\Software\Google\Chrome` (and Chromium, Mozilla), so a test, or a person trying the command out, cannot
+    /// overwrite or delete the registration of the browser they actually use.
+    #[cfg(windows)]
+    #[test]
+    fn the_native_messaging_registry_root_can_be_moved_off_the_real_keys() {
+        let base = throwaway_registry_base();
+        std::env::set_var("DESKHAND_NMH_REGISTRY_ROOT", &base);
+        assert_eq!(registry_path(Browser::Chrome), format!(r"{base}\Google\Chrome\NativeMessagingHosts\{HOST_NAME}"));
+        assert_eq!(registry_path(Browser::Chromium), format!(r"{base}\Chromium\NativeMessagingHosts\{HOST_NAME}"));
+        assert_eq!(registry_path(Browser::Firefox), format!(r"{base}\Mozilla\NativeMessagingHosts\{HOST_NAME}"));
+    }
+
     fn tmpdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("dh-install-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
