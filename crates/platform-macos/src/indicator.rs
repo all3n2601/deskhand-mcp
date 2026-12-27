@@ -314,38 +314,6 @@ mod mac {
         Some(child)
     }
 
-    #[cfg(test)]
-    mod helper_tests {
-        use super::*;
-
-        /// An indicator whose helper is a stand-in that has already exited (its pipe is closed), so nothing is drawn.
-        fn with_dead_helper() -> Indicator {
-            let mut c = Command::new("/usr/bin/true").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("true runs");
-            let _ = c.wait();
-            Indicator { helper: Mutex::new(Helper { child: Some(c), starts_left: 0 }) }
-        }
-
-        #[test]
-        fn a_dead_helper_or_a_closed_pipe_never_breaks_a_pointer_action() {
-            let _g = crate::indicator::tests::PID_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let sign = with_dead_helper();
-            // a pointer line to a helper that is gone returns at once, and starts no new helper (only a `Begin` may, within
-            // `starts_left`)
-            for _ in 0..3 { sign.report(Activity::Pointer { app: "TextEdit", x: 1, y: 2, kind: PointerKind::Click }); }
-            let h = sign.helper.lock().unwrap();
-            assert!(h.child.is_none(), "the dead helper is forgotten");
-            assert_eq!(h.starts_left, 0, "and no restart was spent on it");
-            drop(h);
-            // with restarts left, a pointer line on its own still starts nothing (the helper only ever starts for a call's begin)
-            let fresh = Indicator::new();
-            fresh.report(Activity::Pointer { app: "TextEdit", x: 1, y: 2, kind: PointerKind::Move });
-            let h = fresh.helper.lock().unwrap();
-            assert!(h.child.is_none());
-            assert_eq!(h.starts_left, 3);
-            assert_eq!(HELPER_PID.load(Ordering::Relaxed), 0);
-        }
-    }
-
     // ---------------------------------------------------------------- the helper process
 
     use std::ffi::{c_char, c_void};
@@ -595,6 +563,38 @@ mod mac {
             objc_autoreleasePoolPop(outer);
         }
         0
+    }
+
+    #[cfg(test)]
+    mod helper_tests {
+        use super::*;
+
+        /// An indicator whose helper is a stand-in that has already exited (its pipe is closed), so nothing is drawn.
+        fn with_dead_helper() -> Indicator {
+            let mut c = Command::new("/usr/bin/true").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("true runs");
+            let _ = c.wait();
+            Indicator { helper: Mutex::new(Helper { child: Some(c), starts_left: 0 }) }
+        }
+
+        #[test]
+        fn a_dead_helper_or_a_closed_pipe_never_breaks_a_pointer_action() {
+            let _g = crate::indicator::tests::PID_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sign = with_dead_helper();
+            // a pointer line to a helper that is gone returns at once, and starts no new helper (only a `Begin` may, within
+            // `starts_left`)
+            for _ in 0..3 { sign.report(Activity::Pointer { app: "TextEdit", x: 1, y: 2, kind: PointerKind::Click }); }
+            let h = sign.helper.lock().unwrap();
+            assert!(h.child.is_none(), "the dead helper is forgotten");
+            assert_eq!(h.starts_left, 0, "and no restart was spent on it");
+            drop(h);
+            // with restarts left, a pointer line on its own still starts nothing (the helper only ever starts for a call's begin)
+            let fresh = Indicator::new();
+            fresh.report(Activity::Pointer { app: "TextEdit", x: 1, y: 2, kind: PointerKind::Move });
+            let h = fresh.helper.lock().unwrap();
+            assert!(h.child.is_none());
+            assert_eq!(h.starts_left, 3);
+            assert_eq!(HELPER_PID.load(Ordering::Relaxed), 0);
+        }
     }
 }
 

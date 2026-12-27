@@ -2,7 +2,7 @@
 
 The Markdown files under `docs/` can be built into a static, offline-capable HTML site with [mdBook](https://github.com/rust-lang/mdBook) (pinned to `v0.5.4`).
 
-> **Not deployed.** GitHub Pages is **not** enabled on this repository, and `.github/workflows/docs-deploy.yml` has **never been run**. CI only builds the site, verifies it offline, and uploads the output as a workflow artifact (`docs-site`).
+> **Deployed from `main`.** The site is published at <https://all3n2601.github.io/deskhand-mcp/> by `.github/workflows/docs-deploy.yml` after a push to `main` that changes the docs or the book. CI builds and verifies the same site on every pull request and uploads it as a workflow artifact (`docs-site`).
 
 ## What is guaranteed
 
@@ -50,17 +50,11 @@ Running `mdbook build` directly at the repository root also works with `book.tom
 
 `scripts/test/docs-site.test.mjs` runs automatically inside the existing `node-scripts` CI job on Node 18 and 22.
 
-## How the owner can enable GitHub Pages later
+## How the site is deployed
 
-The deployment workflow (`.github/workflows/docs-deploy.yml`) is intentionally separate from `ci.yml`, restricted to `workflow_dispatch`, and gated behind an explicit `confirm: deploy` input. It has **never been run** and requires **no repository secrets**.
+`.github/workflows/docs-deploy.yml` is separate from `ci.yml`. It runs on a push to `main` that touches `docs/`, `book.toml`, the site scripts or `CHANGELOG.md`, or by hand (**Actions → docs-deploy → Run workflow**, on `main`); both jobs refuse any other ref. It needs **no repository secrets**.
 
-To enable and deploy it later:
-
-1. On GitHub, open **Settings → Pages**.
-2. Under **Build and deployment → Source**, select **GitHub Actions**.
-3. Open **Actions → docs-deploy → Run workflow**.
-4. Select the branch (`main`), type `deploy` into the **confirm** input, and click **Run workflow**.
-5. After the run succeeds, GitHub prints the Pages URL in the `deploy` job summary (typically `https://<owner>.github.io/<repo>/`).
+One-time setup, already done: **Settings → Pages → Build and deployment → Source: GitHub Actions**. After a run, GitHub prints the Pages URL in the `deploy` job summary.
 
 To check the exact HTML that would be deployed before enabling Pages, download the `docs-site` artifact from any green CI run and open `index.html` locally.
 
