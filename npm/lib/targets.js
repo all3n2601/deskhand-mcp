@@ -4,6 +4,11 @@
 
 const REPO = 'all3n2601/deskhand-mcp';
 
+// The Apple Team ID the release binaries are signed with (the part in brackets of the Developer ID name). The
+// .sha256 comes from the same release as the zip, so on its own it proves the download is intact, not who made
+// it; the installer also requires this signer before it installs anything.
+const TEAM_ID = 'Y95S4NY8AF';
+
 const TARGETS = {
   darwin: { key: 'macos', archs: ['arm64', 'x64'] },
 };
@@ -35,4 +40,4 @@ function assetUrl(version, name) {
   return `https://github.com/${REPO}/releases/download/v${version}/${name}`;
 }
 
-module.exports = { REPO, targetFor, assetName, assetUrl, VERSION_RE };
+module.exports = { REPO, TEAM_ID, targetFor, assetName, assetUrl, VERSION_RE };
