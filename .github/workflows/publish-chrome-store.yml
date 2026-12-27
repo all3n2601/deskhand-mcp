@@ -12,10 +12,12 @@ name: Publish the Chrome extension to the Chrome Web Store
 # done by hand in the Developer Dashboard; after that this workflow uploads new versions. The manifest version must be
 # higher than the one the store has, or the upload is refused.
 #
-# Needs five repository secrets: CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN (a Google OAuth client with the
-# Chrome Web Store API enabled and the scope https://www.googleapis.com/auth/chromewebstore, signed in as the account
-# that owns the item), CWS_PUBLISHER_ID (Developer Dashboard > Publisher > Settings) and CWS_EXTENSION_ID (the item's
-# 32 letter id). docs/releasing.md has the setup. Nothing else is stored: the workflow never prints a secret.
+# Needs five secrets, stored in the protected GitHub environment `chrome-web-store` and not as repository secrets:
+# CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN (a Google OAuth client with the Chrome Web Store API enabled and
+# the scope https://www.googleapis.com/auth/chromewebstore, signed in as the account that owns the item),
+# CWS_PUBLISHER_ID (Developer Dashboard > Publisher > Settings) and CWS_EXTENSION_ID (the item's 32 letter id). Give the
+# environment required reviewers and a deployment branch rule of `main`, so that nobody can dispatch this from another
+# branch and read the secrets. docs/releasing.md has the setup. The workflow never prints a secret.
 #
 # The store's extension id is not the pinned one in manifest.chrome.json, so `deskhand browser install --browser chrome
 # --extension-id <store id>` must name it for the native host to accept the store copy.
@@ -41,6 +43,8 @@ jobs:
     name: Chrome Web Store ${{ inputs.version }} (${{ inputs.mode }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Holds the CWS_* secrets, with required reviewers and a deployment branch rule of main (docs/releasing.md).
+    environment: chrome-web-store
     permissions:
       contents: read
     env:
@@ -48,16 +52,29 @@ jobs:
       VERSION: ${{ inputs.version }}
       MODE: ${{ inputs.mode }}
     steps:
-      - name: Check the version is a plain x.y.z
+      - name: Check the version is a plain x.y.z and that this was dispatched from main
+        env:
+          REF: ${{ github.ref }}
         run: |
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::'$VERSION' is not a version like 0.13.0"
             exit 1
           fi
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::dispatch this from main (it ran from $REF); the workflow file that handles the secrets must be main's"
+            exit 1
+          fi
+      # A fully qualified tag ref: a branch named v0.13.0 must not be able to stand in for the release tag.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: v${{ inputs.version }}
+          ref: refs/tags/v${{ inputs.version }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: The tag is on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::tag v$VERSION is not a commit on main; it is not published from here"; exit 1; }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
