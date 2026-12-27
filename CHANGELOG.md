@@ -8,6 +8,8 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+- **npm launcher: downloads its binary on the first run, and `publish-mcp.yml` waits for a public release** (launcher and CI; no engine change). npm 11 skips a package's install scripts, so a published `deskhand-mcp` would have started with no binary and exited 127; `bin/deskhand.js` now fetches it when it is missing (same SHA-256 check, written to its place by rename, progress on stderr, `DESKHAND_BIN` and `DESKHAND_SKIP_DOWNLOAD` honoured, an unsupported platform still the build-from-source message). `"private": true` is gone from `npm/package.json`, and `publish-mcp.yml` first checks that release `v<version>` is not a draft or prerelease and has `deskhand-<version>-macos.zip` and its `.sha256`, so a tag push no longer publishes a launcher that points at a 404. Five new launcher tests (the downloader is injected). **Not checked:** the first-run download against the real published package and a real npm 11 `npx`, and the guard in a real run; both need a public release.
+
 ## [0.13.1] - 2026-12-27
 
 - **Release: the `publish` and `publish-unsigned` jobs no longer skip themselves** (CI only, no product change). The tag run for v0.13.0 was green but made no draft release: both jobs had only the implicit `success()`, which is false when a job upstream was skipped (the signing jobs the chosen mode does not use). They now start with `!cancelled() && !failure()`, as `collect-assets` already did. **Not run:** the fix is untested until a tag runs it; the rehearsal stops before these jobs.

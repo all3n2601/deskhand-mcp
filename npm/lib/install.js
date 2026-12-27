@@ -13,7 +13,7 @@ function binaryPath(root, platform = process.platform, arch = process.arch) {
 
 /** Unzip with the system tool. macOS ships `unzip`; this only runs after the checksum has matched. */
 function systemUnzip(zipFile, destDir) {
-  const r = spawnSync('unzip', ['-o', '-q', zipFile, '-d', destDir], { stdio: 'inherit' });
+  const r = spawnSync('unzip', ['-o', '-q', zipFile, '-d', destDir], { stdio: ['ignore', 'ignore', 'inherit'] });
   if (r.status !== 0) throw new Error('unzip failed');
 }
 
@@ -56,11 +56,14 @@ async function install({ root, version, platform = process.platform, arch = proc
     fs.mkdirSync(out);
     extract(zipFile, out);
     const bin = findBinary(out);
-    fs.rmSync(dest, { recursive: true, force: true });
     fs.mkdirSync(dest, { recursive: true });
     const target = path.join(dest, 'deskhand');
-    fs.copyFileSync(bin, target);
-    fs.chmodSync(target, 0o755);
+    // Written beside the target and renamed into place, so two first runs at once (or a run that is killed
+    // halfway) never leave a half-written binary where the launcher looks.
+    const partial = `${target}.${process.pid}.tmp`;
+    fs.copyFileSync(bin, partial);
+    fs.chmodSync(partial, 0o755);
+    fs.renameSync(partial, target);
     return target;
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
