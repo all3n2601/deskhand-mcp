@@ -267,7 +267,9 @@ jobs:
   # the Linux and Windows files that were signed, with their checksums and signatures). Not run in a rehearsal.
   publish:
     needs: [plan, collect-assets]
-    if: needs.plan.outputs.mode == 'signed' && needs.plan.outputs.rehearsal != 'true' && startsWith(github.ref, 'refs/tags/')
+    # !cancelled() && !failure(), as collect-assets has: without a status function GitHub applies success() to
+    # the whole chain of needs, and the sign jobs that this mode skips made the tag's v0.13.0 run publish nothing.
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.mode == 'signed' && needs.plan.outputs.rehearsal != 'true' && startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -785,7 +787,9 @@ jobs:
   # title and notes, both written by collect-assets. Never published by the workflow. Not run in a rehearsal.
   publish-unsigned:
     needs: [plan, collect-assets]
-    if: needs.plan.outputs.mode == 'unsigned-draft' && needs.plan.outputs.rehearsal != 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    # !cancelled() && !failure(), as collect-assets has: without a status function GitHub applies success() to
+    # the whole chain of needs, and the sign jobs that this mode skips made the tag's v0.13.0 run publish nothing.
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.mode == 'unsigned-draft' && needs.plan.outputs.rehearsal != 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

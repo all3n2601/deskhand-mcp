@@ -8,6 +8,8 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+- **Release: the `publish` and `publish-unsigned` jobs no longer skip themselves** (CI only, no product change). The tag run for v0.13.0 was green but made no draft release: both jobs had only the implicit `success()`, which is false when a job upstream was skipped (the signing jobs the chosen mode does not use). They now start with `!cancelled() && !failure()`, as `collect-assets` already did. **Not run:** the fix is untested until a tag runs it; the rehearsal stops before these jobs.
+
 - **CI: tests run in one pool and the fuzz targets run side by side** (CI only, no product change). The `test` job runs `cargo nextest run` (pinned 0.9.154) instead of `cargo test`, so test binaries no longer wait on each other (on the last run the macOS leg spent 374 s of its 500 s running binaries one at a time, the slowest being `schedule_e2e` at 70 s); doc tests still run, separately, and `deskhand-platform-macos` stays on `cargo test` (three of its tests find their own process by executable name, which nextest's one-process-per-test breaks). The `fuzz` job is a matrix with one leg per libFuzzer target (seven runs of 60 s in a row, 548 s, the slowest job of the workflow) and uploads one artifact per leg. **Not measured yet:** the new run times, and whether any test shares a port or folder with another binary now that binaries overlap.
 
 ## [0.13.0] - 2026-12-27
