@@ -1,0 +1,94 @@
+name: Publish the Chrome extension to the Chrome Web Store
+
+# Run by hand, after a release exists. It builds the Web Store package (extension/build.sh chrome-store: the chrome
+# package without the pinned key, because the store assigns its own extension id) from the tag v<version>, uploads it
+# to the existing Web Store item, and, only if you choose to, submits it for review.
+#
+#   upload   a draft in the Developer Dashboard; nothing is submitted (the default)
+#   staged   submitted for review; once approved it waits for you to press Publish (30 days)
+#   publish  submitted for review and published as soon as it passes
+#
+# The Web Store API cannot create an item. The first version and the listing (extension/store/chrome-listing.md) are
+# done by hand in the Developer Dashboard; after that this workflow uploads new versions. The manifest version must be
+# higher than the one the store has, or the upload is refused.
+#
+# Needs five repository secrets: CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN (a Google OAuth client with the
+# Chrome Web Store API enabled and the scope https://www.googleapis.com/auth/chromewebstore, signed in as the account
+# that owns the item), CWS_PUBLISHER_ID (Developer Dashboard > Publisher > Settings) and CWS_EXTENSION_ID (the item's
+# 32 letter id). docs/releasing.md has the setup. Nothing else is stored: the workflow never prints a secret.
+#
+# The store's extension id is not the pinned one in manifest.chrome.json, so `deskhand browser install --browser chrome
+# --extension-id <store id>` must name it for the native host to accept the store copy.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to upload (its tag v<version> must exist)"
+        type: string
+        required: true
+      mode:
+        description: "upload = draft only; staged = submit, then you press Publish; publish = submit and publish when approved"
+        type: choice
+        options: [upload, staged, publish]
+        default: upload
+
+concurrency:
+  group: publish-chrome-store
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Chrome Web Store ${{ inputs.version }} (${{ inputs.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # Inputs go through env, never straight into a script.
+      VERSION: ${{ inputs.version }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - name: Check the version is a plain x.y.z
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' is not a version like 0.13.0"
+            exit 1
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: v${{ inputs.version }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: The tag, the extension manifest and the store checks agree
+        run: |
+          set -euo pipefail
+          manifest="$(node -p 'require("./extension/manifest.chrome.json").version')"
+          test "$manifest" = "$VERSION" || { echo "::error::extension/manifest.chrome.json is $manifest, not $VERSION"; exit 1; }
+          node scripts/check-versions.mjs
+          node scripts/check-extension-store.mjs
+      - name: Build the store package
+        run: |
+          set -euo pipefail
+          sh extension/build.sh chrome-store "$RUNNER_TEMP/chrome-store"
+          test -f "$RUNNER_TEMP/chrome-store.zip"
+          # The pinned key must not be in a store upload.
+          unzip -p "$RUNNER_TEMP/chrome-store.zip" manifest.json | node -e 'const m=JSON.parse(require("fs").readFileSync(0,"utf8")); if ("key" in m) { console.error("the store package still has a key"); process.exit(1); } if (m.version !== process.env.VERSION) { console.error("store package is " + m.version); process.exit(1); }'
+      - name: Upload (and submit, if chosen)
+        env:
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            upload)  flag="" ;;
+            staged)  flag="--staged" ;;
+            publish) flag="--publish" ;;
+            *) echo "::error::unknown mode $MODE"; exit 1 ;;
+          esac
+          # shellcheck disable=SC2086
+          node scripts/chrome-web-store.mjs "$RUNNER_TEMP/chrome-store.zip" $flag

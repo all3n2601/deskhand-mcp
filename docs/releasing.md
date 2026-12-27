@@ -163,4 +163,23 @@ Three workflows, in this order. None of them publishes anything by itself except
 
 **If signing fails half way.** Mozilla may have accepted the upload but `web-ext` gave up waiting, which can spend the version number. prepare-release keeps the upload id (`amo-upload-uuid-<version>` artifact) and a fresh signature (`firefox-signed-<version>` artifact) for 30 days, and the next run restores them. If Mozilla already signed the version and nothing was kept, download the file from the add-on's version page on addons.mozilla.org, save it as `extension/signed/deskhand-firefox-<version>.xpi` on `release/v<version>`, and run `node scripts/firefox-addon.mjs verify <version>` after `sh extension/build.sh firefox extension/dist/firefox`.
 
+## Chrome Web Store (`publish-chrome-store.yml`)
+
+A fourth workflow, run by hand after a release exists: Actions > Publish the Chrome extension to the Chrome Web Store > version `0.13.0` and a mode. It builds `chrome-store.zip` from the tag (the chrome package without the pinned `key`), uploads it with `scripts/chrome-web-store.mjs` and, only if you choose, submits it:
+
+- **upload** (default): a draft in the Developer Dashboard; nothing is submitted.
+- **staged**: submitted for review; once approved it waits for you to press Publish (30 days, then it reverts to a draft).
+- **publish**: submitted for review, published when it passes.
+
+**One-time setup (a person, not CI).**
+1. Register a Chrome Web Store developer account (a one-time fee, 2-step verification on the Google account).
+2. Create the item by hand: Developer Dashboard > Add new item, upload `extension/dist/chrome-store.zip` (`extension/build.sh chrome-store`), and fill in the Store listing and Privacy practices tabs from `extension/store/chrome-listing.md`. The API cannot create an item.
+3. In a Google Cloud project, enable the Chrome Web Store API, set up the OAuth consent screen (External, your account as a test user) and create an OAuth client of type Web application with the redirect URI `https://developers.google.com/oauthplayground`.
+4. In the OAuth Playground, use your own client id and secret, authorize the scope `https://www.googleapis.com/auth/chromewebstore` as the account that owns the item, and exchange the code for a refresh token.
+5. Add five repository secrets: `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`, `CWS_REFRESH_TOKEN`, `CWS_PUBLISHER_ID` (Dashboard > Publisher > Settings) and `CWS_EXTENSION_ID` (the item's 32 letter id).
+
+**The store copy has a different extension id** from the pinned one in `manifest.chrome.json`, so register it with `deskhand browser install --browser chrome --extension-id <store id>` (docs/extension-privacy.md, section 2). A manifest version not above the store's is refused by the upload.
+
+**Not run:** this workflow and its script have only been tested against a fake API (`scripts/test/chrome-web-store.test.mjs`); nothing has been sent to Google.
+
 **Not carried over from the old pipeline:** the signed "Deskhand Zen Capture" add-on (`deskhand-zen@all3n2601.github.io`) and its `zen-updates.json`. The engine's Firefox extension is a different add-on with a different id (`deskhand-bridge@deskhand.dev`); anyone who installed the old Zen add-on stops receiving updates from this repository's releases.
