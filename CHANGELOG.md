@@ -8,6 +8,8 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+- **CI: tests run in one pool and the fuzz targets run side by side** (CI only, no product change). The `test` job runs `cargo nextest run` (pinned 0.9.154) instead of `cargo test`, so test binaries no longer wait on each other (on the last run the macOS leg spent 374 s of its 500 s running binaries one at a time, the slowest being `schedule_e2e` at 70 s); doc tests still run, separately. The `fuzz` job is a matrix with one leg per libFuzzer target (seven runs of 60 s in a row, 548 s, the slowest job of the workflow) and uploads one artifact per leg. **Not measured yet:** the new run times, and whether any test shares a port or folder with another binary now that binaries overlap.
+
 ## [0.13.0] - 2026-12-27
 
 - **A logo, a fuller README and a site front page** (docs and site only; no product change). `docs/assets/` gains the logo (`logo.svg`, `logo-dark.svg`, `logo-mark.svg`) and a 1280x640 social preview image; the README banner carries the mark. The README now has status badges, a contents line, a connect-a-client section with the policy file and flags, browser setup, recipe, replay and SDK examples, and a table of the six workflows and when each runs. The docs site opens on a new `introduction` page (what it is, at a glance, where to start, what changed lately) and has a favicon and brand colours from `book-theme/` (copied into the build by `scripts/build-docs-site.mjs`; `docs-deploy` also runs when it changes). Checks: `scripts/test/docs-site.test.mjs` asserts the first page, the theme wiring, no remote loads in the CSS and no script in any logo.

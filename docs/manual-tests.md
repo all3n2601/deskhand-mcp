@@ -240,7 +240,7 @@ Automated coverage runs in `cargo test` (`tests/fuzz_props.rs` across `core`, `r
   Promote any crash found into a minimised seed in `fuzz/corpus/<target>/` and a regression test (see `docs/fuzzing.md`).
 - **Live browser bridge flood (no real desktop apps or user profiles):** start `deskhand daemon --browser-bridge --bridge <tmp>/bridge.sock --bridge-host <host>` and open 20 raw connections against `<tmp>/bridge.sock`; confirm connections past 16 close immediately without spawning extra threads and that once closed, a real native host attaches cleanly.
 - **Audit B9 JS items (out of scope for Rust parsers):** `valueOf()`, `titleObserver`, `pageLinks` `href`, and `inPage` timeout in `extension/content.js` / `extension/background.js` were not modified in this PR; verify separately in headless Chrome for Testing against throwaway `127.0.0.1` fixtures.
-- **CI `fuzz` job green-check:** inspect the `fuzz` job log and `fuzz-corpus-and-artifacts` upload on GitHub Actions; once clean across several runs, remove `continue-on-error: true` from `.github/workflows/ci.yml`.
+- **CI `fuzz` job green-check:** inspect the `fuzz` job log and `fuzz-corpus-and-artifacts-<target>` uploads on GitHub Actions; once clean across several runs, remove `continue-on-error: true` from `.github/workflows/ci.yml`.
 
 ## Docs site (R8.5): NOT DEPLOYED, manual checks for the owner
 Written when adding the offline mdBook build (`book.toml`, `docs/SUMMARY.md`, `ci/docs-site-exclude.json`, `scripts/check-docs-site.mjs`, `scripts/build-docs-site.mjs`, `docs/site.md`, the `docs-site` job in `.github/workflows/ci.yml`, and the manual-only `.github/workflows/docs-deploy.yml`).

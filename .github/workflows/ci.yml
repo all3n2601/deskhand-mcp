@@ -55,7 +55,15 @@ jobs:
           "$chrome" --version
           echo "DESKHAND_CHROMIUM=$chrome" >> "$GITHUB_ENV"
           echo "DESKHAND_REQUIRE_CHROMIUM=1" >> "$GITHUB_ENV"
-      - run: cargo test --workspace --locked
+      # cargo-nextest runs every test binary in one pool instead of one binary after another (the macOS and
+      # Windows legs spent about six of their eight minutes waiting on a single slow binary at a time), and
+      # it keeps going after a failure so one run shows all of them. It does not run doc tests, so those
+      # run on their own below. The version is pinned.
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: nextest@0.9.154
+      - run: cargo nextest run --workspace --locked --no-fail-fast
+      - run: cargo test --workspace --doc --locked
       # cargo test already compares docs/tools.md and the tool-list snapshots; this regenerates them and shows
       # the diff (and any new snapshot file nobody committed) so the fix is in the log. It runs after a failed
       # cargo test too (a stale snapshot is exactly what fails it), and fails the job itself when anything
@@ -872,6 +880,12 @@ jobs:
   # at first (findings show as warning annotations and uploaded artifacts); drop continue-on-error once
   # it has stayed clean.
   fuzz:
+    # One leg per target, side by side: seven targets of a minute each ran one after another (about 9 minutes,
+    # the slowest job of the workflow). A finding in one leg does not stop the others.
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [rpc_line, mcp_jsonrpc, bridge_line, native_host_frame, policy_file, recipe_toml, audit_log]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -904,30 +918,26 @@ jobs:
         if: steps.install.outcome == 'success'
         continue-on-error: true
         working-directory: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -u
           budget="${FUZZ_SECONDS:-60}"
-          failed=""
           mkdir -p artifacts
-          for target in rpc_line mcp_jsonrpc bridge_line native_host_frame policy_file recipe_toml audit_log; do
-            echo "::group::fuzz $target (${budget}s)"
-            if ! cargo +nightly fuzz run "$target" "corpus/$target" -- -max_total_time="$budget" -print_final_stats=1; then
-              echo "::warning::libFuzzer target $target reported a failure (non-blocking); inspect uploaded fuzz artifacts"
-              failed="$failed $target"
-            fi
-            echo "::endgroup::"
-          done
-          if [ -n "$failed" ]; then
-            echo "FAILED_TARGETS=$failed" >> "$GITHUB_OUTPUT"
+          echo "::group::fuzz $TARGET (${budget}s)"
+          if ! cargo +nightly fuzz run "$TARGET" "corpus/$TARGET" -- -max_total_time="$budget" -print_final_stats=1; then
+            echo "::warning::libFuzzer target $TARGET reported a failure (non-blocking); inspect uploaded fuzz artifacts"
+            echo "FAILED_TARGETS=$TARGET" >> "$GITHUB_OUTPUT"
             exit 1
           fi
+          echo "::endgroup::"
       - name: Report libFuzzer findings
         if: steps.libfuzzer.outcome == 'failure'
         run: echo "::warning::libFuzzer reported findings on:${{ steps.libfuzzer.outputs.FAILED_TARGETS }} (non-blocking); see uploaded fuzz-corpus-and-artifacts"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: fuzz-corpus-and-artifacts
+          name: fuzz-corpus-and-artifacts-${{ matrix.target }}
           path: |
             fuzz/corpus
             fuzz/artifacts
