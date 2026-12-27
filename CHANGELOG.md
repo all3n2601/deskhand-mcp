@@ -8,6 +8,8 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-27
+
 - **A logo, a fuller README and a site front page** (docs and site only; no product change). `docs/assets/` gains the logo (`logo.svg`, `logo-dark.svg`, `logo-mark.svg`) and a 1280x640 social preview image; the README banner carries the mark. The README now has status badges, a contents line, a connect-a-client section with the policy file and flags, browser setup, recipe, replay and SDK examples, and a table of the six workflows and when each runs. The docs site opens on a new `introduction` page (what it is, at a glance, where to start, what changed lately) and has a favicon and brand colours from `book-theme/` (copied into the build by `scripts/build-docs-site.mjs`; `docs-deploy` also runs when it changes). Checks: `scripts/test/docs-site.test.mjs` asserts the first page, the theme wiring, no remote loads in the CSS and no script in any logo.
 
 - **Docs site deploys from `main`; a clippy lint fixed** (CI and a test move; no product change). `docs-deploy.yml` publishes the mdBook site to GitHub Pages after a push to `main` that changes the docs (it was manual-only, so the site still showed the old server), and both jobs refuse any other ref; its test and `docs/site.md` say so. The unit-test module in `crates/platform-macos/src/indicator.rs` moves to the end of its parent module so `clippy::items_after_test_module` (Rust 1.101) stays quiet; the test still runs. **Not checked:** the deployed site has not been looked at.
@@ -276,7 +278,6 @@ Behaviour the compat tools had that the native tools do not. The audit is [docs/
 - Integration review of the merged trust, pointer, menu and dry-run branches: the risky-action gate now also covers pointer clicks (by element id and at a screen point) and menu choices, which bypassed it; `dry_run` forecasts the gate and a stop and counts against the read budget; a launch is re-checked against the session's own policy under the app's real name; `mcp --daemon --risky/--max-*/--clipboard` is refused instead of being silently ignored; text sent as a "key" is not written to the audit log; the Python and TypeScript SDKs know the `conflict`, `stopped`, `risky_blocked` and `rate_limited` codes. Pointer ends are judged at the element's centre point as well as by label, and the point gate fails closed. macOS `type_text` as key events waits up to 400 ms for the focus to show where Return or Tab sent it, re-reads it, and stops (saying how much was typed) at a password field or when it cannot tell; every line break is Return and other control characters are refused. After a reconnect only actions that name an element need a fresh read, a read refused by a budget says when to retry, and a dry run of `launch_app` no longer needs the app to be running.
 - The release signing step treats the build job's output as untrusted: strict version pattern, only the two expected binaries as plain Mach-O files, stale archives removed ([#31](https://github.com/all3n2601/deskhand/pull/31)).
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/commits/main
 
 ---
 
@@ -347,7 +348,8 @@ First release of Deskhand as its own project: published to npm as [`deskhand-mcp
 - **"Chrome's native host is not connected" while a host was still alive.** Chrome's extension opens one native host per registered name, and the bridge remembered only the newest connection, so dropping it reported no host even if the older one was connected. The bridge now tracks every live host and fails only the calls that were waiting on the one that dropped.
 - **A native host that hung before running.** A host Chrome launched from a binary under `~/Desktop`, `~/Documents` or `~/Downloads` could block in macOS's protected-folder check before `main`. `install-native-host` now copies the binary to `~/Library/Application Support/deskhand/deskhand` and the wrappers run the copy.
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.12.2...HEAD
+[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.0
 [0.12.2]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.2
 [0.12.1]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.1
 [0.12.0]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.0
