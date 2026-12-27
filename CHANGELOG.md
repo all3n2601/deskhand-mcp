@@ -8,7 +8,7 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
-- **CI: tests run in one pool and the fuzz targets run side by side** (CI only, no product change). The `test` job runs `cargo nextest run` (pinned 0.9.154) instead of `cargo test`, so test binaries no longer wait on each other (on the last run the macOS leg spent 374 s of its 500 s running binaries one at a time, the slowest being `schedule_e2e` at 70 s); doc tests still run, separately. The `fuzz` job is a matrix with one leg per libFuzzer target (seven runs of 60 s in a row, 548 s, the slowest job of the workflow) and uploads one artifact per leg. **Not measured yet:** the new run times, and whether any test shares a port or folder with another binary now that binaries overlap.
+- **CI: tests run in one pool and the fuzz targets run side by side** (CI only, no product change). The `test` job runs `cargo nextest run` (pinned 0.9.154) instead of `cargo test`, so test binaries no longer wait on each other (on the last run the macOS leg spent 374 s of its 500 s running binaries one at a time, the slowest being `schedule_e2e` at 70 s); doc tests still run, separately, and `deskhand-platform-macos` stays on `cargo test` (three of its tests find their own process by executable name, which nextest's one-process-per-test breaks). The `fuzz` job is a matrix with one leg per libFuzzer target (seven runs of 60 s in a row, 548 s, the slowest job of the workflow) and uploads one artifact per leg. **Not measured yet:** the new run times, and whether any test shares a port or folder with another binary now that binaries overlap.
 
 ## [0.13.0] - 2026-12-27
 

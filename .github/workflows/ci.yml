@@ -62,7 +62,11 @@ jobs:
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: nextest@0.9.154
-      - run: cargo nextest run --workspace --locked --no-fail-fast
+      # deskhand-platform-macos stays on cargo test: three of its tests look their own process up by executable
+      # name (`pid_of(name) == Some(me)`), which holds when a binary is one process but not under nextest, where
+      # every test is its own process and the lookup finds a sibling.
+      - run: cargo nextest run --workspace --exclude deskhand-platform-macos --locked --no-fail-fast
+      - run: cargo test -p deskhand-platform-macos --locked
       - run: cargo test --workspace --doc --locked
       # cargo test already compares docs/tools.md and the tool-list snapshots; this regenerates them and shows
       # the diff (and any new snapshot file nobody committed) so the fix is in the log. It runs after a failed
