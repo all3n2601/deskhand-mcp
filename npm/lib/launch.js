@@ -8,7 +8,7 @@ function resolveBinary(root, env = process.env, platform = process.platform, arc
   if (env.DESKHAND_BIN) return env.DESKHAND_BIN;
   const bin = binaryPath(root, platform, arch);
   if (!fs.existsSync(bin)) {
-    throw Object.assign(new Error(`no deskhand binary at ${bin}. Run \`npm rebuild deskhand-mcp\` to download it (npm 11 and later skip a package's install scripts unless you allow them: \`npm install -g deskhand --allow-scripts=deskhand\`), or set DESKHAND_BIN to one you built (cargo build --release -p deskhand-cli).`), { code: 'NO_BINARY' });
+    throw Object.assign(new Error(`no deskhand binary at ${bin}. Run \`npm rebuild deskhand-mcp\` to download it (npm 11 and later skip a package's install scripts unless you allow them: \`npm install -g deskhand-mcp --allow-scripts=deskhand-mcp\`), or set DESKHAND_BIN to one you built (cargo build --release -p deskhand-cli).`), { code: 'NO_BINARY' });
   }
   return bin;
 }

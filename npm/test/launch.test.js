@@ -100,3 +100,13 @@ test('a failed download keeps the explanation and adds why it failed', async () 
   await assert.rejects(ensureBinary(pkgRoot(), { env: {}, platform: 'darwin', arch: 'arm64', install }),
     (e) => /npm rebuild deskhand-mcp/.test(e.message) && /automatic download failed: GET https:\/\/x answered 404/.test(e.message));
 });
+
+test('every npm command the missing-binary message gives names this package', () => {
+  const name = require('../package.json').name;
+  let msg = '';
+  try { resolveBinary(tmp(), {}, 'darwin', 'arm64'); } catch (e) { msg = e.message; }
+  const names = [...msg.matchAll(/npm (?:install -g|rebuild) ([\w@/-]+)/g)].map((m) => m[1]);
+  assert.ok(names.length >= 2, msg);
+  for (const n of names) assert.equal(n, name);
+  assert.ok(msg.includes(`--allow-scripts=${name}`), msg);
+});
