@@ -32,6 +32,10 @@ open dist/docs-site/index.html
 
 Running `mdbook build` directly at the repository root also works with `book.toml` (output goes to `dist/docs-site`), though it skips the staging rewrite for `../` repo links and the post-build HTML checker.
 
+## Look and feel
+
+The site opens on `docs/introduction.md` (the first line of `docs/SUMMARY.md`). Its favicon and brand colours live in `book-theme/` next to `book.toml` (`theme = "book-theme"` and `additional-css`), not under `docs/`; `scripts/build-docs-site.mjs` copies that folder into the staging tree. The CSS must not load anything from outside, and the HTML check enforces that for the whole site. The logo files are in `docs/assets/` (`logo.svg` for light pages, `logo-dark.svg` for dark ones, `logo-mark.svg` for the square mark); `social-preview.png` is the repository's social preview image, which GitHub only lets a maintainer upload by hand (Settings, General, Social preview).
+
 ## Adding or excluding a doc
 
 1. Add a new `docs/my-page.md` file.

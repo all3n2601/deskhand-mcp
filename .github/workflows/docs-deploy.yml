@@ -11,6 +11,7 @@ on:
     paths:
       - "docs/**"
       - "book.toml"
+      - "book-theme/**"
       - "ci/docs-site-exclude.json"
       - "scripts/build-docs-site.mjs"
       - "scripts/check-docs-site.mjs"

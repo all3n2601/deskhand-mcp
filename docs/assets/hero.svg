@@ -15,7 +15,7 @@ text{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Helve
 <linearGradient id="fade" x1="0" x2="1"><stop offset="0" stop-color="#191919" stop-opacity="0"/><stop offset="1" stop-color="#191919"/></linearGradient></defs>
 <rect width="1200" height="420" rx="22" fill="#191919"/><rect width="1200" height="420" rx="22" fill="url(#dots)"/>
 <rect x=".5" y=".5" width="1199" height="419" rx="22" fill="none" stroke="#2e2e2e"/>
-<g class="t1"><text x="60" y="140" font-size="84" font-weight="700" fill="#efefef" letter-spacing="-2">desk<tspan fill="#338ced">hand</tspan></text></g>
+<g class="t1"><g transform="translate(58,52) scale(0.4)"><rect x="8" y="8" width="240" height="240" rx="58" fill="#101010" stroke="#2e2e2e" stroke-width="3"/><g transform="translate(16 5)"><circle cx="112" cy="136" r="44" fill="none" stroke="#efefef" stroke-width="22"/><rect x="145" y="52" width="22" height="139" rx="11" fill="#efefef"/><circle cx="112" cy="136" r="15" fill="#338ced"/></g></g><text x="172" y="140" font-size="84" font-weight="700" fill="#efefef" letter-spacing="-2">desk<tspan fill="#338ced">hand</tspan></text></g>
 <g class="t2"><text x="62" y="190" font-size="25" fill="#efefef">Computer use for AI agents.</text>
 <text x="62" y="228" font-size="21" fill="#9c9c9c">Verified writes. Rules you set. A record you can check.</text>
 <text x="62" y="272" font-size="16" fill="#5a5a5a" class="m">deskhand mcp --allow TextEdit,Notes</text></g>

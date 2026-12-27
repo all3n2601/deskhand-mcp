@@ -11,7 +11,11 @@
     },
     {
       "path": "assets/*.svg",
-      "reason": "Static SVG diagrams (hero, architecture, gates, loop, compare) embedded by README.md and kept under docs/assets/; checked by hand to contain no <script> elements."
+      "reason": "Static SVG diagrams and logos (hero, logo, architecture, gates, loop, compare) embedded by README.md and kept under docs/assets/; checked by hand to contain no <script> elements."
+    },
+    {
+      "path": "assets/social-preview.png",
+      "reason": "The 1280x640 repository social preview image, rendered from assets/social-preview.svg; uploaded by hand in the repository settings (GitHub has no API for it) and not shown on any page."
     }
   ]
 }

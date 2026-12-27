@@ -192,6 +192,11 @@ function stageDocs(root, stageRoot, excludedPaths) {
 
   // Copy book.toml verbatim (src = "docs", build-dir overridden via --dest-dir).
   cpSync(join(root, "book.toml"), join(stageRoot, "book.toml"));
+
+  // The site theme (favicon and brand CSS) lives next to book.toml, outside docs/.
+  if (existsSync(join(root, "book-theme"))) {
+    cpSync(join(root, "book-theme"), join(stageRoot, "book-theme"), { recursive: true });
+  }
 }
 
 function parseArgs(argv) {
