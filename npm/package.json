@@ -1,7 +1,7 @@
 {
   "name": "deskhand-mcp",
   "mcpName": "io.github.all3n2601/deskhand-mcp",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "Launcher for deskhand, a computer-use engine for AI agents (MCP server over stdio). Downloads the signed release binary and verifies its SHA-256 first.",
   "private": true,
   "license": "Apache-2.0",
