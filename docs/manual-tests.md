@@ -793,3 +793,53 @@ Still open (manual checks for the owner):
 2. Pass 2 and the pointer check, with the person at the keyboard: `scripts/live-check.sh --only R1.2,R4.3,R1.3`.
 3. R2.5 from a cold start (after a reboot, so Vision is not warm) to see the `ocr` retry run live: `--only R2.5 --rerun`.
 4. `type_secret` into a real app's password field behind the front app (not only the kit's own field), from a keychain item.
+
+## Live pass on Windows, 27 Dec 2026 (real desktop, headless browser checks; the real-browser chain is BLOCKED, see below)
+
+Machine: Windows 11 Pro 10.0.26300 x64, 8 CPUs, a person's everyday desktop session (T3 Code in front). rustc 1.100.0, cargo 1.100.0, Node 26.13.1, Python 3.12.10, git 2.56.1.windows.1, Playwright 1.66.1 Chromium 161.0.8219.4 (cache `%LOCALAPPDATA%\ms-playwright`). Repo: `origin/main` at 9d47ea7 (0.13.1), fresh clone, `cargo ... -j 4`, no whole-workspace run. No browser or profile of the person's was started, and no real native-messaging registration was read or written (that is why several rows below are not run). WSL: `wsl -l -v` says no distribution is installed, so the Linux pass was not run.
+
+`deskhand doctor` (release build):
+```
+[ok] ui automation: connected
+[ok] applications visible: 2: NVIDIA Overlay, T3 Code (Nightly)
+[ok] focus detection: active window belongs to T3 Code (Nightly)
+[ok] focus watch: a steal is seen by reading the foreground window every 15 ms while an action runs and for 1.5 s after (one read 48 us); the front is handed back with SetForegroundWindow only, which Windows refuses unless deskhand is allowed to take the foreground (foreground lock), in which case the result says `could not hand the front back` and no other method is tried; never while you are using the keyboard or mouse
+```
+
+| Item | Result | Command and raw numbers |
+|---|---|---|
+| Build | PASS | `cargo build --release -p deskhand-cli -j 4`: 3m 43s |
+| Real-Chrome browser e2e (`extension/test/e2e/run.mjs`, 10 scenarios), reconnect R6.6, batch fill R6.9, dropdowns live R6.7, keys R6.8, xframes-live, stable ids and upload live R6.10, site policy live | NOT RUN (BLOCKED) | Two reasons. (1) `extension/test/e2e/lib/stack.mjs` `unsupported()` returns "needs macOS or Linux" and the harness uses `sh`, `pgrep`, `SIGSTOP`, `process.kill(-pid)`, `/tmp` and a Unix browser lookup. (2) On Windows Chrome finds the native host only through the registry, and `deskhand browser install` writes `HKCU\Software\<browser>\NativeMessagingHosts` even with `--dir` (`crates/browser/src/install.rs`). The owner's rule is to stop rather than write that key. Needs a decision: allow a harness-owned `HKCU\Software\Chromium\NativeMessagingHosts\dev.deskhand.engine` (what Playwright's Chromium reads, not the person's Chrome, Edge or Firefox), removed afterwards, plus a Windows port of the harness. |
+| Firefox (`firefox.mjs`, expect 29 of 29) | SKIPPED | `node extension/test/firefox.mjs F:\nonexistent\firefox.exe`: `skipped: win32 is not supported (Firefox on Windows reads a registry key, which this test does not write)`, exit 77. No Firefox was downloaded. |
+| `firefox-safety.mjs` | FAIL (test portability) | Two `FAIL` lines for the Linux and macOS directory lists, then `EPERM: operation not permitted, symlink` (no symlink right for an unelevated user). Not a product bug; the script is not Windows-portable. |
+| Page agent in a real headless Chromium, `DESKHAND_CHROMIUM=<chrome-headless-shell 161>`: `run.mjs` | PASS | 462 ok, 0 fail |
+| `captcha.mjs` (CAPTCHA detector fixtures) | PASS | 30 ok |
+| `dropdowns.mjs` (R6.7 page-agent side) | PASS | 79 ok (2000 and 8000 react-select options read in 12 to 15 ms) |
+| `shadow.mjs` (R6.2, R6.3) | PASS | 66 ok |
+| `background.mjs` (service worker against a fake chrome) | PASS | 396 ok |
+| `id.mjs` | PASS | 2 ok |
+| `xframes.mjs` (cross-origin frames, fixtures) | FAIL on a CRLF checkout, PASS after the fix | `FAIL probeFrame not found in background.js`. Git for Windows' `core.autocrlf=true` checks the extension out as CRLF and `xframes.mjs:93` matches `\n` only. After the fix (PR 43) and a fresh checkout: 32 ok. |
+| `package.mjs` | SKIPPED | exit 77, "needs POSIX sh, zip, and unzip" (the script skips on win32). `cargo test` reports this as a passing test. |
+| `cargo test -p deskhand-browser -j 4 -- --skip install_writes_only_our_manifest` | PASS, with one test skipped on purpose | 108 + 16 + 6 + 8 + 19 + 3 + 11 + 139 = 310 passed. The 6 `extension_js` tests passed by skipping (no browser named); rerun with `DESKHAND_CHROMIUM` and `DESKHAND_REQUIRE_CHROMIUM=1`: 5 passed, 1 failed (the CRLF bug above). |
+| `cargo test -p deskhand-cli --test browser_e2e -j 4` (daemon on the Windows AF_UNIX socket, native host over pipes in binary mode, bridge secret, peer refusal, a fake extension) | PASS | 8 passed, 2 skipped on purpose (they write the real registry; see below). After PR 42: 10 of 10. |
+| Native host relay and daemon socket on Windows | PASS (fake extension, no browser) | The `browser_e2e` rows above drive the real `deskhand-browser-host.exe` through native-messaging frames on stdin and stdout and the real daemon bridge. Not tested here: CRLF and long paths through a real browser. |
+| `browser_upload_file` with a Windows path, `--upload-dirs`, site policy with Windows file and URL forms | NOT RUN LIVE | Unit tests in `crates/browser` pass; `site.rs` covers backslash hosts (`http:\\\\example.com/`), `upload.rs` has one `cfg(windows)` branch. No live run (needs the real-browser chain). |
+| `ci\windows-uia-test.ps1` (WinForms fixture, events, threads, OCR, list fixture) | PASS for 32 functional checks; FAIL for one timing guard | Run twice. Both times `FAIL n=300: cached at least 1.6x faster`: 1.54x then 1.57x (100 rows 1.47x and 1.54x, 1,000 rows 1.80x, 5,000 rows 1.91x and 1.90x; CI runners gave 2.21x to 2.92x). The focus hand-back was refused by the foreground lock, reported as `RestoreFailed`, as expected on a real desktop. Windows.Media.Ocr read a drawn picture and the fixture window. |
+| `ci\windows-uia-toolkits.ps1 winforms` | PASS | 57 ok, `ALL [winforms] CHECKS PASSED`, 24 s (includes the R2.2 dialog scoping steps) |
+| `ci\windows-uia-toolkits.ps1 wpf` | SKIPPED | `No .NET SDKs were found`; would need `winget install Microsoft.DotNet.SDK.*`, not installed without asking |
+| `winui` | SKIPPED | needs the .NET SDK and a Windows App SDK download; ask first |
+
+### Bugs found
+
+1. **The install tests overwrite and delete the person's real browser registrations on Windows.** `deskhand browser install` and `uninstall` write and delete `HKCU\Software\{Google\Chrome,Chromium,Mozilla}\NativeMessagingHosts\dev.deskhand.engine` even with `--dir`. A unit test in `install.rs` and two tests in `crates/cli/tests/browser_e2e.rs` (Chrome and Firefox) did that, so `cargo test -p deskhand-cli` clobbered the key. Fix: `DESKHAND_NMH_REGISTRY_ROOT` plus a throwaway key in the tests. PR 42, branch `fix/browser-install-registry-isolation` (red commit 52c7b00, fix 5b802f4).
+2. **CRLF checkout breaks `xframes.mjs`** (and would break `sh` scripts on Linux). PR 43, branch `fix/windows-crlf-checkout`. CI wiring of its `eol.mjs` check was left out because the push token has no `workflow` scope.
+3. **Cache timing guard too tight on a real desktop** (n=300 gives 1.54x and 1.57x against 1.6x). Not changed; a finding for the owner to decide (loosen, or treat as CI-only).
+4. Test-portability findings (no fix): `firefox-safety.mjs` needs symlinks and POSIX directory names; the e2e harness has no Windows support.
+
+### What ran where
+
+Real Windows desktop: the three `ci\windows-uia*` scripts and `doctor` (real UI Automation, real foreground lock). Headless fixtures only: every browser row (a headless Chromium shell on 127.0.0.1 fixtures, a fake extension speaking native messaging to the real host and daemon). Nothing ran in a real, signed-in browser, and no Firefox ran.
+
+## Live pass on WSL Linux, 27 Dec 2026: NOT RUN
+
+`wsl -l -v`: "Windows Subsystem for Linux has no installed distributions." Nothing was installed. To run it: `wsl --install -d Ubuntu` (owner's call), then in the distro `sudo apt install build-essential nodejs npm` (Node 22 or later for the global WebSocket) and `npx playwright@1.66.1 install --with-deps chromium`, clone into `~/deskhand-mcp` (not `/mnt/f`), then the `browser-e2e` CI steps (`node extension/test/e2e/run.mjs`, `cleanup-check.mjs`) and `node extension/test/firefox.mjs <throwaway firefox>`.
