@@ -30,12 +30,20 @@ function verifyDeveloperId(file, platform = process.platform) {
   }
 }
 
-/** Find `deskhand` in the unpacked folder (the zip keeps one parent folder, `stage/`). */
-function findBinary(dir) {
-  for (const cand of [path.join(dir, 'deskhand'), path.join(dir, 'stage', 'deskhand')]) {
+/**
+ * The files a release zip carries, in the order they are put in place. `deskhand-browser-host` is what a browser
+ * launches for the extension (`deskhand browser install` copies it from beside `deskhand`), so it must sit in the
+ * same folder. `deskhand` goes last: it is the file the launcher looks for, so a run that dies halfway never
+ * leaves a `deskhand` without its host.
+ */
+const BINARIES = ['deskhand-browser-host', 'deskhand'];
+
+/** Find `name` in the unpacked folder (the zip keeps one parent folder, `stage/`). */
+function findBinary(dir, name = 'deskhand') {
+  for (const cand of [path.join(dir, name), path.join(dir, 'stage', name)]) {
     if (fs.existsSync(cand) && fs.lstatSync(cand).isFile()) return cand;
   }
-  throw new Error('the release zip does not contain a plain `deskhand` file');
+  throw new Error(`the release zip does not contain a plain \`${name}\` file`);
 }
 
 /**
@@ -68,20 +76,23 @@ async function install({ root, version, platform = process.platform, arch = proc
     const out = path.join(work, 'out');
     fs.mkdirSync(out);
     extract(zipFile, out);
-    const bin = findBinary(out);
-    verifySignature(bin, platform); // throws: nothing is installed
+    // Find and verify every file before any is installed: one that is missing or not ours installs nothing.
+    const found = BINARIES.map((name) => [name, findBinary(out, name)]);
+    for (const [, file] of found) verifySignature(file, platform); // throws: nothing is installed
     fs.mkdirSync(dest, { recursive: true });
-    const target = path.join(dest, 'deskhand');
-    // Written beside the target and renamed into place, so two first runs at once (or a run that is killed
-    // halfway) never leave a half-written binary where the launcher looks.
-    const partial = `${target}.${process.pid}.tmp`;
-    fs.copyFileSync(bin, partial);
-    fs.chmodSync(partial, 0o755);
-    fs.renameSync(partial, target);
-    return target;
+    // Each is written beside its target and renamed into place, so two first runs at once (or a run that is
+    // killed halfway) never leave a half-written binary where the launcher looks.
+    for (const [name, file] of found) {
+      const target = path.join(dest, name);
+      const partial = `${target}.${process.pid}.tmp`;
+      fs.copyFileSync(file, partial);
+      fs.chmodSync(partial, 0o755);
+      fs.renameSync(partial, target);
+    }
+    return path.join(dest, 'deskhand');
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
 }
 
-module.exports = { install, binaryPath, findBinary, verifyDeveloperId };
+module.exports = { install, binaryPath, findBinary, verifyDeveloperId, BINARIES };

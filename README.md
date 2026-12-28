@@ -169,12 +169,18 @@ A small extension lets a local deskhand daemon read and operate pages in your br
 | Firefox and Zen | The Mozilla-signed `deskhand-firefox-<version>.xpi` on the [latest release](https://github.com/all3n2601/deskhand-mcp/releases/latest) |
 | Chrome | Submitted to the Chrome Web Store and in review. Until it is listed, build it and load it unpacked |
 
-The extension needs the native host, `deskhand-browser-host`, which is in the release zip next to `deskhand`. The npm launcher installs only `deskhand`, so for the browser bridge take both from the [release](https://github.com/all3n2601/deskhand-mcp/releases/latest) (or build from source), then:
+The extension needs the native host, `deskhand-browser-host`. Releases after 0.13.2 install it with the npm launcher, next to `deskhand`, so this is all it takes:
 
 ```sh
-chmod +x stage/deskhand stage/deskhand-browser-host                       # a zip does not keep the executable bit
-/absolute/path/to/stage/deskhand browser install --browser firefox        # registers the native host (chrome, chromium and zen too)
-/absolute/path/to/stage/deskhand daemon --browser-bridge --allow Firefox --allow-sites example.com,docs.rs
+deskhand browser install --browser firefox   # registers the native host (chrome, chromium and zen too)
+deskhand daemon --browser-bridge --allow Firefox --allow-sites example.com,docs.rs
+```
+
+On 0.13.2 the launcher installs only `deskhand`, so `browser install` fails with "cannot copy the host binary". Take both files from the [release](https://github.com/all3n2601/deskhand-mcp/releases/latest) zip instead (or build from source) and run `deskhand` from there by its absolute path:
+
+```sh
+chmod +x stage/deskhand stage/deskhand-browser-host   # a zip does not keep the executable bit
+/absolute/path/to/stage/deskhand browser install --browser firefox
 ```
 
 The extension asks for access to all sites because it must work on whichever page you point an agent at, so the daemon limits it: a blocklist by default, an allowlist with `--allow-sites`, a re-check of the address before every action, and a separate browser profile is the stronger boundary. Read [extension/README.md](extension/README.md), [docs/extension-permissions.md](docs/extension-permissions.md) and [docs/extension-privacy.md](docs/extension-privacy.md) before you use it on a profile that is signed in to anything.

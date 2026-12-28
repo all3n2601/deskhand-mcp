@@ -14,9 +14,9 @@ Needs macOS and Node 18 or later. Switch on **Accessibility** for the app that l
 
 ## What this package does
 
-- It holds no engine code. It downloads the release zip and its `.sha256` for this exact version from [GitHub Releases](https://github.com/all3n2601/deskhand-mcp/releases), **verifies the SHA-256 and refuses on a mismatch**, requires the binary to be signed by Apple Team `Y95S4NY8AF`, and unpacks it to `vendor/`.
+- It holds no engine code. It downloads the release zip and its `.sha256` for this exact version from [GitHub Releases](https://github.com/all3n2601/deskhand-mcp/releases), **verifies the SHA-256 and refuses on a mismatch**, requires the binaries to be signed by Apple Team `Y95S4NY8AF`, and unpacks them to `vendor/`.
 - `bin/deskhand.js` runs that binary with your arguments (`DESKHAND_BIN` overrides which binary).
 - npm 11 and later skip install scripts, so the binary is fetched on the first run if the postinstall did not (progress on stderr, because stdout is the MCP stream). `npm install -g deskhand-mcp --allow-scripts=deskhand-mcp` fetches it at install time. If the download fails, the launcher exits 127 and says why.
 - Only macOS (arm64 and x64, one universal binary) has a prebuilt release. On Linux and Windows, [build from source](https://github.com/all3n2601/deskhand-mcp#build-from-source).
-- The launcher installs only `deskhand`. The browser bridge also needs `deskhand-browser-host`, which is in the release zip: see [Browsers](https://github.com/all3n2601/deskhand-mcp#browsers).
+- It installs both files from the zip, `deskhand` and `deskhand-browser-host` (the native host the browser extension needs), side by side, each checked against the same Apple Team ID. Version 0.13.2 installs only `deskhand`: see [Browsers](https://github.com/all3n2601/deskhand-mcp#browsers) for that case.
 - No runtime dependencies. Tests: `npm test` (Node 18+, no network). `server.json` is the MCP registry entry for this package. How a release is cut is in [docs/releasing.md](../docs/releasing.md).
