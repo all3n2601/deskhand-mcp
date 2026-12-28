@@ -55,6 +55,20 @@ try {
   }
   cleanAll();
 
+  // 2b. restore twice, the second time after the work directory (and the backup in it) is gone: that is what a run does (the cleanup, then the
+  //     process's exit handler), and the second call must not delete the key the first put back
+  {
+    set(leaf, "C:\\people\\own\\dev.deskhand.engine.json");
+    const dir = mkdtempSync(join(tmpdir(), "dhe2e-regchk2-"));
+    const g = registryGuard(leaf, { backupDir: dir });
+    set(leaf, "C:\\dhe2e-x\\m.json");
+    g.restore();
+    rmSync(dir, { recursive: true, force: true });
+    g.restore();
+    check("a second restore, after the backup file is gone, leaves the restored key alone", valueOf(leaf) === "C:\\people\\own\\dev.deskhand.engine.json", String(valueOf(leaf)));
+  }
+  cleanAll();
+
   // 3. a failed run (an exception between the write and the end) still restores, the way run.mjs uses it
   {
     const g = registryGuard(leaf, { backupDir: work });

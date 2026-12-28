@@ -9,7 +9,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { e2eDir, unsupported, SKIP, delay } from "./lib/stack.mjs";
+import { e2eDir, unsupported, SKIP, delay, NMH_KEY } from "./lib/stack.mjs";
+import { registryGuard, keyExists, defaultValue } from "./lib/registry.mjs";
 import { pidsMatching, killTree } from "./lib/procs.mjs";
 
 const why = unsupported();
@@ -53,6 +54,28 @@ const alive = (needle) => pidsMatching(needle).map(String);
   check("the harness's own marked folder is created, and emptied by the next run", marked && !existsSync(join(arts, "deskhand-e2e-out/stale.log")) && existsSync(join(arts, "deskhand-e2e-out/run.log")));
   check("files of the person's next to it survive both runs", existsSync(join(arts, "mine.txt")) && existsSync(join(arts, "upload/a.txt")));
   rmSync(arts, { recursive: true, force: true });
+}
+// 3. Windows: the registry key the run writes is gone (or back as it was) after a failed start, whether or not the person had one
+if (process.platform === "win32") {
+  const reg = (...a) => spawnSync("reg", a, { encoding: "utf8", windowsHide: true });
+  const work = mkdtempSync(join(tmpdir(), "dhe2e-regchk-"));
+  const outer = registryGuard(NMH_KEY, { backupDir: work }); // this check's own safety net: whatever it does to the key, it ends with it as found
+  try {
+    const arts = mkdtempSync(join(tmpdir(), "dhe2e-arts-"));
+    let r = run({ DESKHAND_E2E_ARTIFACTS: arts, DESKHAND_E2E_FAIL_AFTER_START: "1" });
+    check("Windows: after a failed start the native-messaging key is not there (it was not before)", r.status === 1 && !keyExists(NMH_KEY) === !outer.existedBefore || (outer.existedBefore && keyExists(NMH_KEY)), `status ${r.status}`);
+    if (!outer.existedBefore) {
+      const mine = "C:\\Users\\someone-else\\own-registration\\dev.deskhand.engine.json";
+      reg("add", NMH_KEY, "/ve", "/t", "REG_SZ", "/d", mine, "/f");
+      r = run({ DESKHAND_E2E_ARTIFACTS: arts, DESKHAND_E2E_FAIL_AFTER_START: "1" });
+      check("Windows: a key that was there before is back, with its value, after a failed start", r.status === 1 && defaultValue(NMH_KEY) === mine, `status ${r.status}, value ${defaultValue(NMH_KEY)}`);
+    } else console.log("note: the key already exists on this machine: the pre-existing case was not exercised, so as not to overwrite it");
+    rmSync(arts, { recursive: true, force: true });
+  } finally {
+    outer.restore();
+    rmSync(work, { recursive: true, force: true });
+  }
+  check("Windows: and the key is as it was found when this check ends", outer.verify().ok, outer.verify().detail);
 }
 console.log(bad ? `${bad} check(s) failed` : "all checks passed");
 process.exit(bad ? 1 : 0);
