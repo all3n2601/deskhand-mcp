@@ -8,6 +8,10 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-27
+
+- **npm launcher: downloads its binary on the first run, and `publish-mcp.yml` waits for a public release** (launcher and CI; no engine change). npm 11 skips a package's install scripts, so a published `deskhand-mcp` would have started with no binary and exited 127; `bin/deskhand.js` now fetches it when it is missing (same SHA-256 check, written to its place by rename, progress on stderr, `DESKHAND_BIN` and `DESKHAND_SKIP_DOWNLOAD` honoured; and the installer now also requires the unpacked binary to be signed by Apple Team `Y95S4NY8AF` (`codesign --verify --strict -R=...`), because the `.sha256` comes from the same release as the zip and so cannot say who made it: checked on the rehearsal's real notarized zip, which installs, and on a zip swapped together with a matching checksum, which is refused, an unsupported platform still the build-from-source message). `"private": true` is gone from `npm/package.json`, and `publish-mcp.yml` first checks that release `v<version>` is not a draft or prerelease and has `deskhand-<version>-macos.zip` and its `.sha256`, so a tag push no longer publishes a launcher that points at a 404. Five new launcher tests (the downloader is injected). **Not checked:** the Team ID is fixed in `npm/lib/targets.js` (change it with the certificate); the first-run download against the real published package and a real npm 11 `npx`, and the guard in a real run; both need a public release.
+
 ## [0.13.1] - 2026-12-27
 
 - **Release: the `publish` and `publish-unsigned` jobs no longer skip themselves** (CI only, no product change). The tag run for v0.13.0 was green but made no draft release: both jobs had only the implicit `success()`, which is false when a job upstream was skipped (the signing jobs the chosen mode does not use). They now start with `!cancelled() && !failure()`, as `collect-assets` already did. **Not run:** the fix is untested until a tag runs it; the rehearsal stops before these jobs.
@@ -354,7 +358,8 @@ First release of Deskhand as its own project: published to npm as [`deskhand-mcp
 - **"Chrome's native host is not connected" while a host was still alive.** Chrome's extension opens one native host per registered name, and the bridge remembered only the newest connection, so dropping it reported no host even if the older one was connected. The bridge now tracks every live host and fails only the calls that were waiting on the one that dropped.
 - **A native host that hung before running.** A host Chrome launched from a binary under `~/Desktop`, `~/Documents` or `~/Downloads` could block in macOS's protected-folder check before `main`. `install-native-host` now copies the binary to `~/Library/Application Support/deskhand/deskhand` and the wrappers run the copy.
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.2...HEAD
+[0.13.2]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.2
 [0.13.1]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.1
 [0.13.0]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.0
 [0.12.2]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.2
