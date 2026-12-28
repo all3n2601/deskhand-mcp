@@ -12,7 +12,7 @@
 //   - the pages are served on 127.0.0.1 / localhost only.
 // Exports `createStack(opts)`; see run.mjs for how a run uses it.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync, copyFileSync, appendFileSync, chmodSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync, copyFileSync, appendFileSync, chmodSync } from "node:fs";
 import http from "node:http";
 import { homedir, tmpdir, platform } from "node:os";
 import { join, dirname, resolve } from "node:path";
@@ -29,6 +29,8 @@ export const SKIP = 77;
 export const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- finding what to run ----
+/** Does something exist at `p`, a socket included? On Windows a Unix socket is a reparse point `existsSync` cannot follow, so it says no. */
+const present = (p) => { try { lstatSync(p); return true; } catch { return false; } };
 const exe = (p) => (existsSync(p) ? p : null);
 const isWin = platform() === "win32";
 /** The one registry key a Windows run writes. */
@@ -179,12 +181,15 @@ export async function createStack(opts) {
     S.daemonErr = "";
     S.startDaemon = async () => {
       appendFileSync(logFile("daemon.log"), `\n--- daemon start ${new Date().toISOString()}: ${daemonArgs.join(" ")}\n`);
+      const from = S.daemonErr.length;
       const d = spawn(deskhand, daemonArgs, { stdio: ["ignore", "ignore", "pipe"], env });
       d.stderr.on("data", (c) => { S.daemonErr += c; appendFileSync(logFile("daemon.log"), c); });
       S.daemon = d;
       S.daemonExit = new Promise((res) => d.once("exit", res));
-      for (let i = 0; i < 100 && !existsSync(sock); i++) await delay(100);
-      if (!existsSync(sock)) throw new Error("the daemon did not start: " + S.daemonErr.slice(-600));
+      // ready when the daemon says its bridge is listening (printed after the main socket): on Windows `stat` cannot see an AF_UNIX socket at all
+      const ready = () => /browser bridge listening/.test(S.daemonErr.slice(from));
+      for (let i = 0; i < 100 && !ready(); i++) await delay(100);
+      if (!ready()) throw new Error("the daemon did not start: " + S.daemonErr.slice(-600));
       return d;
     };
     S.killDaemon = async (signal = "SIGKILL") => { const d = S.daemon; d.kill(signal); await S.daemonExit; };
@@ -337,7 +342,7 @@ export async function createStack(opts) {
       while (performance.now() - t0 < ms) { const r = await S.tool("browser_tabs", {}, 10_000); if (!r.error) return Math.round(performance.now() - t0); await delay(300); }
       return null;
     };
-    S.hostPids = () => pidsMatching(hostDir).filter((p) => p !== S.daemon?.pid);
+    S.hostPids = () => pidsMatching(hostDir, hostName).filter((p) => p !== S.daemon?.pid);
     S.audit = () => (existsSync(audit) ? readFileSync(audit, "utf8") : "");
 
     await S.startMcp();

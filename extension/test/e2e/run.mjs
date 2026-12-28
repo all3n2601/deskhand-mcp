@@ -15,7 +15,7 @@
 // DESKHAND_REQUIRE_E2E=1 turns a skip into a failure (CI sets it).
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createStack, unsupported, SKIP, delay, e2eDir, repoRoot } from "./lib/stack.mjs";
 import { fixtureServer } from "./lib/fixtures.mjs";
 
@@ -88,7 +88,7 @@ const tidy = (s) => String(s).replace(/\s+/g, " ").slice(0, 220);
 for (let i = 0; i < scenarioFiles.length; i++) {
   const name = names[i];
   if (only && !only.includes(name)) continue;
-  const mod = await import(join(e2eDir, "scenarios", scenarioFiles[i]));
+  const mod = await import(pathToFileURL(join(e2eDir, "scenarios", scenarioFiles[i])).href); // a file: URL: a bare `F:\\...` path is no module address on Windows
   say(`\n== ${name}: ${mod.title} [${mod.rows}]`);
   // a scenario starts with no tab of the agent's open: two tabs at one address would make "the page" ambiguous when it is looked at
   for (const l of (await stack.tool("browser_tabs")).text.split("\n")) {

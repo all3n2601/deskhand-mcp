@@ -12,12 +12,13 @@ export function killTree(pid) {
 }
 
 /** The ids of the processes whose command line contains `needle` (never this one). Unix `pgrep -f`; Windows the process table. */
-export function pidsMatching(needle) {
+/** `name`, if given, also has to be the image name (Windows: Chrome starts a host through `cmd.exe /d /s /c "host.exe"`, two processes with one command line). */
+export function pidsMatching(needle, name) {
   if (!win) return (spawnSync("pgrep", ["-f", needle], { encoding: "utf8" }).stdout || "").split("\n").filter(Boolean).map(Number).filter((p) => p !== process.pid);
   // the needle is data, not code: it reaches PowerShell in an environment variable
   const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:DH_NEEDLE, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.ProcessId -ne $PID } | ForEach-Object { $_.ProcessId }"],
-  { encoding: "utf8", windowsHide: true, env: { ...process.env, DH_NEEDLE: needle }, timeout: 30_000 });
+    "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($env:DH_NEEDLE, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.ProcessId -ne $PID -and (-not $env:DH_NAME -or $_.Name -eq $env:DH_NAME) } | ForEach-Object { $_.ProcessId }"],
+  { encoding: "utf8", windowsHide: true, env: { ...process.env, DH_NEEDLE: needle, DH_NAME: name ?? "" }, timeout: 30_000 });
   return (r.stdout || "").split(/\r?\n/).filter(Boolean).map(Number).filter((p) => p !== process.pid);
 }
 
