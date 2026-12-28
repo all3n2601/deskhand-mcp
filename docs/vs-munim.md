@@ -115,7 +115,7 @@ Both are guard rails for an agent that follows its instructions. Neither is a sa
 | macOS | ✅ live-checked | ✅ |
 | Windows | ◐ UI Automation, one local WinForms run | ✅ release binary, benchmarked on Windows 11 |
 | Linux | ◐ AT-SPI, GTK3 on X11 in CI | ✅ release binary, Thunar |
-| Release | ❌ version 0.0.1, build from source | ✅ signed and notarized, npm launcher, `server.json` |
+| Release | ⚠️ signed and notarized macOS download and npm launcher; Linux and Windows build from source | ✅ signed and notarized, npm launcher, `server.json` |
 | Clients it names | any MCP client; checked by hand with Claude Code | Claude Code, Codex, Cursor, MT Code |
 | MCP revisions | 2026-07-28 and three earlier ones, stdio | 2026-07-28 and earlier ones, stdio |
 | Embeddable | ◐ Python and TypeScript SDKs, a daemon socket | ✅ documented embedding profile |

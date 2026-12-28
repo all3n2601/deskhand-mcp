@@ -1,17 +1,29 @@
 # Quick start
 
-Get deskhand running as an MCP server in a few minutes. Today you build it from source; a signed download and an npm launcher are being prepared (see [releasing.md](releasing.md)) but are **not published yet**.
+Get deskhand running as an MCP server in a few minutes. On macOS you install it from npm and nothing is compiled; on Linux and Windows you build it from source.
 
-## 1. Install from source
+## 1. Install
 
-You need a [Rust toolchain](https://rustup.rs). From a clone of this repository:
+**macOS** (needs [Node 18 or later](https://nodejs.org)):
 
 ```sh
+npm install -g deskhand-mcp
+deskhand doctor
+```
+
+The npm package is a small launcher. On its first run it downloads the signed, notarized binary from the [GitHub release](https://github.com/all3n2601/deskhand-mcp/releases/latest), checks its SHA-256, and refuses it unless it is signed by the project's Apple Team ID (`Y95S4NY8AF`). npm 11 and later skip install scripts, so that download happens when you first run `deskhand`; `npm install -g deskhand-mcp --allow-scripts=deskhand-mcp` does it at install time instead. If the download fails the launcher exits with 127 and says why.
+
+You can skip the global install and run `npx -y deskhand-mcp <command>` wherever this page says `deskhand <command>`.
+
+**Linux and Windows**, or to change the code: there is no prebuilt download for these yet, so build from a clone. You need a [Rust toolchain](https://rustup.rs).
+
+```sh
+git clone https://github.com/all3n2601/deskhand-mcp && cd deskhand-mcp
 cargo build --release -p deskhand-cli
 ./target/release/deskhand --help
 ```
 
-The binary is `target/release/deskhand`. Copy it somewhere stable (for example `~/bin/deskhand`) and use that absolute path below: macOS ties the permissions you grant in step 2 to the program, so a path that moves with every build keeps asking.
+Copy the binary somewhere stable (for example `~/bin/deskhand`) and use that absolute path below: macOS ties the permissions you grant in step 2 to the program, so a path that moves with every build keeps asking.
 
 ## 2. Grant the permissions (macOS)
 
@@ -43,17 +55,17 @@ When an ordinary `read_tree` or action hits a suspicious state (an empty or near
 Always say which apps the agent may touch. With `--allow` only those apps are reachable; without it every app that is not in `--deny` is.
 
 ```sh
-claude mcp add deskhand -- /path/to/deskhand mcp --allow TextEdit,Notes
+claude mcp add deskhand -- deskhand mcp --allow TextEdit,Notes
 ```
 
-Or in any client's JSON config (Claude Desktop, Cursor and others use this shape):
+Or in any client's JSON config (Claude Desktop, Cursor and others use this shape). A desktop app often does not see your shell's `PATH`, so use `npx` as below, or put the absolute path from `which deskhand` in `command`:
 
 ```json
 {
   "mcpServers": {
     "deskhand": {
-      "command": "/path/to/deskhand",
-      "args": ["mcp", "--allow", "TextEdit,Notes"]
+      "command": "npx",
+      "args": ["-y", "deskhand-mcp", "mcp", "--allow", "TextEdit,Notes"]
     }
   }
 }

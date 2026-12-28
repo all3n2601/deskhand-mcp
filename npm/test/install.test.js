@@ -32,6 +32,7 @@ const fakeExtract = (zipFile, dir) => {
   assert.ok(fs.existsSync(zipFile));
   fs.mkdirSync(path.join(dir, 'stage'));
   fs.writeFileSync(path.join(dir, 'stage', 'deskhand'), '#!/bin/sh\necho fake deskhand\n');
+  fs.writeFileSync(path.join(dir, 'stage', 'deskhand-browser-host'), '#!/bin/sh\necho fake host\n');
 };
 
 /** The fake binary is not signed; signature checking has its own tests below. */
@@ -50,6 +51,33 @@ test('installs the binary when the checksum matches', async () => {
   assert.ok(fs.statSync(bin).mode & 0o100, 'executable');
   assert.deepEqual(asked, [assetUrl(VERSION, NAME), assetUrl(VERSION, `${NAME}.sha256`)]);
   assert.ok(asked.every((u) => u.startsWith('https://github.com/all3n2601/deskhand-mcp/releases/download/v0.0.1/')));
+});
+
+test('installs the browser host beside deskhand, both executable, so `deskhand browser install` finds it', async () => {
+  const root = tmp();
+  const bin = await install({ root, version: VERSION, platform: 'darwin', arch: 'arm64', download: release(good()).download, extract: fakeExtract, verifySignature: noVerify });
+  const host = path.join(path.dirname(bin), 'deskhand-browser-host');
+  assert.equal(fs.readFileSync(host, 'utf8'), '#!/bin/sh\necho fake host\n');
+  assert.ok(fs.statSync(host).mode & 0o100, 'host executable');
+  assert.deepEqual(fs.readdirSync(path.dirname(bin)).sort(), ['deskhand', 'deskhand-browser-host'], 'no temp files left');
+});
+
+test('a zip without the browser host installs nothing', async () => {
+  const root = tmp();
+  const noHost = (zipFile, dir) => { fakeExtract(zipFile, dir); fs.rmSync(path.join(dir, 'stage', 'deskhand-browser-host')); };
+  await assert.rejects(
+    install({ root, version: VERSION, platform: 'darwin', arch: 'arm64', download: release(good()).download, extract: noHost, verifySignature: noVerify }),
+    /deskhand-browser-host/);
+  assert.equal(fs.existsSync(path.join(root, 'vendor')), false);
+});
+
+test('a host not signed by our team installs nothing, not even deskhand', async () => {
+  const root = tmp();
+  const refuseHost = (file) => { if (path.basename(file) === 'deskhand-browser-host') throw new Error('not signed by Apple Team'); };
+  await assert.rejects(
+    install({ root, version: VERSION, platform: 'darwin', arch: 'arm64', download: release(good()).download, extract: fakeExtract, verifySignature: refuseHost }),
+    /not signed/);
+  assert.equal(fs.existsSync(path.join(root, 'vendor')), false);
 });
 
 test('REFUSES on a checksum mismatch: nothing is unpacked and no binary is left behind', async () => {
@@ -131,7 +159,7 @@ test('the signature check runs on the unpacked binary, for the platform being in
   const seen = [];
   await install({ root: tmp(), version: VERSION, platform: 'darwin', arch: 'arm64', download: release(good()).download, extract: fakeExtract,
     verifySignature: (file, platform) => seen.push([path.basename(file), platform]) });
-  assert.deepEqual(seen, [['deskhand', 'darwin']]);
+  assert.deepEqual(seen, [['deskhand-browser-host', 'darwin'], ['deskhand', 'darwin']]);
 });
 
 test('the real check refuses an unsigned file on macOS and does nothing elsewhere', (t) => {
