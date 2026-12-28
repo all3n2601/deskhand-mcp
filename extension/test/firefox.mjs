@@ -6,6 +6,7 @@
 //
 //   cargo build -p deskhand-cli && node extension/test/firefox.mjs [path to the browser binary] [--only <regex>]
 //   FIREFOX_BIN=/path/to/firefox node extension/test/firefox.mjs          (DESKHAND_FIREFOX is read too)
+//   node extension/test/firefox.mjs <browser> --xpi extension/signed/deskhand-firefox-X.Y.Z.xpi   (the published, signed add-on)
 // The browser is only ever the one named (argument, FIREFOX_BIN, DESKHAND_FIREFOX), or on Linux `firefox` on the PATH. On macOS a run
 // with none of these skips: it never starts an installed Firefox or Zen by itself.
 //
@@ -46,7 +47,9 @@ const argv = process.argv.slice(2);
 const useRealHome = argv.includes(REAL_HOME_FLAG);
 const onlyAt = argv.indexOf("--only");
 const only = onlyAt >= 0 ? new RegExp(argv[onlyAt + 1] ?? ".", "i") : null;
-const positional = argv.filter((a, i) => !a.startsWith("--") && !(onlyAt >= 0 && i === onlyAt + 1));
+const xpiAt = argv.indexOf("--xpi");
+const xpiPath = xpiAt >= 0 ? resolve(argv[xpiAt + 1] ?? "") : null;
+const positional = argv.filter((a, i) => !a.startsWith("--") && !(onlyAt >= 0 && i === onlyAt + 1) && !(xpiAt >= 0 && i === xpiAt + 1));
 const skip = (why) => {
   say(`skipped: ${why}`);
   if (process.env.DESKHAND_REQUIRE_FIREFOX === "1") { say("DESKHAND_REQUIRE_FIREFOX=1: a skip is a failure here"); process.exit(1); }
@@ -152,7 +155,9 @@ try {
 const hostBin = join(hostDir, "deskhand-browser-host");
 
 // ---- the extension ----
-const built = spawnSync("sh", [join(root, "extension/build.sh"), "firefox", extDir], { encoding: "utf8" });
+// --xpi <file> installs that signed package (the published add-on) instead of building the source
+if (xpiPath && !existsSync(xpiPath)) skip(`--xpi ${xpiPath}: no such file`);
+const built = xpiPath ? { status: 0 } : spawnSync("sh", [join(root, "extension/build.sh"), "firefox", extDir], { encoding: "utf8" });
 if (built.status !== 0) { say("extension build failed: " + (built.stderr || built.stdout)); await finish(1); }
 
 // ---- daemon (restartable: one check stops it and starts it again) ----
@@ -197,7 +202,7 @@ socket.onmessage = (e) => { const m = JSON.parse(e.data); replies.get(m.id)?.(m)
 const bidi = (method, params = {}) => new Promise((r) => { const id = ++bid; replies.set(id, r); socket.send(JSON.stringify({ id, method, params })); setTimeout(() => r({ error: "timeout", message: `${method} timed out` }), 30_000); });
 const session = await bidi("session.new", { capabilities: {} });
 if (session.error) { say("the browser refused a BiDi session: " + JSON.stringify(session)); await finish(1); }
-const installed = await bidi("webExtension.install", { extensionData: { type: "path", path: extDir } });
+const installed = await bidi("webExtension.install", { extensionData: xpiPath ? { type: "archivePath", path: xpiPath } : { type: "path", path: extDir } });
 if (installed.error) { say("extension install failed: " + JSON.stringify(installed)); await finish(1); }
 
 const version = spawnSync(browserPath, ["--version"], { encoding: "utf8", env: envs.browser }).stdout.trim();
