@@ -44,7 +44,8 @@ for (const platform of ["linux", "darwin"]) {
 }
 check("linux: Firefox's ~/.mozilla and the XDG ~/.config/mozilla directories are both covered", JSON.stringify(manifestDirsFor("linux", "/h")) === JSON.stringify(["/h/.mozilla/native-messaging-hosts", "/h/.config/mozilla/native-messaging-hosts"]));
 check("darwin: the macOS Mozilla directory", JSON.stringify(manifestDirsFor("darwin", "/h")) === JSON.stringify(["/h/Library/Application Support/Mozilla/NativeMessagingHosts"]));
-check("windows is refused (a registry key, not a directory)", throws(() => manifestDirsFor("win32", "/h"), /unsupported/));
+check("windows: one directory inside the home it is given, for the run's own manifest (the browser finds it through a registry key: firefox-windows.mjs)", (() => { const d = manifestDirsFor("win32", "/h"); return d.length === 1 && isInside(d[0], "/h"); })());
+check("an unknown platform is still refused", throws(() => manifestDirsFor("freebsd", "/h"), /unsupported/));
 
 // ---- 3. a work directory that reaches a home, however it is written, is refused ----
 const inside = join(home, "tmp", "w");
