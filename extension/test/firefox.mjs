@@ -105,18 +105,20 @@ const results = [];
 const cleanups = [];
 let socket, servers = [], finishing = false;
 let done = null; // what installManifests did: on Windows it owns the registry key (done.arm, done.cleanup, done.guard)
+let armedAt = 0;
 // every exit goes through here: it stops what this script started and removes what it installed, whatever went wrong
 const finish = async (code) => {
   if (finishing) return new Promise(() => {});
   finishing = true;
   // newest first: the browser is stopped before the registry key is put back (it is the first thing installed, so the last undone)
   for (const c of cleanups.reverse()) { try { c(); } catch {} }
+  const armedFor = armedAt ? ((Date.now() - armedAt) / 1000).toFixed(1) : null; // the key was this run's from the arm to the end of the cleanups
   try { socket?.close(); } catch {}
   for (const s of servers) { try { s.closeAllConnections?.(); s.close(); } catch {} }
   await delay(300);
   // the registry is checked again before the work directory (which holds the key's backup) goes: if it is not as it was, the backup stays
   const key = done?.guard ? done.guard.verify() : null;
-  if (key) say(`registry: ${key.ok ? "ok" : "NOT OK"}: ${key.detail}`);
+  if (key) say(`registry: ${key.ok ? "ok" : "NOT OK"}: ${key.detail}${armedFor ? ` (this run's value was in the key for ${armedFor} s)` : ""}`);
   if (key && !key.ok) {
     say(`REGISTRY NOT RESTORED: ${key.detail}. The backup is ${done.guard.backupFile ?? "(the key did not exist)"}; nothing in ${work} was deleted. Rerun this test (it recovers it) or import the backup by hand.`);
     process.exit(code || 1);
@@ -217,6 +219,7 @@ const bport = await new Promise((r) => { const s = net.createServer(); s.listen(
 // Windows: the one registry value is written now, as late as it can be, so that nothing started by the person before this sees it; it is put
 // back as soon as the browser has been stopped (finish: the browser's cleanup, pushed below, runs before the key's)
 done.arm();
+armedAt = Date.now();
 const browser = spawn(browserPath, ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", String(bport)], {
   env: envs.browser,
   stdio: "ignore", detached: !win, windowsHide: true,
@@ -235,10 +238,9 @@ if (session.error) { say("the browser refused a BiDi session: " + JSON.stringify
 const installed = await bidi("webExtension.install", { extensionData: xpiPath ? { type: "archivePath", path: xpiPath } : { type: "path", path: extDir } });
 if (installed.error) { say("extension install failed: " + JSON.stringify(installed)); await finish(1); }
 
-// firefox.exe is a GUI program: `--version` may print nothing into a pipe on Windows, so its file version stands in
-const version = spawnSync(browserPath, ["--version"], { encoding: "utf8", env: envs.browser, windowsHide: true }).stdout.trim()
-  || (win ? "Mozilla Firefox " + spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-Item -LiteralPath $env:DH_EXE).VersionInfo.ProductVersion"], { encoding: "utf8", windowsHide: true, env: { ...process.env, DH_EXE: browserPath } }).stdout.trim() : "");
+const version = spawnSync(browserPath, ["--version"], { encoding: "utf8", env: envs.browser, windowsHide: true }).stdout.trim(); // (Windows ends the line with \r\n)
 say(`browser: ${version} (${browserPath}); event page idle timeout ${IDLE_MS} ms`);
+say(`extension: ${xpiPath ? `the signed package ${xpiPath}` : `built from the source in ${extDir}`}`);
 
 // ---- MCP over stdio, through the daemon (a new client can be started: one check ends the session) ----
 function startMcp() {
