@@ -1,2 +1,18 @@
 crates/mcp/tests/snapshots/*.json text eol=lf
 packaging/winget/schemas/* -text
+# Pinned to LF in every checkout. Git for Windows defaults to core.autocrlf=true, which turns these into CRLF: a test that matches the
+# extension's source with an LF-only pattern then finds nothing, and a `sh` script with CRLF endings fails on a real Linux `sh`
+# (WSL, a container, a shared folder). extension/test/eol.mjs checks it.
+extension/** text eol=lf
+ci/*.sh text eol=lf
+scripts/*.sh text eol=lf
+*.sh text eol=lf
+# ...but not the binary files under those folders (the icons, the store images, the signed .xpi): "text" would let git rewrite bytes inside them.
+extension/**/*.png binary
+extension/**/*.jpg binary
+extension/**/*.gif binary
+extension/**/*.ico binary
+extension/**/*.xpi binary
+extension/**/*.zip binary
+extension/**/*.woff binary
+extension/**/*.woff2 binary

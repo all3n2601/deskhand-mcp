@@ -17,6 +17,7 @@ import { homedir, tmpdir, platform } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { LIVE_PLATFORMS, INSTALL_BROWSER, findChromeAny, findSh, hostName, shortTmp, slash, guardRegistry, daemonUp, killTree, pidsMatching, suspend, isWin } from "./e2e/lib/live.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
@@ -36,15 +37,15 @@ function findChrome() {
   return null;
 }
 
-const chrome = findChrome();
-const deskhand = process.env.DESKHAND_BIN || join(root, "target/debug/deskhand");
-if (platform() !== "darwin" || !chrome || !existsSync(deskhand) || typeof WebSocket === "undefined") {
+const chrome = findChrome() ?? findChromeAny();
+const deskhand = process.env.DESKHAND_BIN || join(root, "target/debug/deskhand" + (isWin ? ".exe" : ""));
+if (!LIVE_PLATFORMS.includes(platform()) || !chrome || !existsSync(deskhand) || typeof WebSocket === "undefined") {
   console.log("skipped: needs macOS, Node with a global WebSocket, a built target/debug/deskhand and Chrome for Testing (set DESKHAND_CHROME)");
   process.exit(SKIP);
 }
 
 // a unix socket path must fit in ~100 bytes: a long TMPDIR would break the bridge, so fall back to /tmp
-const work = mkdtempSync(join(tmpdir().length > 40 ? "/tmp" : tmpdir(), "dhbf-"));
+const work = mkdtempSync(join(shortTmp(), "dhbf-"));
 const profile = join(work, "profile");
 mkdirSync(profile);
 const bridge = join(work, "b.sock");
@@ -76,22 +77,23 @@ const URL_FORM = `http://127.0.0.1:${server.address().port}/apply`;
 const URL_EXTRA = `http://127.0.0.1:${server.address().port}/extra`;
 
 // ---- extension, native host manifest (into the throwaway profile only), daemon ----
-const built = spawnSync("sh", [join(root, "extension/build.sh"), "chrome", extDir], { encoding: "utf8" });
+const built = spawnSync(findSh(), [slash(join(root, "extension/build.sh")), "chrome", slash(extDir)], { encoding: "utf8", windowsHide: true });
 if (built.status !== 0) { console.log("extension build failed:", built.stderr || built.stdout); await finish(1); }
-const inst = spawnSync(deskhand, ["browser", "install", "--browser", "chrome", "--dir", join(profile, "NativeMessagingHosts"), "--host-dir", join(work, "host")], { encoding: "utf8" });
+guardRegistry(work, cleanups);
+const inst = spawnSync(deskhand, ["browser", "install", "--browser", INSTALL_BROWSER, "--dir", join(profile, "NativeMessagingHosts"), "--host-dir", join(work, "host")], { encoding: "utf8" });
 if (inst.status !== 0) { console.log("cannot write the native host manifest:", inst.stderr || inst.stdout); await finish(1); }
-const daemon = spawn(deskhand, ["daemon", "--socket", sock, "--audit", join(work, "audit.jsonl"), "--browser-bridge", "--bridge", bridge, "--bridge-host", join(work, "host", "deskhand-browser-host"), "--allow", "Chrome", "--allow-sites", "127.0.0.1", "--allow-private-network"], { stdio: ["ignore", "ignore", "pipe"] });
+const daemon = spawn(deskhand, ["daemon", "--socket", sock, "--audit", join(work, "audit.jsonl"), "--browser-bridge", "--bridge", bridge, "--bridge-host", join(work, "host", hostName), "--allow", "Chrome", "--allow-sites", "127.0.0.1", "--allow-private-network"], { stdio: ["ignore", "ignore", "pipe"] });
 let daemonErr = "";
 daemon.stderr.on("data", (d) => { daemonErr += d; });
 cleanups.push(() => daemon.kill("SIGKILL"));
-for (let i = 0; i < 50 && !existsSync(sock); i++) await delay(100);
+await daemonUp(daemon, sock, existsSync, delay);
 
 // ---- the browser: headless, its own profile, nothing of the person's ----
 const browser = spawn(chrome, [
   "--headless=new", `--user-data-dir=${profile}`, `--load-extension=${extDir}`, `--disable-extensions-except=${extDir}`,
   "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--use-mock-keychain", "about:blank",
-], { env: { ...process.env, DESKHAND_BRIDGE: bridge }, stdio: "ignore", detached: true });
-cleanups.push(() => { try { process.kill(-browser.pid, "SIGKILL"); } catch {} });
+], { env: { ...process.env, DESKHAND_BRIDGE: bridge }, stdio: "ignore", detached: !isWin, windowsHide: true });
+cleanups.push(() => { killTree(browser.pid); });
 const version = spawnSync(chrome, ["--version"], { encoding: "utf8" }).stdout.trim();
 
 // ---- DevTools, to look at the real page ----

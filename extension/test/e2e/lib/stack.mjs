@@ -4,18 +4,23 @@
 //   - the browser is Chrome for Testing (Playwright's cache, DESKHAND_CHROME, or `playwright install chromium`), never Chrome, Zen or
 //     Firefox, always `--headless=new` (no window, nothing takes the front), with a `--user-data-dir` under the work directory;
 //   - the native-messaging manifest is written into that profile's `NativeMessagingHosts` and the host copied into the work directory
-//     (`deskhand browser install --dir --host-dir`), never into a real browser's directory;
+//     (`deskhand browser install --dir --host-dir`), never into a real browser's directory. On Windows a browser reads the registry, not
+//     that directory, so the run writes exactly one key, HKCU\Software\Chromium\NativeMessagingHosts\dev.deskhand.engine (the one
+//     Playwright's Chrome for Testing reads: not Chrome's, Edge's or Firefox's), behind a guard that records and backs up what was
+//     there and puts it back when the run ends, however it ends (lib/registry.mjs);
 //   - every process gets HOME (and the XDG directories) of the work directory, so nothing can fall back to the real home;
 //   - the pages are served on 127.0.0.1 / localhost only.
 // Exports `createStack(opts)`; see run.mjs for how a run uses it.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync, copyFileSync, appendFileSync, chmodSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync, writeFileSync, copyFileSync, appendFileSync, chmodSync } from "node:fs";
 import http from "node:http";
 import { homedir, tmpdir, platform } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { registryGuard } from "./registry.mjs";
+import { killTree, pidsMatching } from "./procs.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const e2eDir = resolve(here, "..");
@@ -24,12 +29,19 @@ export const SKIP = 77;
 export const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- finding what to run ----
+/** Does something exist at `p`, a socket included? On Windows a Unix socket is a reparse point `existsSync` cannot follow, so it says no. */
+const present = (p) => { try { lstatSync(p); return true; } catch { return false; } };
 const exe = (p) => (existsSync(p) ? p : null);
+const isWin = platform() === "win32";
+/** The one registry key a Windows run writes. */
+export const NMH_KEY = "HKCU\\Software\\Chromium\\NativeMessagingHosts\\dev.deskhand.engine";
+/** The built binary of this platform: `deskhand-browser-host` or `deskhand-browser-host.exe`. */
+export const hostName = isWin ? "deskhand-browser-host.exe" : "deskhand-browser-host";
 
 /** Chrome for Testing: DESKHAND_CHROME, else Playwright's cache (the full browser, not the headless shell: that one has no extensions). */
 export function findChrome() {
   if (process.env.DESKHAND_CHROME) return exe(process.env.DESKHAND_CHROME);
-  const caches = [process.env.PLAYWRIGHT_BROWSERS_PATH, join(homedir(), "Library/Caches/ms-playwright"), join(homedir(), ".cache/ms-playwright")].filter(Boolean);
+  const caches = [process.env.PLAYWRIGHT_BROWSERS_PATH, join(homedir(), "Library/Caches/ms-playwright"), join(homedir(), ".cache/ms-playwright"), isWin && process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "ms-playwright") : null].filter(Boolean);
   for (const base of caches) {
     if (!existsSync(base)) continue;
     const dirs = readdirSync(base).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
@@ -38,7 +50,7 @@ export function findChrome() {
         "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
         "chrome-mac/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
         "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-        "chrome-linux64/chrome", "chrome-linux/chrome",
+        "chrome-linux64/chrome", "chrome-linux/chrome", "chrome-win64/chrome.exe", "chrome-win/chrome.exe",
       ]) { const p = exe(join(base, d, sub)); if (p) return p; }
     }
   }
@@ -53,15 +65,28 @@ export function findDeskhand() {
 
 /** Why this machine cannot run the chain, or null. */
 export function unsupported() {
-  if (platform() !== "darwin" && platform() !== "linux") return `needs macOS or Linux (this is ${platform()})`;
+  if (!["darwin", "linux", "win32"].includes(platform())) return `needs macOS, Linux or Windows (this is ${platform()})`;
+  if (isWin && !findSh()) return "needs `sh` (Git for Windows) to run extension/build.sh";
   if (typeof WebSocket === "undefined") return "needs Node with a global WebSocket (Node 22)";
   if (!findChrome()) return "no Chrome for Testing: `npx playwright install chromium`, or set DESKHAND_CHROME";
   if (!findDeskhand()) return "no built deskhand: `cargo build -p deskhand-cli`, or set DESKHAND_BIN";
   return null;
 }
 
-// a unix socket path must fit in about 100 bytes: a long TMPDIR would break the bridge
-const shortTmp = () => (tmpdir().length > 40 ? "/tmp" : tmpdir());
+/** `sh` for extension/build.sh: on Windows the one on PATH, else the one Git for Windows ships. */
+export function findSh() {
+  if (!isWin) return "sh";
+  const onPath = spawnSync("where", ["sh"], { encoding: "utf8", windowsHide: true });
+  if (onPath.status === 0) return onPath.stdout.split(/\r?\n/)[0].trim();
+  for (const base of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs")]) {
+    const p = base && join(base, "Git", "bin", "sh.exe");
+    if (p && existsSync(p)) return p;
+  }
+  return null;
+}
+
+// a unix socket path must fit in about 100 bytes (107 on Windows): a long TMPDIR would break the bridge
+const shortTmp = () => (isWin ? tmpdir() : tmpdir().length > 40 ? "/tmp" : tmpdir());
 
 /**
  * Start the stack. Options: `artifacts` (a directory for logs and screens: it must be one the run owns, see run.mjs), `allowSites` (daemon
@@ -85,9 +110,10 @@ export async function createStack(opts) {
   const env = {
     ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"), XDG_DATA_HOME: join(home, ".local/share"),
     DESKHAND_BRIDGE: bridge,
-    TMPDIR: tmp, // the browser's own scratch folders (Linux: org.chromium.Chromium.*, left behind by a killed browser) go with the work directory
+    TMPDIR: tmp, TEMP: tmp, TMP: tmp, // the browser's own scratch folders (Linux: org.chromium.Chromium.*, left behind by a killed browser) go with the work directory
     DESKHAND_NO_INDICATOR: "1", // the on-screen "an app is being used" pill is a window: a test run shows none (macOS)
   };
+  if (isWin) { env.LOCALAPPDATA = join(home, "AppData/Local"); env.APPDATA = join(home, "AppData/Roaming"); for (const d of [env.LOCALAPPDATA, env.APPDATA]) mkdirSync(d, { recursive: true }); }
   delete env.DESKHAND_SOCKET; delete env.DESKHAND_AUDIT;
   const cleanups = [];
   const uploadDir = join(work, "upload");
@@ -105,7 +131,13 @@ export async function createStack(opts) {
     try { S.server?.closeAllConnections?.(); S.server?.close(); } catch {}
     await delay(300);
     try { if (existsSync(audit)) copyFileSync(audit, logFile("audit.jsonl")); } catch {}
-    if (!process.env.DESKHAND_E2E_KEEP) { try { rmSync(work, { recursive: true, force: true }); } catch {} }
+    // the registry is checked again before the work directory (which holds the key's backup) goes: if it is not as it was, the backup stays
+    const registryOk = !S.registry || S.registry.verify();
+    if (registryOk !== true && !registryOk.ok) {
+      log(`REGISTRY NOT RESTORED: ${registryOk.detail}. The backup, if there was one, is ${S.registry.backupFile}; nothing in ${work} was deleted.`);
+      S.registryFailed = true;
+    } else if (!process.env.DESKHAND_E2E_KEEP) { try { rmSync(work, { recursive: true, force: true }); } catch {} }
+    if (S.registry) { try { appendFileSync(logFile("registry.log"), `after: ${JSON.stringify(S.registry.verify())}\n`); } catch {} }
   };
   opts.register?.(S);
   try {
@@ -125,25 +157,39 @@ export async function createStack(opts) {
     S.localhostUrl = (path) => `http://localhost:${S.port}${path}`; // another origin of the same server
 
     // ---- the extension and the native host manifest, both inside the work directory ----
-    let r = spawnSync("sh", [join(repoRoot, "extension/build.sh"), "chrome", extDir], { encoding: "utf8", env });
+    let r = spawnSync(findSh(), [join(repoRoot, "extension/build.sh").replaceAll("\\", "/"), "chrome", extDir.replaceAll("\\", "/")], { encoding: "utf8", env, windowsHide: true });
     if (r.status !== 0) throw new Error("extension build failed: " + (r.stderr || r.stdout));
-    r = spawnSync(deskhand, ["browser", "install", "--browser", "chrome", "--dir", join(profile, "NativeMessagingHosts"), "--host-dir", hostDir], { encoding: "utf8", env });
+    // Windows: the browser reads the registry. One key, the one Chrome for Testing reads (`--browser chromium`), behind the guard: what was
+    // there is recorded and backed up first, and put back by the first of: the end of this run, a failed start, a signal, the process exiting.
+    if (isWin) {
+      const guard = registryGuard(NMH_KEY, { backupDir: work });
+      S.registry = guard;
+      writeFileSync(logFile("registry.log"), `before: ${NMH_KEY} ${guard.existedBefore ? "existed (backed up to " + guard.backupFile + ")" : guard.stale ? "was a leftover of a killed run (removed afterwards)" : "did not exist"}\n`);
+      const restore = () => { const v = guard.restore(); try { appendFileSync(logFile("registry.log"), `restore: ${JSON.stringify(v)}\n`); } catch {} return v; };
+      S.restoreRegistry = restore;
+      cleanups.push(restore);
+      process.once("exit", () => { guard.restore(); }); // a crash of this process: synchronous, so it runs here too
+    }
+    r = spawnSync(deskhand, ["browser", "install", "--browser", isWin ? "chromium" : "chrome", "--dir", join(profile, "NativeMessagingHosts"), "--host-dir", hostDir], { encoding: "utf8", env, windowsHide: true });
     if (r.status !== 0) throw new Error("cannot write the native host manifest: " + (r.stderr || r.stdout));
     S.hostManifest = readFileSync(join(profile, "NativeMessagingHosts/dev.deskhand.engine.json"), "utf8");
     writeFileSync(logFile("native-host-manifest.json"), S.hostManifest);
 
     // ---- the daemon (can be killed and started again: that is a test) ----
-    const daemonArgs = ["daemon", "--socket", sock, "--audit", audit, "--browser-bridge", "--bridge", bridge, "--bridge-host", join(hostDir, "deskhand-browser-host"),
+    const daemonArgs = ["daemon", "--socket", sock, "--audit", audit, "--browser-bridge", "--bridge", bridge, "--bridge-host", join(hostDir, hostName),
       "--allow", "Chrome", "--allow-sites", opts.allowSites ?? "127.0.0.1,localhost", "--allow-private-network", "--upload-dirs", uploadDir];
     S.daemonErr = "";
     S.startDaemon = async () => {
       appendFileSync(logFile("daemon.log"), `\n--- daemon start ${new Date().toISOString()}: ${daemonArgs.join(" ")}\n`);
+      const from = S.daemonErr.length;
       const d = spawn(deskhand, daemonArgs, { stdio: ["ignore", "ignore", "pipe"], env });
       d.stderr.on("data", (c) => { S.daemonErr += c; appendFileSync(logFile("daemon.log"), c); });
       S.daemon = d;
       S.daemonExit = new Promise((res) => d.once("exit", res));
-      for (let i = 0; i < 100 && !existsSync(sock); i++) await delay(100);
-      if (!existsSync(sock)) throw new Error("the daemon did not start: " + S.daemonErr.slice(-600));
+      // ready when the daemon says its bridge is listening (printed after the main socket): on Windows `stat` cannot see an AF_UNIX socket at all
+      const ready = () => /browser bridge listening/.test(S.daemonErr.slice(from));
+      for (let i = 0; i < 100 && !ready(); i++) await delay(100);
+      if (!ready()) throw new Error("the daemon did not start: " + S.daemonErr.slice(-600));
       return d;
     };
     S.killDaemon = async (signal = "SIGKILL") => { const d = S.daemon; d.kill(signal); await S.daemonExit; };
@@ -161,9 +207,9 @@ export async function createStack(opts) {
        "--window-size=1280,1024", "--disable-gpu", "--disable-dev-shm-usage", ...(sandboxOff ? ["--no-sandbox"] : []), "about:blank",
     ];
     writeFileSync(logFile("browser.log"), `${version}\n${chrome} ${flags.join(" ")}\n\n`);
-    const browser = spawn(chrome, flags, { env, stdio: ["ignore", "ignore", "pipe"], detached: true });
+    const browser = spawn(chrome, flags, { env, stdio: ["ignore", "ignore", "pipe"], detached: !isWin, windowsHide: true });
     S.browser = browser;
-    cleanups.push(() => { try { process.kill(-browser.pid, "SIGKILL"); } catch { try { browser.kill("SIGKILL"); } catch {} } });
+    cleanups.push(() => { killTree(browser.pid); try { browser.kill("SIGKILL"); } catch {} });
     let browserErr = "";
     browser.stderr.on("data", (c) => { browserErr += c; appendFileSync(logFile("browser.log"), c); });
     const wsUrl = await new Promise((res) => {
@@ -296,7 +342,7 @@ export async function createStack(opts) {
       while (performance.now() - t0 < ms) { const r = await S.tool("browser_tabs", {}, 10_000); if (!r.error) return Math.round(performance.now() - t0); await delay(300); }
       return null;
     };
-    S.hostPids = () => spawnSync("pgrep", ["-f", hostDir], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number).filter((p) => p !== S.daemon?.pid);
+    S.hostPids = () => pidsMatching(hostDir, hostName).filter((p) => p !== S.daemon?.pid);
     S.audit = () => (existsSync(audit) ? readFileSync(audit, "utf8") : "");
 
     await S.startMcp();

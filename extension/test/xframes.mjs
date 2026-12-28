@@ -90,7 +90,7 @@ for (let waited = 0; waited < 15000; waited += 100) {
 const agent = readFileSync(resolve(here, "../content.js"), "utf8");
 // the service worker's own probe, from its source (it is serialised into each frame, so it has no closure to lose)
 const bg = readFileSync(resolve(here, "../background.js"), "utf8");
-const probeSrc = /function probeFrame\(\) \{[\s\S]*?\n\}\n/.exec(bg)?.[0];
+const probeSrc = /function probeFrame\(\) \{[\s\S]*?\r?\n\}\r?\n/.exec(bg)?.[0];
 if (!probeSrc) { console.log("FAIL probeFrame not found in background.js"); process.exit(1); }
 
 const frameBy = (pred) => frames.find((f, i) => i > 0 && pred(f));
