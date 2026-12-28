@@ -793,3 +793,173 @@ Still open (manual checks for the owner):
 2. Pass 2 and the pointer check, with the person at the keyboard: `scripts/live-check.sh --only R1.2,R4.3,R1.3`.
 3. R2.5 from a cold start (after a reboot, so Vision is not warm) to see the `ocr` retry run live: `--only R2.5 --rerun`.
 4. `type_secret` into a real app's password field behind the front app (not only the kit's own field), from a keychain item.
+
+## Live pass on Windows, 27 Dec 2026 (real desktop, headless browser checks; the real-browser chain is BLOCKED, see below)
+
+Machine: Windows 11 Pro 10.0.26300 x64, 8 CPUs, a person's everyday desktop session (T3 Code in front). rustc 1.100.0, cargo 1.100.0, Node 26.13.1, Python 3.12.10, git 2.56.1.windows.1, Playwright 1.66.1 Chromium 161.0.8219.4 (cache `%LOCALAPPDATA%\ms-playwright`). Repo: `origin/main` at 9d47ea7 (0.13.1), fresh clone, `cargo ... -j 4`, no whole-workspace run. No browser or profile of the person's was started, and no real native-messaging registration was read or written (that is why several rows below are not run). WSL: `wsl -l -v` says no distribution is installed, so the Linux pass was not run.
+
+`deskhand doctor` (release build):
+```
+[ok] ui automation: connected
+[ok] applications visible: 2: NVIDIA Overlay, T3 Code (Nightly)
+[ok] focus detection: active window belongs to T3 Code (Nightly)
+[ok] focus watch: a steal is seen by reading the foreground window every 15 ms while an action runs and for 1.5 s after (one read 48 us); the front is handed back with SetForegroundWindow only, which Windows refuses unless deskhand is allowed to take the foreground (foreground lock), in which case the result says `could not hand the front back` and no other method is tried; never while you are using the keyboard or mouse
+```
+
+| Item | Result | Command and raw numbers |
+|---|---|---|
+| Build | PASS | `cargo build --release -p deskhand-cli -j 4`: 3m 43s |
+| Real-Chrome browser e2e (`extension/test/e2e/run.mjs`, 10 scenarios), reconnect R6.6, batch fill R6.9, dropdowns live R6.7, keys R6.8, xframes-live, stable ids and upload live R6.10, site policy live | NOT RUN (BLOCKED) | Two reasons. (1) `extension/test/e2e/lib/stack.mjs` `unsupported()` returns "needs macOS or Linux" and the harness uses `sh`, `pgrep`, `SIGSTOP`, `process.kill(-pid)`, `/tmp` and a Unix browser lookup. (2) On Windows Chrome finds the native host only through the registry, and `deskhand browser install` writes `HKCU\Software\<browser>\NativeMessagingHosts` even with `--dir` (`crates/browser/src/install.rs`). The owner's rule is to stop rather than write that key. Needs a decision: allow a harness-owned `HKCU\Software\Chromium\NativeMessagingHosts\dev.deskhand.engine` (what Playwright's Chromium reads, not the person's Chrome, Edge or Firefox), removed afterwards, plus a Windows port of the harness. |
+| Firefox (`firefox.mjs`, expect 29 of 29) | SKIPPED | `node extension/test/firefox.mjs F:\nonexistent\firefox.exe`: `skipped: win32 is not supported (Firefox on Windows reads a registry key, which this test does not write)`, exit 77. No Firefox was downloaded. |
+| `firefox-safety.mjs` | FAIL (test portability) | Two `FAIL` lines for the Linux and macOS directory lists, then `EPERM: operation not permitted, symlink` (no symlink right for an unelevated user). Not a product bug; the script is not Windows-portable. |
+| Page agent in a real headless Chromium, `DESKHAND_CHROMIUM=<chrome-headless-shell 161>`: `run.mjs` | PASS | 462 ok, 0 fail |
+| `captcha.mjs` (CAPTCHA detector fixtures) | PASS | 30 ok |
+| `dropdowns.mjs` (R6.7 page-agent side) | PASS | 79 ok (2000 and 8000 react-select options read in 12 to 15 ms) |
+| `shadow.mjs` (R6.2, R6.3) | PASS | 66 ok |
+| `background.mjs` (service worker against a fake chrome) | PASS | 396 ok |
+| `id.mjs` | PASS | 2 ok |
+| `xframes.mjs` (cross-origin frames, fixtures) | FAIL on a CRLF checkout, PASS after the fix | `FAIL probeFrame not found in background.js`. Git for Windows' `core.autocrlf=true` checks the extension out as CRLF and `xframes.mjs:93` matches `\n` only. After the fix (PR 43) and a fresh checkout: 32 ok. |
+| `package.mjs` | SKIPPED | exit 77, "needs POSIX sh, zip, and unzip" (the script skips on win32). `cargo test` reports this as a passing test. |
+| `cargo test -p deskhand-browser -j 4 -- --skip install_writes_only_our_manifest` | PASS, with one test skipped on purpose | 108 + 16 + 6 + 8 + 19 + 3 + 11 + 139 = 310 passed. The 6 `extension_js` tests passed by skipping (no browser named); rerun with `DESKHAND_CHROMIUM` and `DESKHAND_REQUIRE_CHROMIUM=1`: 5 passed, 1 failed (the CRLF bug above). |
+| `cargo test -p deskhand-cli --test browser_e2e -j 4` (daemon on the Windows AF_UNIX socket, native host over pipes in binary mode, bridge secret, peer refusal, a fake extension) | PASS | 8 passed, 2 skipped on purpose (they write the real registry; see below). After PR 42: 10 of 10. |
+| Native host relay and daemon socket on Windows | PASS (fake extension, no browser) | The `browser_e2e` rows above drive the real `deskhand-browser-host.exe` through native-messaging frames on stdin and stdout and the real daemon bridge. Not tested here: CRLF and long paths through a real browser. |
+| `browser_upload_file` with a Windows path, `--upload-dirs`, site policy with Windows file and URL forms | NOT RUN LIVE | Unit tests in `crates/browser` pass; `site.rs` covers backslash hosts (`http:\\\\example.com/`), `upload.rs` has one `cfg(windows)` branch. No live run (needs the real-browser chain). |
+| `ci\windows-uia-test.ps1` (WinForms fixture, events, threads, OCR, list fixture) | PASS for 32 functional checks; FAIL for one timing guard | Run twice. Both times `FAIL n=300: cached at least 1.6x faster`: 1.54x then 1.57x (100 rows 1.47x and 1.54x, 1,000 rows 1.80x, 5,000 rows 1.91x and 1.90x; CI runners gave 2.21x to 2.92x). The focus hand-back was refused by the foreground lock, reported as `RestoreFailed`, as expected on a real desktop. Windows.Media.Ocr read a drawn picture and the fixture window. |
+| `ci\windows-uia-toolkits.ps1 winforms` | PASS | 57 ok, `ALL [winforms] CHECKS PASSED`, 24 s (includes the R2.2 dialog scoping steps) |
+| `ci\windows-uia-toolkits.ps1 wpf` | SKIPPED | `No .NET SDKs were found`; would need `winget install Microsoft.DotNet.SDK.*`, not installed without asking |
+| `winui` | SKIPPED | needs the .NET SDK and a Windows App SDK download; ask first |
+
+### Bugs found
+
+1. **The install tests overwrite and delete the person's real browser registrations on Windows.** `deskhand browser install` and `uninstall` write and delete `HKCU\Software\{Google\Chrome,Chromium,Mozilla}\NativeMessagingHosts\dev.deskhand.engine` even with `--dir`. A unit test in `install.rs` and two tests in `crates/cli/tests/browser_e2e.rs` (Chrome and Firefox) did that, so `cargo test -p deskhand-cli` clobbered the key. Fix: `DESKHAND_NMH_REGISTRY_ROOT` plus a throwaway key in the tests. PR 42, branch `fix/browser-install-registry-isolation` (red commit 52c7b00, fix 5b802f4).
+2. **CRLF checkout breaks `xframes.mjs`** (and would break `sh` scripts on Linux). PR 43, branch `fix/windows-crlf-checkout`. CI wiring of its `eol.mjs` check was left out because the push token has no `workflow` scope.
+3. **Cache timing guard too tight on a real desktop** (n=300 gives 1.54x and 1.57x against 1.6x). Not changed; a finding for the owner to decide (loosen, or treat as CI-only).
+4. Test-portability findings (no fix): `firefox-safety.mjs` needs symlinks and POSIX directory names; the e2e harness has no Windows support.
+
+### What ran where
+
+Real Windows desktop: the three `ci\windows-uia*` scripts and `doctor` (real UI Automation, real foreground lock). Headless fixtures only: every browser row (a headless Chromium shell on 127.0.0.1 fixtures, a fake extension speaking native messaging to the real host and daemon). Nothing ran in a real, signed-in browser, and no Firefox ran.
+
+## Live pass on WSL Linux, 27 Dec 2026: NOT RUN
+
+`wsl -l -v`: "Windows Subsystem for Linux has no installed distributions." Nothing was installed. To run it: `wsl --install -d Ubuntu` (owner's call), then in the distro `sudo apt install build-essential nodejs npm` (Node 22 or later for the global WebSocket) and `npx playwright@1.66.1 install --with-deps chromium`, clone into `~/deskhand-mcp` (not `/mnt/f`), then the `browser-e2e` CI steps (`node extension/test/e2e/run.mjs`, `cleanup-check.mjs`) and `node extension/test/firefox.mjs <throwaway firefox>`.
+
+## Live pass on Windows, round 2, 27 Dec 2026 (real desktop; headless Chrome for Testing through the real extension, native host and daemon)
+
+Same machine as the round above (Windows 11 Pro 10.0.26300 x64, 8 CPUs, the person's everyday desktop; rustc 1.100.1, Node 26.13.1, Python 3.12.10). Round 1 could not run the browser end to end on Windows for two reasons: the harness refused `win32`, and Chrome finds a native host only through the registry. This round ported the harness (branch `test/windows-browser-e2e`, stacked on PR 42, PR 43 and the `--upload-dirs` fix) and ran it, with the person's explicit approval for exactly one registry key. `origin/main` was 0.13.2 (2da07b0); PRs 42, 43, 44 and 47 were all still open drafts.
+
+**The one registry key.** `HKCU\Software\Chromium\NativeMessagingHosts\dev.deskhand.engine`, the key Playwright's Chrome for Testing reads (`deskhand browser install --browser chromium`, no override needed: it is exactly what the command writes). It is not Chrome's, Edge's, Firefox's or Mozilla's. `extension/test/e2e/lib/registry.mjs` records whether the key exists before the write (it did not, on every run below), backs it up with `reg export` if it does, and puts everything back on every way out: the run's cleanup, a failed start, a signal, the process exiting. It refuses any other key (`registry-check.mjs`, 17 checks, on a throwaway key). After every run below `reg query` said the key was not found, and each run's `registry.log` says `before: ... did not exist`, `restore: {"ok":true}`, `after: {"ok":true}`. `cleanup-check.mjs` also proves it on a start forced to fail, both with no key and with a pre-existing key of the person's (it is back with its value).
+
+| Item | Result | Command and raw numbers |
+|---|---|---|
+| Build | PASS | `cargo build -p deskhand-cli --locked -j 4` (debug), 1m 09s |
+| `registry-check.mjs` (the guard, on a throwaway key) | PASS | 17 of 17 |
+| `cleanup-check.mjs` (a failed start leaves nothing: no work folder, no process, the registry key as found) | PASS | 10 of 10 (7 harness + 3 Windows registry checks) |
+| Browser e2e, `node extension/test/e2e/run.mjs`, Chrome for Testing 161.0.8219.4 from Playwright's cache, `--headless=new`, throwaway profile, 127.0.0.1 fixtures | **PASS, 184 of 184** | 12 scenarios, 467 tool calls, 127 s, stack up in 320 to 340 ms. The 11 shared scenarios alone: 104 of 104, 324 tool calls, 95 s. |
+| read-search (R6.3, R6.12) | PASS | 9 of 9 |
+| fill-batch (R6.3, R6.9) | PASS | 9 of 9 |
+| dropdowns (R6.7) | PASS | 8 of 8 |
+| captcha (R6.11) | PASS | 15 of 15 |
+| wait-shadow (R6.2, R6.3) | PASS | 13 of 13 |
+| frames (R6.2) | PASS | 9 of 9 |
+| keys (R6.8, debugger switch on: masks, caret keys, five date types, secrets refused) | PASS | 10 of 10 |
+| stable-ids-upload (R6.10, a real `browser_upload_file`) | PASS | 8 of 8 |
+| dialogs-errors (R6.3) | PASS | 10 of 10 |
+| reconnect (R6.6: daemon SIGKILLed and restarted on the same sockets, a quiet link, a stopped service worker) | PASS | 8 of 8. Quiet link: judged silent 7.7 to 8.0 s after the host was suspended (`NtSuspendProcess`), a call then failed in 5 ms saying it reconnects, through a new host in about 20 s. |
+| cleanup (the options page's Clean up, B11) | PASS | 5 of 5 |
+| windows-paths (new, win32 only; below) | PASS after one product fix | 80 of 80 (first run: 75 of 80, three of the five were the bug below) |
+| `xframes-live.mjs` (cross-origin frames, real extension) | PASS | 12 of 12 |
+| `reconnect.mjs` (R6.6, live script) | PASS | 4 of 4 |
+| `dropdowns-live.mjs` (R6.7, live script) | PASS | 12 of 12 |
+| `batch-fill.mjs` (R6.9, live script) | PASS | 14 of 14 |
+| `stable-ids.mjs` (R6.10, live script) | PASS | 14 of 14 |
+| `gates-live.mjs` | SKIPPED on Windows | Left macOS only: the daemon refuses `--secrets-file` on Windows (`a secrets file is refused here: its mode cannot be checked as 0600`), which the script needs. Ported then reverted. |
+| Firefox, `extension/test/firefox.mjs` | SKIPPED | `skipped: win32 is not supported (Firefox on Windows reads a registry key, which this test does not write)`, exit 77. See "What the person would have to approve" below. |
+| `ci\windows-uia-toolkits.ps1 wpf` | functional PASS, timing guard FAIL | 52 `ok`, `ALL [wpf] CHECKS PASSED` (checks took 16 s, dumps in `toolkit-dumps\wpf\`); then the R5.3 guard "cached at least 1.15x faster" failed at every size: 0.96x, 1.08x, 1.03x, 1.05x (CI runner: 1.37x to 1.64x). Calls are as on CI: 23 cached against 206 uncached. |
+| `ci\windows-uia-toolkits.ps1 winui` | functional PASS, timing guard FAIL | 52 `ok`, `ALL [winui] CHECKS PASSED` (11 s). Guard failed at 100, 1,000 and 5,000 rows: 1.14x, 1.10x, 1.15x (300 rows: 1.15x, passed on rounding); CI 1.66x. Calls 21 against 180, as on CI. |
+| `ci\windows-uia-test.ps1` (debug build, nothing else running) | PASS | exit 0, 36 `ok`, 0 `FAIL`, 277 s, `ALL WINDOWS CHECKS PASSED`. Cache benchmark (WinForms list fixture): 100 rows 1.46x, **300 rows 1.66x** (floor 1.6x; round 1: 1.54x and 1.57x), 1,000 rows 1.84x, 5,000 rows 1.97x; calls 32 against 634 / 1,034 / 2,434 / 10,434. The focus hand-back was refused by the foreground lock (`RestoreFailed`), as on a real desktop. Round 1's `the append did not steal focus` failure did not repeat. |
+
+### windows-paths: what the new Windows-only scenario covers (80 checks)
+
+`browser_upload_file` through the real extension and daemon, with `--upload-dirs` on the fixture folder, each refusal checked in the real page (nothing attached):
+- Allowed, attaches `resume.txt` (7): drive letter and backslashes; forward slashes; lower-case drive letter; the whole path in capitals; a verbatim `\\?\C:\...` path; doubled separators and a `.` component; and `resume.txt::$DATA` (the same file, inside the folder: it attaches `resume.txt` and nothing else).
+- `invalid_input` (9): `..` out of the folder, `..` that comes back in, a relative path, a rooted path with no drive, `C:resume.txt`, an empty string, a control character, a folder, the same file twice in two spellings.
+- `policy_blocked` (13): UNC through the admin share (`\\localhost\C$\...`, `\\127.0.0.1\C$\...`, `//localhost/C$/...`), verbatim UNC, a device path `\\.\C:\...`, a named pipe, a volume GUID path, a file outside the folder, a folder that only shares the name prefix, a missing file outside (same answer as one that exists), key and environment files (`id_rsa`, `.env`), a junction (`mklink /J`) inside the folder that leads out.
+- Refused, nothing attached, any code (5): an alternate data stream (`resume.txt:evil`), the reserved names `NUL`, `COM1` and `CON.txt`, a trailing dot and space after a file outside; and `not_found` (1) for a missing file inside the folder.
+- `--upload-dirs` on the command line (10): refused: the drive root, `C:\Users`, the home folder, **`C:\Windows`, Program Files and a `\\localhost\C$\Users` share (these three started a daemon before the fix below)**, a relative folder, a missing folder, a file; accepted: forward slashes with a lower-case drive letter.
+- Site policy with Windows file and URL forms (35): 18 forms refused and no tab goes there (`file:///C:/Windows/win.ini` in six spellings, `file://localhost/C:/...`, `file:///C|/...`, `file:C:\...`, `file://127.0.0.1/c$/...`, `\\localhost\c$\...`, `C:\Windows\win.ini`, `view-source:file:///...`, `javascript:`, `data:`, `chrome://version`, `about:version`, `blob:`); 12 backslash, userinfo, fragment, query, ideographic full stop and full-width digit tricks with `evil.test`, where whatever the policy answers no tab ever ended up on a host other than 127.0.0.1 or localhost (refused: `http://evil.test\@127.0.0.1:PORT/`, `http:\\evil.test\@...`, the fragment and query forms, `127.0.0.1.evil.test`, `127.0.0.1:PORT@evil.test`, the full-width digits and the full stop; allowed because Chrome itself reads the host as 127.0.0.1: `http://evil.test%5C@127.0.0.1:PORT/` and `http://127.0.0.1:PORT\@evil.test/`, where the fixture server saw the request for the path `/@evil.test/page`); 4 spellings of the allowed host (`LOCALHOST`, `localhost.`, a query with a drive path; `http:\\127.0.0.1:PORT\page` is refused as not a full URL). The fixture server never saw a request for a refused `file:` URL; the audit log still verified.
+
+### Bugs found
+
+1. **`--upload-dirs C:\Windows` (and Program Files, ProgramData, a share) was accepted on Windows.** `system_folder()` only knew Unix paths, and `\\localhost\C$\Users` names `C:\Users` without tripping the breadth check, which compares paths and not shares. Uploads from a share are refused per file anyway, so nothing leaked; the startup check was wrong. Fix, test first: branch `fix/upload-dirs-windows-system-folders` (red commit accb677, fix 6a50676, clippy 55b332a), draft PR.
+2. **PR 43's `extension/** text eol=lf` rule made git treat the icons, store images and the signed `.xpi` files as text.** `git hash-object` of `icon-16.png` gave `92b46ed` filtered and `0188494` raw; a commit would have rewritten bytes inside them, the signed add-on included. `eol.mjs` now checks it (red 94e8adb) and `.gitattributes` marks them `binary` (fix fe3c7a1); pushed to PR 43's branch.
+3. **The harness's own registry guard restored twice, and the second restore deleted what the first had put back** (a run restores from its cleanup and again from its `exit` handler, by when the backup folder is gone). Found by the pre-existing-key check in `cleanup-check.mjs`; red test and fix are in `test/windows-browser-e2e`.
+4. **Chrome on Windows starts a native host through `cmd.exe /d /s /c "host.exe" ...`**, so a process list by command line shows two processes per host (the harness' quiet-link check counts the host by image name).
+5. **Cache timing guards on a real desktop.** WPF and WinUI (guard 1.15x) fail at 0.96x to 1.15x on this desktop, against 1.37x to 1.66x on the CI runner, with the call counts equal to CI's. The per-call wall time here is about 250 ms of finding the app among the person's windows (`find=236 ms read=52 ms` in the trace), which is the same for cached and uncached reads and hides the saving. The `windows-uia-test.ps1` floor (1.6x at 300 rows) passed this time at 1.66x and failed in round 1 at 1.54x and 1.57x: it depends on what else is open. Not changed; a decision for the owner (loosen, or treat the wall-clock guards as CI-only on a person's own desktop).
+6. **A stale registration that is not from this round:** `HKCU\Software\Mozilla\NativeMessagingHosts\dev.deskhand.engine` exists and points at `C:\Users\<user>\AppData\Local\Temp\dh-bro-install-15332\dev.deskhand.engine.json`, a folder that no longer exists. It is the kind of key the install tests wrote before PR 42 (a leftover, dated before this round); it was read (read-only) and **not touched**, because only the Chromium key was approved. It points nowhere, so a Firefox that has the deskhand add-on would fail to start the host. To remove it: `reg delete "HKCU\Software\Mozilla\NativeMessagingHosts\dev.deskhand.engine" /f`.
+7. Test portability, unchanged from round 1: `package.mjs` skips on win32; `firefox-safety.mjs` needs symlinks and POSIX directory names.
+
+### What the person would have to approve for Firefox on Windows
+
+Firefox reads native-messaging hosts on Windows only from the registry (`HKCU\Software\Mozilla\NativeMessagingHosts\dev.deskhand.engine`, or HKLM), a key shared with the person's own Firefox: there is no profile folder, flag or environment variable that moves it. So the test cannot be isolated the way Chrome for Testing's Chromium key is. To run it: (1) approve writing and then removing that one key, with the same guard (`registryGuard` accepts any `HKCU\...\NativeMessagingHosts\dev.deskhand.engine`; the stale key in item 6 would be backed up and restored, or deleted first at the person's choice); (2) approve a portable Firefox ZIP or MSI extracted to a throwaway folder (never the installed Firefox, never the person's profile) and passed by path; (3) a Windows port of `firefox.mjs` and `firefox-home.mjs` (the Windows host plan, `.exe`, `taskkill`). None of this was done; no Firefox was downloaded on Windows.
+
+### What was installed on Windows
+
+- **.NET SDK 8.0.428** (with the .NET 8.0.34 runtimes: NETCore.App, AspNetCore.App, WindowsDesktop.App), **per user**, in `%LOCALAPPDATA%\Microsoft\dotnet` (714 MB), by Microsoft's `dotnet-install.ps1 -Channel 8.0 -NoPath`. `winget install Microsoft.DotNet.SDK.8` was tried first and stopped at a UAC consent prompt that cannot be answered from here (the installer is machine-wide); that attempt was cancelled and installed nothing. The version is the one the fixtures need: `net8.0-windows` (WPF) and `net8.0-windows10.0.19041.0` (WinUI). Nothing was added to PATH or the registry; the runs set `DOTNET_ROOT` and `PATH` for their own process only. The machine's own `dotnet` host (10.0.15 runtimes, no SDK) is unchanged.
+- **NuGet packages** for the fixtures, in `%USERPROFILE%\.nuget\packages` (667 MB in all): `Microsoft.WindowsAppSDK` 1.6.250108002, `Microsoft.Windows.SDK.BuildTools` 10.0.26100.1742, `Microsoft.Web.WebView2`, `Microsoft.Windows.SDK.NET.Ref`, and the `win-x64` runtime packs of NETCore.App, AspNetCore.App and WindowsDesktop.App.
+- Nothing else: Playwright's Chromium 161.0.8219.4 was already in `%LOCALAPPDATA%\ms-playwright` from round 1.
+
+### What ran where
+
+Real Windows desktop: the three `ci\windows-uia*` scripts and their fixtures (real UI Automation, real foreground lock). Headless, against fixtures on 127.0.0.1: every browser row (Chrome for Testing 161.0.8219.4 with a throwaway `--user-data-dir`, the extension loaded from a build in the work folder, the native host Chrome started, a private daemon, `deskhand mcp` over stdio). Nothing ran in a real, signed-in browser; the person's Chrome, Edge and Firefox were not started, and their registrations and profiles were not touched (the only key written was the Chromium one above). Nothing took the front.
+
+## Live pass on Linux (WSL Ubuntu), 27 Dec 2026
+
+`wsl --install -d Ubuntu --no-launch` (WSL 3.0.5.0, kernel 6.18.58.1, WSLg 1.0.79): no UAC prompt, no reboot. Ubuntu 26.04.1 LTS, 8 CPUs, 7.8 GB. As user `dh` (passwordless sudo, made for this), with `appendWindowsPath=false` so no Windows tool can be picked up. `apt`: build-essential, pkg-config, libssl-dev, curl, git, ca-certificates, xz-utils, bzip2, unzip, zip, python3; later (for the AT-SPI script) at-spi2-core, dbus-x11, xvfb, x11-utils, openbox, python3-gi, gir1.2-gtk-3.0, gir1.2-atspi-2.0, libatk-adaptor, tesseract-ocr. Node v22.24.0 from nodejs.org (tarball checked against its `SHASUMS256.txt`), rustc/cargo 1.101.0 from rustup (minimal profile). The repo was cloned into `~/deskhand-mcp` on the distro's own ext4 (not `/mnt/f`) and checked out at `test/windows-browser-e2e` (890d9aa); `cargo build -p deskhand-cli --locked -j 4`: 53 s.
+
+| Item | Result | Command and raw numbers |
+|---|---|---|
+| Playwright Chromium | PASS | `npx --yes playwright@1.66.1 install --with-deps chromium`: Chrome for Testing 161.0.8219.4 (the same build as on Windows), 41 s |
+| Browser e2e, `DESKHAND_REQUIRE_E2E=1 node extension/test/e2e/run.mjs` | **PASS, 104 of 104** on the second run; first run **103 of 104** | 11 scenarios (windows-paths skipped: win32 only), 323 tool calls, 93 s both times. The one failure, `wait-shadow: a selector that never matches times out as a report`, was `3843 ms for a 600 ms wait` against a bound of 3,000 ms; three reruns of the scenario alone passed (10 to 11 s), the next full run passed. A timing bound that a busy VM can miss, not a product failure. |
+| `cleanup-check.mjs` | PASS | 7 of 7 |
+| `registry-check.mjs` | SKIPPED (exit 77, Windows only) | |
+| `firefox-safety.mjs` | PASS | all `ok` |
+| `firefox.mjs` against Firefox 162.0.2 (release), `DESKHAND_REQUIRE_FIREFOX=1` | **PASS, 29 of 29** | 64 s. Tarball from `download.mozilla.org`, checked against `archive.mozilla.org/.../SHA512SUMS` (the checksum file itself is not GPG-verified here). Unpacked into `~/ff-release`; never installed. |
+| `firefox.mjs` against Firefox 153.9.0esr | **PASS, 29 of 29** | 63 s, same checks on the ESR tarball |
+| `firefox.mjs ... --xpi extension/signed/deskhand-firefox-0.13.2.xpi` (PR 47's branch `test/firefox-signed-xpi`, 48ffdb2), release and ESR | **PASS, 29 of 29** each | the published, signed add-on; the `.xpi` files are intact in a Linux checkout (86,728 bytes for 0.13.2) |
+| `ci/linux-atspi-test.sh`, in `dbus-run-session -- xvfb-run -a` (a private bus and a private Xvfb with openbox; never WSLg) | **FAIL (37 ok, 1 FAIL), twice** | Read first: it kills only its own children and writes nothing outside the repo. The one failure is the R5.2 `focus_live` test, `front is None`: doctor says `[ok] focus watch: X11, but the active window cannot be read (no window manager that publishes _NET_ACTIVE_WINDOW ...)`. A probe in the same kind of session: openbox 3.6.1 (Ubuntu 26.04) lists `_NET_ACTIVE_WINDOW` as supported but never sets it for the GTK fixture's window, so the X side of the focus watch cannot see the front while AT-SPI can (`focus detection: active window belongs to deskhand-fixture`). CI runs Ubuntu 24.04. Not diagnosed further. Note the scratch session inherited WSLg's `XDG_RUNTIME_DIR` (`/mnt/wslg/runtime-dir`), which dbus warned is world-writable; a private runtime dir would have been cleaner. |
+
+What ran where: a WSL2 VM, headless (Chrome for Testing and Firefox with throwaway profiles, Xvfb for the AT-SPI script), fixtures on 127.0.0.1. No WSLg window was opened, and nothing of the Windows desktop was touched from inside WSL.
+
+## Live pass on Windows, round 3: `firefox.mjs` on Windows, 27 Dec 2026
+
+First run of `extension/test/firefox.mjs` on Windows. Firefox on Windows finds a native-messaging host only through the registry, so the run needs the one key the owner approved for this: the default value of `HKCU\Software\Mozilla\NativeMessagingHosts\dev.deskhand.engine`, which already existed (the leftover pointing at `C:\Users\<user>\AppData\Local\Temp\dh-bro-install-15332\dev.deskhand.engine.json`, a folder that is gone). Code: PR 51 (`test/firefox-windows-registry`, head `0ed3b40`), stacked on PR 49 (`test/windows-browser-e2e`, which already contains 42, 43 and 48) and PR 47 (`--xpi`). Nothing had merged since round 2 (`main` still `2da07b0`).
+
+**This is headless Firefox with a throwaway `--profile` and `--no-remote`, started by the test, against fixtures on 127.0.0.1. It is not the owner's signed-in browser, their profiles or their installed Firefox, none of which was started or opened (no `firefox` or `zen` process of theirs was running, and none was started).**
+
+| Item | Result | Command and raw numbers |
+|---|---|---|
+| Portable Firefox, release | downloaded and unpacked, not installed | `Firefox Setup 162.0.2.exe` from `archive.mozilla.org/pub/firefox/releases/162.0.2/win64/en-US/` (97,443,160 bytes), SHA-512 `c6c45593...bdbc` equal to the line in the release's `SHA512SUMS` (the checksum file itself is not GPG-verified). Mozilla publishes no Windows zip, so the installer was **not run**: `tar.exe -xf` (Windows' bsdtar reads the 7z payload; no 7-Zip needed) gave `core\firefox.exe`, file version 162.0.2 |
+| Portable Firefox, ESR | same | `Firefox Setup 153.9.0esr.exe` (90,174,512 bytes), SHA-512 `e3c23b35...e18a` equal to `SHA512SUMS`, extracted the same way, 153.9.0 |
+| Unit checks for the Windows plan, `node extension/test/firefox-windows.mjs` | **PASS, 71 of 71** (also on Linux Node 22.24 in WSL, as part of `firefox-safety.mjs`: 118 `ok`, exit 0) | an in-memory `reg`; four mutations of the code (no parking after the install, a restore that never imports, a loosened key check, an unchecked backup import) are each caught |
+| `firefox-cleanup-check.mjs`, on the real key | **PASS, 11 of 11** | a start that fails after the key is armed (`node.exe` as the "browser") leaves the key byte for byte as it was; a run killed with `taskkill /F` while armed leaves the key pointing into its own work directory (shown), and the next run says `recovered after a killed earlier run`, writes nothing before that, and the key is identical again and the dead folder gone |
+| `firefox.mjs` on Firefox 162.0.2 (release), plain | **PASS, 29 of 29** | `node extension/test/firefox.mjs <portable>\core\firefox.exe` with `DESKHAND_BIN` = the debug build, `DESKHAND_REQUIRE_FIREFOX=1`; 66 s; 4 of the 29 confirm a Chrome-only feature is refused as `unsupported` |
+| same, release, `--xpi extension/signed/deskhand-firefox-0.13.2.xpi` | **PASS, 29 of 29** | 65 s. The package is Mozilla-signed (`META-INF/mozilla.rsa`, `cose.sig`), 86,728 bytes (the same size as on Linux: git on Windows did not rewrite it), id `deskhand-bridge@deskhand.dev`, version 0.13.2; the run prints `extension: the signed package ...` and does not build from source |
+| ESR 153.9.0esr, plain | **PASS, 29 of 29** | 68 s |
+| ESR 153.9.0esr, `--xpi` | **PASS, 29 of 29** | 69 s |
+
+The four runs above were each done twice: once on `da3ba96` and once on the final `0ed3b40` (which only adds two log lines), 29 of 29 every time.
+
+**The registry, proved with `reg query` and `reg export` from outside the test, after every run (and after the cleanup check):** the default value was exactly the original (`...\dh-bro-install-15332\dev.deskhand.engine.json`), `reg export` of the key had the same SHA-256 as the export taken before anything ran (`22387475...4A81`, also the file the owner asked for, `mozilla-key-backup.reg`), `HKCU\Software\Chromium|Google\Chrome|Microsoft\Edge\NativeMessagingHosts\dev.deskhand.engine` were all absent, no `dhff-` folder was left in `%TEMP%` and no process was left from the portable Firefox folders or a work directory. The `HKCU\Software\Mozilla\NativeMessagingHosts` subtree is byte-identical to its baseline export. In each run the test's own value was in the key for 64.0, 64.0, 66.2 and 67.7 s (printed by the run: from just before the browser is started to after it is stopped). Between the install, which writes the key itself on Windows, and the browser start, the key is put straight back and stays as the owner had it. **While a run is going a Firefox the owner starts would see this run's key: run it when no everyday Firefox or Zen is open, one run at a time.**
+
+**What the Windows differences turned out to be:** the native host is started by Firefox through the registry key (the check `the browser started this test's own native host` passes with the host in the work folder, so Firefox read the manifest this run wrote and not the old leftover); the bridge and daemon sockets are AF_UNIX files in the work folder (`stat` cannot see one on Windows, so readiness is the daemon's `browser bridge listening` line), not named pipes; no CRLF problem in the native-messaging framing, the MCP stdio or the BiDi sockets (the host speaks length-prefixed binary and passed all 29); the CRLF seen were `firefox.exe --version` (`\r\n`), `reg` output and `.reg` files (UTF-16LE, CRLF), all handled. Unix-only code in `firefox.mjs` that had to change: `sh` for the extension build (Git for Windows' `sh`), `pgrep`, `SIGSTOP`/`SIGKILL` on the host, `process.kill(-pid)` for the browser, `target/debug/deskhand` without `.exe`, `/tmp`.
+
+**What Firefox itself writes, not the test:** every launch of a Firefox on Windows adds bookkeeping under `HKCU\Software\Mozilla\Firefox`, keyed by the install path. Compared with an export taken before my first launch, after about ten launches of the two portable copies (release and ESR): 0 lines removed, 44 added, in five keys, all under `Mozilla\Firefox\`: `Default Browser Agent`, `DllPrefetchExperiment`, `PreXULSkeletonUISettings`, `Installer\D909C170601E25FE` and `Installer\DCE90003968FC1C5`, as values named `<scratch>\ff\x-release\core...` and `<scratch>\ff\x-esr\core...` (`AppLastRunTime`, `Launcher`, `Browser`, `Image`, `Blocklist`, `Telemetry`, ...). They are harmless but they are the owner's registry, so they were **not** deleted (the approval covers one key only); removing those two path-keyed sets of values and the two `Installer\...` keys is the owner's decision. Starting any portable Firefox does this; it is not avoidable from the test.
+
+### Gaps and things not done
+
+- `firefox-safety.mjs` still cannot run on Windows (it needs symlinks, which need Developer Mode or elevation here, and POSIX directory names): its first two checks `FAIL` on Windows on path separators, then it stops at `symlinkSync` with `EPERM`. Unchanged; PR 51 puts the Windows checks in `firefox-windows.mjs`, which runs everywhere.
+- Not run: Zen, a real signed-in browser, HKLM, an installed Firefox, a headed (non-headless) run, a second run in parallel (it would fight over the one key; not supported).
+- `deskhand browser install --browser firefox` always writes the registry value on Windows, even with `--dir` (there is no flag to skip it), which is why the test parks the key at once and arms it later.
+
+Cleanup done: the downloaded installers and extracted copies stay in the scratch folder (outside the repos) for later runs; nothing was installed; no scheduled task, service or file association was made.
