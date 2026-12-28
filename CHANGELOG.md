@@ -8,6 +8,8 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+- **CI: fewer failures and a faster run** (CI and tests only; no engine change). The failures of the last 60 runs were timing races, not bugs: the page-agent speed check (200 ms bound, measured at 203 and 217 ms) is now a best of three against 500 ms; the browser end-to-end Clean up check waits for the options page to finish loading before it clicks; the shadow-root fill re-reads once if the page changed between the read and the fill. Steps that drive a real window, browser or clock retry once through `ci/retry.mjs` and say so in the run; Rust tests use a nextest `ci` profile with two retries that names every flaky test. Speed: no debug info in the CI build, six tests at a time, and the longest tests start first.
+
 ## [0.13.3] - 2026-12-28
 
 - **npm launcher: installs `deskhand-browser-host` next to `deskhand`** (launcher and docs; no engine change). 0.13.2 unpacked only `deskhand`, so `deskhand browser install` from an npm install failed with "cannot copy the host binary". The launcher now finds and checks both files (SHA-256 of the zip, then the Apple Team ID signature of each) before it installs either, and puts `deskhand` in place last. A zip without the host installs nothing. The README, quick start and npm README no longer say the package is unreleased, and the unsupported-platform message points at the README's build-from-source section.

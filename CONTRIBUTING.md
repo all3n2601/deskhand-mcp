@@ -82,6 +82,12 @@ The plan these rules serve is [docs/roadmap.md](docs/roadmap.md).
 | `sdk/python`, `sdk/typescript`, `npm/` | client SDKs and the npm launcher |
 | `docs/`, `scripts/`, `packaging/`, `docker/` | the docs (also built into the site), release and CI scripts, Homebrew and winget packaging, the sandbox image |
 
+### CI: retries, flaky tests and speed
+
+- **A flaky test is reported, not hidden.** CI runs the Rust tests with `cargo nextest run --profile ci` ([`.config/nextest.toml`](.config/nextest.toml)): a test that fails and then passes on a retry is listed as `FLAKY` in the job's log and still passes; one that fails every attempt fails the job. The steps that drive a real window, browser or clock go through `node ci/retry.mjs 2 <command>`, which retries once and writes a "Flaky step" warning and a line in the job summary when it had to. If you see either, fix the race; do not raise the retry count.
+- **Timing checks use a best-of-three and a wide bound**, not one reading against a tight limit: a shared runner is sometimes twice as slow as your machine (two real failures came from a 200 ms bound measured at 203 and 217 ms).
+- **Speed settings and why they are there.** The CI build has no debug info (`CARGO_PROFILE_DEV_DEBUG=0`: 29% less build CPU, 38% smaller target folder); the Rust tests run six at a time (`test-threads = 6`: the suite mostly waits, so one per core left the cores idle; 162 s became 79 s on a 14-core Mac); and the longest tests are listed with a priority so they start first. Raising the optimisation level of the test build was measured and rejected: 4 times the build CPU for about 7% less test time.
+
 ## Build and release status
 
 Every change is built and tested on macOS, Linux and Windows before it merges, and `main` is protected: a pull request, a linear history and passing checks. The checks a change has to pass are listed in [CONTRIBUTING.md](CONTRIBUTING.md); how a release is cut is in [docs/releasing.md](docs/releasing.md).

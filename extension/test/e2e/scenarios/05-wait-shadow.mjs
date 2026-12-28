@@ -45,11 +45,18 @@ export async function run(c) {
   });
   await check("the wait reaches into an open shadow root that fills in late (1100 ms after load), and the form list then has its field", async () => {
     await c.navigate("/e2e/wait.html");
-    const f = await tool("browser_form_snapshot", { wait_for_selector: "#holder", wait_timeout_ms: 5000 });
+    let f = await tool("browser_form_snapshot", { wait_for_selector: "#holder", wait_timeout_ms: 5000 });
     assert(!f.error && /readiness: met: "#holder" matches 1 visible element/.test(f.text), f.text);
     assert(/text "Card holder"/.test(f.text), f.text);
-    const id = f.text.split("\n").find((l) => l.includes('"Card holder"'))?.split(" ")[0];
-    const fill = await tool("browser_fill", { id, text: "Ada Lovelace" });
+    const idOf = (t) => t.split("\n").find((l) => l.includes('"Card holder"'))?.split(" ")[0];
+    let fill = await tool("browser_fill", { id: idOf(f.text), text: "Ada Lovelace" });
+    // the fixture's last timer (1300 ms after load) changes the page, so on a slow machine the id from the read above is
+    // already stale at the fill: that is the engine refusing correctly, not a failure. Read again (the page has settled) and fill.
+    if (fill.error && /id is stale/.test(fill.text)) {
+      f = await tool("browser_form_snapshot");
+      assert(!f.error && /text "Card holder"/.test(f.text), f.text);
+      fill = await tool("browser_fill", { id: idOf(f.text), text: "Ada Lovelace" });
+    }
     assert(!fill.error && /verified/.test(fill.text), fill.text);
     assert((await c.inPage(wait, `document.getElementById("card").shadowRoot.getElementById("holder").value`)) === "Ada Lovelace", "the field in the shadow root does not hold it");
   });
