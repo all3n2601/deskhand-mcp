@@ -9,11 +9,13 @@
 // Chrome for Testing comes from Playwright's cache (`npx playwright install chromium`); branded Chrome 137+ ignores --load-extension and is not used.
 // Logs, a transcript of every tool call, the audit log and screenshots go to extension/test/e2e/out/deskhand-e2e-out/ (or the same name inside
 // DESKHAND_E2E_ARTIFACTS): a folder the run owns, marked, and the only one it ever empties.
-// Exit 0 all passed, 1 something failed, 77 skipped (not macOS or Linux, no Chrome for Testing, no build, no Node WebSocket).
+// Exit 0 all passed, 1 something failed (or, on Windows, the one registry key could not be put back), 77 skipped (not macOS, Linux or Windows,
+// no Chrome for Testing, no build, no Node WebSocket). On Windows the run writes HKCU\Software\Chromium\NativeMessagingHosts\dev.deskhand.engine
+// (the key Chrome for Testing reads, nothing else) and puts it back at the end: see lib/registry.mjs and registry-check.mjs.
 // DESKHAND_REQUIRE_E2E=1 turns a skip into a failure (CI sets it).
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createStack, unsupported, SKIP, delay, e2eDir, repoRoot } from "./lib/stack.mjs";
 import { fixtureServer } from "./lib/fixtures.mjs";
 
@@ -54,7 +56,7 @@ const finish = async (code) => {
   finishing = true;
   try { writeFileSync(join(artifacts, "run.log"), out.join("\n") + "\n"); } catch {}
   try { await stack?.stop(code); } catch {}
-  process.exit(code);
+  process.exit(code || (stack?.registryFailed ? 1 : 0));
 };
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => finish(130));
 process.on("uncaughtException", (e) => { say("uncaught: " + (e?.stack ?? e)); finish(1); });
@@ -86,7 +88,8 @@ const tidy = (s) => String(s).replace(/\s+/g, " ").slice(0, 220);
 for (let i = 0; i < scenarioFiles.length; i++) {
   const name = names[i];
   if (only && !only.includes(name)) continue;
-  const mod = await import(join(e2eDir, "scenarios", scenarioFiles[i]));
+  const mod = await import(pathToFileURL(join(e2eDir, "scenarios", scenarioFiles[i])).href); // a file: URL: a bare `F:\\...` path is no module address on Windows
+  if (mod.platforms && !mod.platforms.includes(process.platform)) { say(`\n== ${name}: skipped, only for ${mod.platforms.join(", ")} (this is ${process.platform})`); continue; }
   say(`\n== ${name}: ${mod.title} [${mod.rows}]`);
   // a scenario starts with no tab of the agent's open: two tabs at one address would make "the page" ambiguous when it is looked at
   for (const l of (await stack.tool("browser_tabs")).text.split("\n")) {

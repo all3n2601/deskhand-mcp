@@ -88,6 +88,7 @@ impl UploadPolicy {
             if !raw.is_absolute() { return Err(format!("--upload-dirs: `{d}` is not an absolute path")); }
             let c = plain(raw.canonicalize().map_err(|e| format!("--upload-dirs: cannot use `{d}`: {e}"))?);
             if !c.is_dir() { return Err(format!("--upload-dirs: `{d}` is not a folder")); }
+            if off_this_machine(&c) { return Err(format!("--upload-dirs: `{d}` is on a network share or a device, which no upload may come from: name a folder on a drive of this machine")); }
             let depth = c.components().filter(|x| matches!(x, Component::Normal(_))).count();
             if depth == 0 || homes.iter().any(|h| *h == c || h.starts_with(&c)) {
                 return Err(format!("--upload-dirs: `{d}` is too broad (the root, a home folder or the folder above it): name a folder inside it, such as one only for files the agent may attach"));
@@ -151,7 +152,36 @@ impl UploadPolicy {
 fn system_folder(p: &Path) -> bool {
     const WHOLE: &[&str] = &["/etc", "/private/etc", "/usr", "/bin", "/sbin", "/System", "/Library", "/dev", "/proc", "/sys", "/root", "/boot", "/Applications"];
     const EXACT: &[&str] = &["/var", "/private", "/private/var", "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/Users", "/home", "/opt", "/Volumes"];
-    WHOLE.iter().any(|w| p.starts_with(w)) || EXACT.iter().any(|e| p == Path::new(e))
+    WHOLE.iter().any(|w| p.starts_with(w)) || EXACT.iter().any(|e| p == Path::new(e)) || windows_system_folder(p)
+}
+
+/// Windows: the folders of the system and of every program, on whatever drive they are and in any case. Inside `Windows`, `Program Files` and
+/// the other whole entries nothing is a folder for files the agent may attach; `Users` and `ProgramData` are refused as themselves (a folder
+/// made inside them is the person's own business).
+#[cfg(windows)]
+fn windows_system_folder(p: &Path) -> bool {
+    const WHOLE: &[&str] = &["windows", "program files", "program files (x86)", "$recycle.bin", "system volume information", "recovery", "perflogs"];
+    const EXACT: &[&str] = &["users", "programdata", "documents and settings"];
+    let mut names = p.components().filter_map(|c| match c { Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()), _ => None });
+    let first = names.next();
+    let rest = names.next();
+    if first.as_deref().is_some_and(|f| WHOLE.contains(&f)) || (first.as_deref().is_some_and(|f| EXACT.contains(&f)) && rest.is_none()) { return true; }
+    // the places the machine says they are, which need not be on `C:` or named in English
+    ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"].iter().filter_map(std::env::var_os).filter_map(|v| PathBuf::from(v).canonicalize().ok()).map(plain).any(|d| {
+        let exact_only = d.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("ProgramData"));
+        if exact_only { p == d } else { p.starts_with(&d) }
+    })
+}
+#[cfg(not(windows))]
+fn windows_system_folder(_: &Path) -> bool { false }
+
+/// Windows: is this path on a network share or a device (`\\host\share`, `\\?\UNC\...`, `\\.\...`), not on a drive of this machine? `check` never opens
+/// such a path, so a folder there could never supply a file; it is also the one place the breadth checks cannot see (`\\localhost\C$\Users` is `C:\Users`).
+fn off_this_machine(p: &Path) -> bool {
+    #[cfg(windows)]
+    { matches!(p.components().next(), Some(Component::Prefix(x)) if !matches!(x.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))) }
+    #[cfg(not(windows))]
+    { let _ = p; false }
 }
 
 /// Folders and files that hold keys, tokens, histories or a browser's own data, wherever they are. Compared without regard
@@ -314,6 +344,31 @@ mod tests {
         for d in ["/etc", "/usr/bin", "/tmp", "/var", "/private/tmp", "/System"] {
             if Path::new(d).exists() { assert!(UploadPolicy::new(&[d.to_string()]).is_err(), "{d}"); }
         }
+    }
+
+    /// The Windows counterpart of the Unix test above: Windows, Program Files, ProgramData and the system folders of a drive, on any drive and in
+    /// any case, and a network share (`\\localhost\C$\Users` names the same folder as `C:\Users`, which the breadth check never sees), are not
+    /// upload folders. Only real folders are named, so the failure is the policy's and not a missing path's.
+    #[cfg(windows)]
+    #[test]
+    fn windows_system_folders_and_network_shares_are_refused_as_upload_folders() {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| std::path::Path::new(v).is_dir());
+        let mut named: Vec<String> = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"].iter().filter_map(|k| env(k)).collect();
+        named.push(format!(r"{}\System32", env("SystemRoot").unwrap()));
+        let lower = named[0].to_lowercase();
+        named.push(lower); // the same folder in another case
+        for d in &named {
+            let e = UploadPolicy::new(std::slice::from_ref(d)).expect_err(&format!("{d} must not be an upload folder"));
+            assert!(e.contains("system folder"), "{d}: {e}");
+        }
+        let drive = env("SystemRoot").unwrap()[..1].to_string();
+        for share in [format!(r"\\localhost\{drive}$\Users"), format!(r"\\127.0.0.1\{drive}$\Windows")] {
+            // a share that cannot be opened is refused too, but for being unreachable: the point is that one that can be never gets in
+            let e = UploadPolicy::new(std::slice::from_ref(&share)).expect_err(&format!("{share} must not be an upload folder"));
+            assert!(e.contains("network share") || e.contains("cannot use"), "{share}: {e}");
+        }
+        let ok = scratch("windows-ok");
+        assert!(UploadPolicy::new(&[s(&ok)]).is_ok(), "a folder of the person's own is still fine");
     }
 
     #[test]

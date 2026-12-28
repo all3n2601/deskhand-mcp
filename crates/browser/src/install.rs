@@ -162,14 +162,19 @@ pub fn uninstall(browser: Browser, dir: &Path) -> Result<bool, String> {
 }
 
 /// `HKCU\Software\<browser>\NativeMessagingHosts\dev.deskhand.engine`.
+///
+/// `DESKHAND_NMH_REGISTRY_ROOT` replaces the leading `Software` (for example `Software\DeskhandTest-1234`), so that every key
+/// `install` and `uninstall` write or delete sits under a key of the caller's own and no browser reads it. The tests set it: without
+/// it they would overwrite and delete the registration of the Chrome and Firefox the person who runs them actually uses.
 #[cfg(windows)]
 fn registry_path(browser: Browser) -> String {
+    let base = std::env::var("DESKHAND_NMH_REGISTRY_ROOT").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| "Software".to_string());
     let root = match browser {
-        Browser::Chrome => r"Software\Google\Chrome\NativeMessagingHosts",
-        Browser::Chromium => r"Software\Chromium\NativeMessagingHosts",
-        Browser::Firefox => r"Software\Mozilla\NativeMessagingHosts",
+        Browser::Chrome => r"Google\Chrome\NativeMessagingHosts",
+        Browser::Chromium => r"Chromium\NativeMessagingHosts",
+        Browser::Firefox => r"Mozilla\NativeMessagingHosts",
     };
-    format!(r"{root}\{HOST_NAME}")
+    format!(r"{base}\{root}\{HOST_NAME}")
 }
 
 /// Point the browser's native-messaging key at `manifest_file`. The value is the
@@ -212,20 +217,44 @@ fn unregister_host(browser: Browser) -> Result<bool, String> {
 mod tests {
     use super::*;
 
-    /// Puts the Chrome native-messaging key back when the test is done.
+    /// Moves the registry root to a key of this test process's own for the life of the guard and deletes that whole key afterwards:
+    /// the real `HKCU\Software\Google\Chrome\NativeMessagingHosts` is neither read nor written.
     #[cfg(windows)]
-    struct RegistryRestore {
-        previous: Option<String>,
+    struct ThrowawayRegistry;
+
+    #[cfg(windows)]
+    impl ThrowawayRegistry {
+        fn new() -> Self {
+            std::env::set_var("DESKHAND_NMH_REGISTRY_ROOT", throwaway_registry_base());
+            ThrowawayRegistry
+        }
     }
 
     #[cfg(windows)]
-    impl Drop for RegistryRestore {
+    impl Drop for ThrowawayRegistry {
         fn drop(&mut self) {
-            match self.previous.take() {
-                Some(prev) => { let _ = register_host(Browser::Chrome, Path::new(&prev)); }
-                None => { let _ = unregister_host(Browser::Chrome); }
-            }
+            let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+            let _ = hkcu.delete_subkey_all(throwaway_registry_base());
         }
+    }
+
+    /// A registry key of this test process's own, never one a browser reads.
+    #[cfg(windows)]
+    fn throwaway_registry_base() -> String {
+        format!(r"Software\DeskhandTest-{}", std::process::id())
+    }
+
+    /// String only: no registry key is read or written. `DESKHAND_NMH_REGISTRY_ROOT` moves every key `install` and `uninstall`
+    /// touch off `HKCU\Software\Google\Chrome` (and Chromium, Mozilla), so a test, or a person trying the command out, cannot
+    /// overwrite or delete the registration of the browser they actually use.
+    #[cfg(windows)]
+    #[test]
+    fn the_native_messaging_registry_root_can_be_moved_off_the_real_keys() {
+        let base = throwaway_registry_base();
+        std::env::set_var("DESKHAND_NMH_REGISTRY_ROOT", &base);
+        assert_eq!(registry_path(Browser::Chrome), format!(r"{base}\Google\Chrome\NativeMessagingHosts\{HOST_NAME}"));
+        assert_eq!(registry_path(Browser::Chromium), format!(r"{base}\Chromium\NativeMessagingHosts\{HOST_NAME}"));
+        assert_eq!(registry_path(Browser::Firefox), format!(r"{base}\Mozilla\NativeMessagingHosts\{HOST_NAME}"));
     }
 
     fn tmpdir(name: &str) -> PathBuf {
@@ -262,9 +291,9 @@ mod tests {
         let other = dir.join("dev.deskhand.desktop.json");
         std::fs::write(&other, "someone else's host").unwrap();
         let host = std::env::current_exe().unwrap();
-        // install() writes the real HKCU key on Windows; put back whatever was there.
+        // install() writes an HKCU key on Windows: a throwaway one, not the one Chrome reads.
         #[cfg(windows)]
-        let _restore = RegistryRestore { previous: registered_host(Browser::Chrome) };
+        let _registry = ThrowawayRegistry::new();
         let file = install(Browser::Chrome, &host, &["id".to_string()], &dir).unwrap();
         assert_eq!(file.file_name().unwrap(), "dev.deskhand.engine.json");
         let m: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
