@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { validate } from "../lib/json-schema.mjs";
 import { rubyAvailable } from "../gen-package-manifests.mjs";
-import { pinnedSchemaProblems, wingetSchemaProblems, wingetDir, expectedPackFiles, FIXTURE_CHECKSUMS, SCHEMA_DIR, localizeFormula, localizeInstaller, realArtifact, isHashRefusal, WINGET_HASH_MISMATCH, WINGET_NO_PACKAGE_FOUND } from "../validate-packages.mjs";
+import { pinnedSchemaProblems, wingetSchemaProblems, wingetDir, expectedPackFiles, FIXTURE_CHECKSUMS, FIXTURE_VERSION, SCHEMA_DIR, localizeFormula, localizeInstaller, realArtifact, isHashRefusal, WINGET_HASH_MISMATCH, WINGET_NO_PACKAGE_FOUND } from "../validate-packages.mjs";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
@@ -26,7 +26,7 @@ const needRuby = ruby ? {} : { skip: "ruby is not installed (this check fails in
 const tmp = () => mkdtempSync(join(tmpdir(), "dh-valpkg-"));
 const cli = (args, env = {}) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { ...process.env, ...env }, timeout: 300_000 });
 const generateWinget = (out) => {
-  const r = spawnSync(process.execPath, [join(root, "scripts/gen-package-manifests.mjs"), "--checksums", FIXTURE_CHECKSUMS, "--out", out, "--allow-unsigned", "--only", "winget"], { encoding: "utf8" });
+  const r = spawnSync(process.execPath, [join(root, "scripts/gen-package-manifests.mjs"), "--checksums", FIXTURE_CHECKSUMS, "--version", FIXTURE_VERSION, "--out", out, "--allow-unsigned", "--only", "winget"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   return wingetDir(out, "0.0.1");
 };
@@ -160,7 +160,7 @@ test("a checksum folder the generator refuses makes gen fail (exit 1), not pass"
 // package-winget-install) ----
 const genOnly = (only) => {
   const out = tmp();
-  const r = spawnSync(process.execPath, [join(root, "scripts/gen-package-manifests.mjs"), "--checksums", FIXTURE_CHECKSUMS, "--out", out, "--allow-unsigned", "--only", only], { encoding: "utf8" });
+  const r = spawnSync(process.execPath, [join(root, "scripts/gen-package-manifests.mjs"), "--checksums", FIXTURE_CHECKSUMS, "--version", FIXTURE_VERSION, "--out", out, "--allow-unsigned", "--only", only], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   return out;
 };

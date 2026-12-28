@@ -41,6 +41,26 @@ jobs:
             exit 1
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      # The launcher downloads deskhand-<version>-macos.zip from the public release. A tag push starts this workflow
+      # while the release is still the draft the release workflow made, and a package that points at a 404 is worse
+      # than none (npm never lets a version number be used twice), so stop here until the release is published.
+      # Publish the release, then run this workflow by hand with the version.
+      - name: The GitHub release must be public and carry the signed macOS zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          json=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets)
+          if [ "$(jq -r '.isDraft or .isPrerelease' <<<"$json")" != false ]; then
+            echo "::error::release v$VERSION is a draft or a prerelease: publish it (not the UNSIGNED one) first, then run this workflow by hand with version $VERSION"
+            exit 1
+          fi
+          for want in "deskhand-$VERSION-macos.zip" "deskhand-$VERSION-macos.zip.sha256"; do
+            if ! jq -e --arg n "$want" '.assets | map(.name) | index($n)' <<<"$json" >/dev/null; then
+              echo "::error::release v$VERSION has no asset $want, which the launcher downloads"
+              exit 1
+            fi
+          done
       # The tagged source, also when dispatched by hand from the default branch.
       - uses: actions/checkout@v7
         with:

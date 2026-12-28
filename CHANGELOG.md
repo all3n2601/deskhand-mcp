@@ -8,6 +8,18 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-27
+
+- **npm launcher: downloads its binary on the first run, and `publish-mcp.yml` waits for a public release** (launcher and CI; no engine change). npm 11 skips a package's install scripts, so a published `deskhand-mcp` would have started with no binary and exited 127; `bin/deskhand.js` now fetches it when it is missing (same SHA-256 check, written to its place by rename, progress on stderr, `DESKHAND_BIN` and `DESKHAND_SKIP_DOWNLOAD` honoured; and the installer now also requires the unpacked binary to be signed by Apple Team `Y95S4NY8AF` (`codesign --verify --strict -R=...`), because the `.sha256` comes from the same release as the zip and so cannot say who made it: checked on the rehearsal's real notarized zip, which installs, and on a zip swapped together with a matching checksum, which is refused, an unsupported platform still the build-from-source message). `"private": true` is gone from `npm/package.json`, and `publish-mcp.yml` first checks that release `v<version>` is not a draft or prerelease and has `deskhand-<version>-macos.zip` and its `.sha256`, so a tag push no longer publishes a launcher that points at a 404. Five new launcher tests (the downloader is injected). **Not checked:** the Team ID is fixed in `npm/lib/targets.js` (change it with the certificate); the first-run download against the real published package and a real npm 11 `npx`, and the guard in a real run; both need a public release.
+
+## [0.13.1] - 2026-12-27
+
+- **Release: the `publish` and `publish-unsigned` jobs no longer skip themselves** (CI only, no product change). The tag run for v0.13.0 was green but made no draft release: both jobs had only the implicit `success()`, which is false when a job upstream was skipped (the signing jobs the chosen mode does not use). They now start with `!cancelled() && !failure()`, as `collect-assets` already did. **Not run:** the fix is untested until a tag runs it; the rehearsal stops before these jobs.
+
+- **CI: tests run in one pool and the fuzz targets run side by side** (CI only, no product change). The `test` job runs `cargo nextest run` (pinned 0.9.154) instead of `cargo test`, so test binaries no longer wait on each other (on the last run the macOS leg spent 374 s of its 500 s running binaries one at a time, the slowest being `schedule_e2e` at 70 s); doc tests still run, separately, and `deskhand-platform-macos` stays on `cargo test` (three of its tests find their own process by executable name, which nextest's one-process-per-test breaks). The `fuzz` job is a matrix with one leg per libFuzzer target (seven runs of 60 s in a row, 548 s, the slowest job of the workflow) and uploads one artifact per leg. **Not measured yet:** the new run times, and whether any test shares a port or folder with another binary now that binaries overlap.
+
+## [0.13.0] - 2026-12-27
+
 - **A logo, a fuller README and a site front page** (docs and site only; no product change). `docs/assets/` gains the logo (`logo.svg`, `logo-dark.svg`, `logo-mark.svg`) and a 1280x640 social preview image; the README banner carries the mark. The README now has status badges, a contents line, a connect-a-client section with the policy file and flags, browser setup, recipe, replay and SDK examples, and a table of the six workflows and when each runs. The docs site opens on a new `introduction` page (what it is, at a glance, where to start, what changed lately) and has a favicon and brand colours from `book-theme/` (copied into the build by `scripts/build-docs-site.mjs`; `docs-deploy` also runs when it changes). Checks: `scripts/test/docs-site.test.mjs` asserts the first page, the theme wiring, no remote loads in the CSS and no script in any logo.
 
 - **Docs site deploys from `main`; a clippy lint fixed** (CI and a test move; no product change). `docs-deploy.yml` publishes the mdBook site to GitHub Pages after a push to `main` that changes the docs (it was manual-only, so the site still showed the old server), and both jobs refuse any other ref; its test and `docs/site.md` say so. The unit-test module in `crates/platform-macos/src/indicator.rs` moves to the end of its parent module so `clippy::items_after_test_module` (Rust 1.101) stays quiet; the test still runs. **Not checked:** the deployed site has not been looked at.
@@ -276,7 +288,6 @@ Behaviour the compat tools had that the native tools do not. The audit is [docs/
 - Integration review of the merged trust, pointer, menu and dry-run branches: the risky-action gate now also covers pointer clicks (by element id and at a screen point) and menu choices, which bypassed it; `dry_run` forecasts the gate and a stop and counts against the read budget; a launch is re-checked against the session's own policy under the app's real name; `mcp --daemon --risky/--max-*/--clipboard` is refused instead of being silently ignored; text sent as a "key" is not written to the audit log; the Python and TypeScript SDKs know the `conflict`, `stopped`, `risky_blocked` and `rate_limited` codes. Pointer ends are judged at the element's centre point as well as by label, and the point gate fails closed. macOS `type_text` as key events waits up to 400 ms for the focus to show where Return or Tab sent it, re-reads it, and stops (saying how much was typed) at a password field or when it cannot tell; every line break is Return and other control characters are refused. After a reconnect only actions that name an element need a fresh read, a read refused by a budget says when to retry, and a dry run of `launch_app` no longer needs the app to be running.
 - The release signing step treats the build job's output as untrusted: strict version pattern, only the two expected binaries as plain Mach-O files, stale archives removed ([#31](https://github.com/all3n2601/deskhand/pull/31)).
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/commits/main
 
 ---
 
@@ -347,7 +358,10 @@ First release of Deskhand as its own project: published to npm as [`deskhand-mcp
 - **"Chrome's native host is not connected" while a host was still alive.** Chrome's extension opens one native host per registered name, and the bridge remembered only the newest connection, so dropping it reported no host even if the older one was connected. The bridge now tracks every live host and fails only the calls that were waiting on the one that dropped.
 - **A native host that hung before running.** A host Chrome launched from a binary under `~/Desktop`, `~/Documents` or `~/Downloads` could block in macOS's protected-folder check before `main`. `install-native-host` now copies the binary to `~/Library/Application Support/deskhand/deskhand` and the wrappers run the copy.
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.12.2...HEAD
+[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.2...HEAD
+[0.13.2]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.2
+[0.13.1]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.1
+[0.13.0]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.0
 [0.12.2]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.2
 [0.12.1]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.1
 [0.12.0]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.12.0
