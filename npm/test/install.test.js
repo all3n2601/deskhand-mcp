@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { install, binaryPath } = require('../lib/install');
+const { install, binaryPath, verifyDeveloperId } = require('../lib/install');
 const { sha256Hex } = require('../lib/checksum');
 const { assetName, assetUrl, targetFor } = require('../lib/targets');
 const { httpsGet } = require('../lib/download');
@@ -34,6 +34,9 @@ const fakeExtract = (zipFile, dir) => {
   fs.writeFileSync(path.join(dir, 'stage', 'deskhand'), '#!/bin/sh\necho fake deskhand\n');
 };
 
+/** The fake binary is not signed; signature checking has its own tests below. */
+const noVerify = () => {};
+
 const good = () => ({
   [assetUrl(VERSION, NAME)]: ZIP,
   [assetUrl(VERSION, `${NAME}.sha256`)]: `${sha256Hex(ZIP)}  ${NAME}\n`,
@@ -42,7 +45,7 @@ const good = () => ({
 test('installs the binary when the checksum matches', async () => {
   const root = tmp();
   const { download, asked } = release(good());
-  const bin = await install({ root, version: VERSION, platform: 'darwin', arch: 'arm64', download, extract: fakeExtract });
+  const bin = await install({ root, version: VERSION, platform: 'darwin', arch: 'arm64', download, extract: fakeExtract, verifySignature: noVerify });
   assert.equal(bin, binaryPath(root, 'darwin', 'arm64'));
   assert.ok(fs.statSync(bin).mode & 0o100, 'executable');
   assert.deepEqual(asked, [assetUrl(VERSION, NAME), assetUrl(VERSION, `${NAME}.sha256`)]);
@@ -64,7 +67,7 @@ test('REFUSES on a checksum mismatch: nothing is unpacked and no binary is left 
 
 test('an existing good binary survives a refused update', async () => {
   const root = tmp();
-  await install({ root, version: VERSION, platform: 'darwin', arch: 'arm64', download: release(good()).download, extract: fakeExtract });
+  await install({ root, version: VERSION, platform: 'darwin', arch: 'arm64', download: release(good()).download, extract: fakeExtract, verifySignature: noVerify });
   const bin = binaryPath(root, 'darwin', 'arm64');
   const before = fs.readFileSync(bin, 'utf8');
   const bad = good();
@@ -113,4 +116,29 @@ test('versions are X.Y.Z with an optional pre-release, nothing else', () => {
 
 test('the real downloader refuses plain http before it connects', async () => {
   await assert.rejects(httpsGet('http://example.com/x'), /non-HTTPS/);
+});
+
+test('a binary not signed by our team is refused after the checksum matched, and nothing is installed', async () => {
+  const root = tmp();
+  const refuse = () => { throw new Error('the binary is not signed by Apple Team Y95S4NY8AF'); };
+  await assert.rejects(
+    install({ root, version: VERSION, platform: 'darwin', arch: 'arm64', download: release(good()).download, extract: fakeExtract, verifySignature: refuse }),
+    /not signed by Apple Team/);
+  assert.equal(fs.existsSync(binaryPath(root, 'darwin', 'arm64')), false);
+});
+
+test('the signature check runs on the unpacked binary, for the platform being installed', async () => {
+  const seen = [];
+  await install({ root: tmp(), version: VERSION, platform: 'darwin', arch: 'arm64', download: release(good()).download, extract: fakeExtract,
+    verifySignature: (file, platform) => seen.push([path.basename(file), platform]) });
+  assert.deepEqual(seen, [['deskhand', 'darwin']]);
+});
+
+test('the real check refuses an unsigned file on macOS and does nothing elsewhere', (t) => {
+  const file = path.join(tmp(), 'deskhand');
+  fs.writeFileSync(file, '#!/bin/sh\n');
+  fs.chmodSync(file, 0o755);
+  assert.doesNotThrow(() => verifyDeveloperId(file, 'linux'));
+  if (process.platform !== 'darwin') return t.skip('codesign only exists on macOS');
+  assert.throws(() => verifyDeveloperId(file, 'darwin'), /not signed by Apple Team/);
 });

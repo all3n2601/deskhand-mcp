@@ -221,11 +221,11 @@ function stepNpm(ctx) {
     if (prob.length) fails.push(`${label}: ${prob.join("; ")}`);
     else lines.push(`launcher ${label}: ok`);
   };
-  // 1. No binary downloaded and no DESKHAND_BIN: the launcher says so and exits 127, printing nothing on stdout. Only macOS
+  // 1. No binary downloaded and no DESKHAND_BIN (DESKHAND_SKIP_DOWNLOAD=1: the launcher would otherwise fetch the real release once it is public): the launcher says so and exits 127, printing nothing on stdout. Only macOS
   // has a release binary (npm/lib/targets.js): there the text names the missing file and `npm rebuild deskhand-mcp`, on any
   // other platform it says there is no prebuilt binary and points at the source build.
   const supported = (() => { try { targetFor(process.platform, process.arch); return true; } catch { return false; } })();
-  expect(`without a binary exits 127 and says what to do (${supported ? "a supported platform" : `no release binary for ${process.platform}/${process.arch}`})`, launcher(["--version"]),
+  expect(`without a binary exits 127 and says what to do (${supported ? "a supported platform" : `no release binary for ${process.platform}/${process.arch}`})`, launcher(["--version"], { env: { DESKHAND_SKIP_DOWNLOAD: "1" } }),
     { code: 127, stdout: "", stderr: supported ? ["deskhand: no deskhand binary at", "npm rebuild deskhand-mcp", "DESKHAND_BIN"] : ["deskhand: no prebuilt deskhand for", "cargo build --release -p deskhand-cli"] });
   // 2-4. node stands in for the binary (the launcher only has to start it with the same arguments, stdio and exit code).
   const asNode = { env: { DESKHAND_BIN: process.execPath } };

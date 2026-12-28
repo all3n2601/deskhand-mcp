@@ -7,6 +7,6 @@
 - No runtime dependencies; tests: `npm test` (Node 18+, no network).
 - `server.json` is the MCP registry entry for this package.
 
-**Known blocker before publishing:** npm 11 and later skip a dependency's install scripts unless they are allowed, and this launcher downloads its binary in `postinstall`. On such an npm, install with `npm install -g deskhand-mcp --allow-scripts=deskhand`, or the launcher exits 127 with "no deskhand binary". Whether to download on first run instead is undecided (see [docs/packaging-validation.md](../docs/packaging-validation.md)).
+**npm 11 and later skip install scripts**, so the binary is fetched on the first run if the postinstall did not (progress on stderr, checked against the release's SHA-256, and required to be signed by Apple Team `Y95S4NY8AF` before it is installed). If that download fails, the launcher exits 127 and says why; `npm install -g deskhand-mcp --allow-scripts=deskhand-mcp` also fetches it at install time.
 
 Until it is published, build from source: see [docs/quickstart.md](../docs/quickstart.md).
