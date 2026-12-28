@@ -167,7 +167,7 @@ fn windows_system_folder(p: &Path) -> bool {
     let rest = names.next();
     if first.as_deref().is_some_and(|f| WHOLE.contains(&f)) || (first.as_deref().is_some_and(|f| EXACT.contains(&f)) && rest.is_none()) { return true; }
     // the places the machine says they are, which need not be on `C:` or named in English
-    ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"].iter().filter_map(|k| std::env::var_os(k)).filter_map(|v| PathBuf::from(v).canonicalize().ok()).map(plain).any(|d| {
+    ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"].iter().filter_map(std::env::var_os).filter_map(|v| PathBuf::from(v).canonicalize().ok()).map(plain).any(|d| {
         let exact_only = d.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("ProgramData"));
         if exact_only { p == d } else { p.starts_with(&d) }
     })
@@ -358,13 +358,13 @@ mod tests {
         let lower = named[0].to_lowercase();
         named.push(lower); // the same folder in another case
         for d in &named {
-            let e = UploadPolicy::new(&[d.clone()]).expect_err(&format!("{d} must not be an upload folder"));
+            let e = UploadPolicy::new(std::slice::from_ref(d)).expect_err(&format!("{d} must not be an upload folder"));
             assert!(e.contains("system folder"), "{d}: {e}");
         }
         let drive = env("SystemRoot").unwrap()[..1].to_string();
         for share in [format!(r"\\localhost\{drive}$\Users"), format!(r"\\127.0.0.1\{drive}$\Windows")] {
             // a share that cannot be opened is refused too, but for being unreachable: the point is that one that can be never gets in
-            let e = UploadPolicy::new(&[share.clone()]).expect_err(&format!("{share} must not be an upload folder"));
+            let e = UploadPolicy::new(std::slice::from_ref(&share)).expect_err(&format!("{share} must not be an upload folder"));
             assert!(e.contains("network share") || e.contains("cannot use"), "{share}: {e}");
         }
         let ok = scratch("windows-ok");
