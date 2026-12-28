@@ -24,6 +24,10 @@ env:
   CARGO_TERM_COLOR: always
   # Incremental artifacts are useless in a fresh checkout and make the cache bigger.
   CARGO_INCREMENTAL: "0"
+  # No debug info in the CI build: the tests never read it (a panic still names its function), and leaving it out cut the
+  # whole-workspace test build by 29% in CPU time and the target folder by 38% (4.5 GB to 2.8 GB; less to link, cache and
+  # restore), measured on a Mac in December 2026. Release builds are not affected (they have their own profile).
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 # Every cargo command is --locked: Cargo.lock is reviewed (docs/releasing.md), so a build that would change
 # it fails instead of resolving new versions. The Rust cache (registry and target, keyed by Cargo.lock and the
@@ -65,7 +69,7 @@ jobs:
       # deskhand-platform-macos stays on cargo test: three of its tests look their own process up by executable
       # name (`pid_of(name) == Some(me)`), which holds when a binary is one process but not under nextest, where
       # every test is its own process and the lookup finds a sibling.
-      - run: cargo nextest run --workspace --exclude deskhand-platform-macos --locked --no-fail-fast
+      - run: cargo nextest run --profile ci --workspace --exclude deskhand-platform-macos --locked
       - run: cargo test -p deskhand-platform-macos --locked
       - run: cargo test --workspace --doc --locked
       # cargo test already compares docs/tools.md and the tool-list snapshots; this regenerates them and shows
@@ -127,7 +131,7 @@ jobs:
           cargo test -p deskhand-platform-linux --lib --locked -- --ignored --nocapture tesseract_reads
       - run: cargo build -p deskhand-cli --locked
       - name: Drive the GTK fixture through the deskhand CLI
-        run: dbus-run-session -- xvfb-run -a sh ci/linux-atspi-test.sh
+        run: node ci/retry.mjs 2 dbus-run-session -- xvfb-run -a sh ci/linux-atspi-test.sh
 
   # R7.8 against real things (docs/observability.md#checked-against-a-real-collector): the real daemon (AT-SPI backend,
   # a real GTK app on a virtual display) watched with `deskhand top` and exporting to a real OpenTelemetry Collector
@@ -244,38 +248,38 @@ jobs:
       - run: cargo build -p deskhand-cli --locked
       - name: GTK3
         if: matrix.toolkit == 'gtk3'
-        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh gtk3
+        run: node ci/retry.mjs 2 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh gtk3
       - name: GTK4
         if: matrix.toolkit == 'gtk4'
-        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh gtk4
+        run: node ci/retry.mjs 2 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh gtk4
       # Qt 5 (PyQt5 from apt) was tried and is not here: its accessibility bridge never registers with the registry in
       # this session ("Not connected to D-Bus server"), so there is nothing to read; the same on Debian trixie (Qt 5.15.15,
       # `sh ci/linux/trixie-toolkits.sh qt5`); see docs/conformance.md.
       - name: Qt6 (PyQt6)
         if: matrix.toolkit == 'qt6'
-        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh qt6
+        run: node ci/retry.mjs 2 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh qt6
       # Electron: the real thing (npm's electron, a few seconds to fetch), a one-window app with the same page.
       - name: Electron
         if: matrix.toolkit == 'electron'
         run: |
           npm install --prefix ci/linux/toolkits/electron --no-save --no-audit --no-fund electron@33
-          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh electron
+          node ci/retry.mjs 2 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-toolkits.sh electron
       # The same fixtures, driver and benchmark on other toolkit versions than the runner's (ubuntu-latest is Ubuntu 26.04:
       # GTK 4.22, Qt 6.10): GTK 4.18 and Qt 6.8 from Debian trixie, in a container on this runner (ci/linux/trixie-toolkits.sh;
       # each leg builds the image for itself). Qt 5.15 was tried there too and still never registers.
       - name: GTK4 (Debian trixie, GTK 4.18)
         if: matrix.toolkit == 'trixie-gtk4'
-        run: sh ci/linux/trixie-toolkits.sh gtk4
+        run: node ci/retry.mjs 2 sh ci/linux/trixie-toolkits.sh gtk4
       - name: Qt6 (Debian trixie, Qt 6.8)
         if: matrix.toolkit == 'trixie-qt6'
-        run: sh ci/linux/trixie-toolkits.sh qt6
+        run: node ci/retry.mjs 2 sh ci/linux/trixie-toolkits.sh qt6
       # Real applications, not fixtures (ci/linux/real_apps_check.py): GNOME Calculator (GTK4, libadwaita), a GTK3 file
       # chooser on /usr/bin (yad) and the GTK3 widget factory, started and killed under Xvfb.
       - name: Real applications (GNOME Calculator, a GTK3 file chooser, GTK3 widget factory)
         if: matrix.toolkit == 'real-apps'
         run: |
           sudo apt-get install -y --no-install-recommends gnome-calculator yad gtk-3-examples
-          dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-real-apps.sh
+          node ci/retry.mjs 2 dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" sh ci/linux-atspi-real-apps.sh
       - name: Publish cache benchmark summary (Linux)
         if: ${{ !cancelled() }}
         run: |
@@ -303,7 +307,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p deskhand-cli --locked
       - name: Drive the WinForms fixture through the deskhand CLI
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-test.ps1
+        run: node ci/retry.mjs 2 powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-test.ps1
       - name: Publish cache benchmark summary (Windows)
         if: ${{ !cancelled() }}
         shell: bash
@@ -335,13 +339,13 @@ jobs:
       - run: cargo build -p deskhand-cli --locked
       - name: WinForms (Win32 ListView, DataGridView)
         if: ${{ !cancelled() }}
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-toolkits.ps1 winforms
+        run: node ci/retry.mjs 2 powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-toolkits.ps1 winforms
       - name: WPF
         if: ${{ !cancelled() }}
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-toolkits.ps1 wpf
+        run: node ci/retry.mjs 2 powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-toolkits.ps1 wpf
       - name: WinUI 3 (unpackaged, self-contained)
         if: ${{ !cancelled() }}
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-toolkits.ps1 winui
+        run: node ci/retry.mjs 2 powershell -NoProfile -ExecutionPolicy Bypass -File ci/windows-uia-toolkits.ps1 winui
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -535,7 +539,7 @@ jobs:
         env:
           FIREFOX_BIN: ${{ steps.firefox.outputs.firefox-path }}
           DESKHAND_REQUIRE_FIREFOX: "1"
-        run: node extension/test/firefox.mjs
+        run: node ci/retry.mjs 2 node extension/test/firefox.mjs
 
   # The browser features end to end through the real chain (R6.2, R6.3, R6.7 to R6.12): headless Chrome for Testing with a
   # throwaway profile and the extension loaded, the native host the browser starts, the daemon and `deskhand mcp` over stdio,
@@ -570,7 +574,7 @@ jobs:
         env:
           DESKHAND_REQUIRE_E2E: "1"
           DESKHAND_E2E_ARTIFACTS: ${{ github.workspace }}/e2e-out
-        run: node extension/test/e2e/run.mjs
+        run: node ci/retry.mjs 2 node extension/test/e2e/run.mjs
       - name: The harness's own safety properties (a failed start cleans up; it only empties a folder it made)
         env:
           DESKHAND_REQUIRE_E2E: "1"

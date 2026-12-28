@@ -17,7 +17,9 @@ export async function run(c) {
     const { result: { targetId } } = await c.cdp("Target.createTarget", { url: `chrome-extension://${c.extensionId}/options.html` });
     const { result: { sessionId } } = await c.cdp("Target.attachToTarget", { targetId, flatten: true });
     const ev = async (expression) => (await c.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)).result?.result?.value;
-    for (let i = 0; i < 50 && !(await ev(`!!document.getElementById("cleanup-run")`)); i++) await delay(100);
+    // the button exists as soon as it is parsed, but its click handler is attached by options.js, which runs just after: click
+    // only once the page has finished loading, or a slow machine clicks a button that does nothing yet (and the status stays empty)
+    for (let i = 0; i < 100 && !(await ev(`document.readyState === "complete" && !!document.getElementById("cleanup-run")`)); i++) await delay(100);
     await ev(`document.getElementById("cleanup-run").click(); true`);
     let text = "";
     for (let i = 0; i < 100 && !text; i++) { await delay(100); text = await ev(`document.getElementById("cleanup-status").textContent`); }

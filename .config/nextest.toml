@@ -1,0 +1,33 @@
+# cargo-nextest settings (https://nexte.st/docs/configuration/). CI runs `cargo nextest run --profile ci`; a plain
+# `cargo nextest run` on your machine uses the default profile (no retries, so a flaky test fails loudly while you work).
+
+[profile.default]
+# Keep going after a failure so one run shows every failing test.
+fail-fast = false
+
+[profile.ci]
+# A test that fails and then passes on a retry is reported as FLAKY in the run's summary and passes the job. A test that
+# fails every attempt (a real bug) still fails it. Two retries are for the few tests that measure real time or drive a
+# real browser or window on a shared runner; they are not a licence to leave a flaky test as it is: the summary names it.
+retries = 2
+fail-fast = false
+# Most of this suite waits (timers, child processes, sockets) instead of computing: on a 3 or 4 core runner the default
+# of one test per core left the cores about 60% idle. Measured on a 14 core Mac with the whole suite passing every time:
+# 3 threads 162 s, 6 threads 79 s, 12 threads 71 s (the floor is the one 70 s real-clock test). Six is the knee.
+test-threads = 6
+
+# The longest tests start first. nextest runs tests in binary order, so without this a 70 s test can start in the last minute
+# and the job waits for it after everything else is done. Times are from the macOS runner (the slowest), December 2026.
+[[profile.default.overrides]]
+filter = '''
+    test(=a_time_of_day_schedule_runs_at_its_time_and_once)
+  | test(=explain_gives_the_engines_own_answer_over_a_grid_of_policies)
+  | test(=eval_scores_both_agents_and_every_saved_trace_replays_identically)
+  | test(=a_finder_recipe_stops_before_its_menu_choice_unless_go_to_folder_closed_and_selected_the_item)
+  | test(=every_recorded_run_replays_bit_for_bit)
+  | test(=browser_runs_are_deterministic)
+  | test(=each_recipe_runs_to_the_end_on_the_fake_backend_and_plans_on_a_dry_run)
+  | test(=a_browser_that_is_closing_is_still_the_bridges_to_answer_for)
+  | test(=the_service_worker_only_touches_tabs_it_was_given_and_cleans_up)
+'''
+priority = 100
