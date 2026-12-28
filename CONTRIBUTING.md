@@ -65,3 +65,32 @@ We write our own code.
 - Third-party data (icons, fixtures) follows the same rule.
 
 The plan these rules serve is [docs/roadmap.md](docs/roadmap.md).
+
+## Repository layout
+
+| Crate | Role |
+| --- | --- |
+| `crates/core` | types, the `Platform` trait, `Policy`, `Engine` (policy, approvals, timing, focus-steal detection, metrics), an in-memory `FakePlatform` for tests |
+| `crates/platform-macos`, `platform-linux`, `platform-windows` | Accessibility (AX), AT-SPI and UI Automation backends |
+| `crates/rpc` | JSON-RPC over a private local socket: server and client |
+| `crates/mcp` | the MCP server: the one tool list |
+| `crates/browser`, `extension/` | the browser bridge and the Chrome/Firefox extension |
+| `crates/trace`, `crates/eval` | trace format, recorder and replayer; the deterministic task suite |
+| `crates/plugins`, `plugin-sdk`, `plugin-workflows`, `plugin-watchers` | plugin host, SDK and the two built-in plugins |
+| `crates/recipes`, `recipes/` | recipes and the built-in ones |
+| `crates/cli` | the `deskhand` command |
+| `sdk/python`, `sdk/typescript`, `npm/` | client SDKs and the npm launcher |
+| `docs/`, `scripts/`, `packaging/`, `docker/` | the docs (also built into the site), release and CI scripts, Homebrew and winget packaging, the sandbox image |
+
+## Build and release status
+
+Every change is built and tested on macOS, Linux and Windows before it merges, and `main` is protected: a pull request, a linear history and passing checks. The checks a change has to pass are listed in [CONTRIBUTING.md](CONTRIBUTING.md); how a release is cut is in [docs/releasing.md](docs/releasing.md).
+
+| Workflow | What it does | When it runs |
+| --- | --- | --- |
+| [`ci`](.github/workflows/ci.yml) | tests and clippy on three OSes; real Linux toolkits (GTK 3 and 4, Qt 6, Electron), WPF and WinUI on Windows, the extension in real Chrome and Firefox, the SDKs, packaging checks (Homebrew, winget, npm, extension), the registry entry, the docs site, `cargo-deny` and fuzzing | every push and pull request |
+| [`docs-deploy`](.github/workflows/docs-deploy.yml) | builds the [docs site](https://all3n2601.github.io/deskhand-mcp/) and publishes it to GitHub Pages | a push to `main` that changes the docs, or by hand |
+| [`prepare-release`](.github/workflows/prepare-release.yml) | bumps every version file, moves the changelog and opens the release pull request | by hand |
+| [`release`](.github/workflows/release.yml) | builds, signs and notarizes the macOS binary, has Mozilla sign the Firefox add-on and drafts the release | a pushed version tag, or by hand for a rehearsal |
+| [`publish-mcp`](.github/workflows/publish-mcp.yml) | publishes the npm package and the MCP Registry entry | started by `release` after it publishes the release, or by hand |
+| [`eval`](.github/workflows/eval.yml) | runs a model through the task suite (it costs money) | by hand |

@@ -6,7 +6,7 @@
 
 It reads apps through the accessibility tree, not screenshots, so the agent presses *the Save button* instead of guessing at pixels. Writes are read back and checked. Policy, approvals, a stop key and an audit log sit between the agent and your machine, and the model cannot turn any of them off. It is one Rust binary, `deskhand`, that speaks the [Model Context Protocol](https://modelcontextprotocol.io) over stdio, so Claude Code, Codex, Cursor and any other MCP client can use it.
 
-> **Status: early, version 0.0.1, not released.** There is no signed download and no npm package yet: today you [build it from source](quickstart.md). macOS is the platform with real-app evidence; Linux and Windows are built and tested in CI with fewer live checks. [Manual tests](manual-tests.md) says exactly what has and has not been run on a real machine.
+> **Status:** the signed, notarized macOS download and the npm package `deskhand-mcp` are released ([install](quickstart.md)); Linux and Windows are built and tested in CI and you build them from source. macOS is the platform with real-app evidence. [Manual tests](manual-tests.md) says exactly what has and has not been run on a real machine.
 
 ## At a glance
 
@@ -15,7 +15,7 @@ It reads apps through the accessibility tree, not screenshots, so the agent pres
 | **Tools** | 60, one list, about 51 KB ([reference](tools.md)) |
 | **Start to `initialize`** | about 5 ms; a 7 MB binary |
 | **Platforms** | macOS (Accessibility), Linux (AT-SPI), Windows (UI Automation) |
-| **Browsers** | Chrome through a small extension; Firefox and Zen written, with a Mozilla signing step in the release pipeline that has not run yet |
+| **Browsers** | Chrome (Web Store listing in review), Firefox and Zen (Mozilla-signed add-on on each release), through a small extension |
 | **Clients** | any MCP client over stdio; Python and TypeScript SDKs for the daemon |
 | **Licence** | Apache-2.0 |
 

@@ -2,9 +2,9 @@
 
 All notable changes to deskhand are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows [semantic versioning](docs/versioning.md) (crates, wire protocol and tool surface each have their own rules there).
 
-No version has been tagged yet: every crate is still `0.0.1` and the wire protocol stands at `0.14.0`. Everything merged so far is listed under **Unreleased**, rebuilt from the merged pull requests (#1 to #32, 16 to 17 Dec 2026) from their titles and descriptions, so it is a summary and not a commit log. The first tagged release is planned as `0.1.0` (see [docs/versioning.md](docs/versioning.md)).
+The wire protocol stands at `0.14.0`; releases are listed below, newest first. Entries are summaries of merged pull requests, not a commit log, and the `#` numbers of the earliest ones refer to pull requests of the archived repository [all3n2601/deskhand](https://github.com/all3n2601/deskhand).
 
-This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on macOS, Rust on Windows and Linux) that began as a modified version of [Munim Computer Use](https://github.com/munimtechnologies/munim-computer-use). Its code was replaced by this engine, a separate rewrite, and its releases (0.11.0 to 0.12.2, the npm package `deskhand-mcp` and its MCP registry entry) stay in the history and are listed at the end of this file. **The first release of the engine must be numbered above 0.12.2**, because npm and the registry already hold those versions; the version files here still say `0.0.1` until that release is prepared. The engine's own development history before the move is in the archived repository [all3n2601/deskhand](https://github.com/all3n2601/deskhand), and the `#` numbers in this file refer to its pull requests.
+This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on macOS, Rust on Windows and Linux) that began as a modified version of [Munim Computer Use](https://github.com/munimtechnologies/munim-computer-use). Its code was replaced by this engine, a separate rewrite; the first release of the engine is 0.13.2, on the same npm package and MCP registry entry. The old releases (0.11.0 to 0.12.2) are listed at the end of this file.
 
 ## [Unreleased]
 

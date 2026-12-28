@@ -1,12 +1,22 @@
-# deskhand (npm launcher, unpublished scaffold)
+# deskhand-mcp
 
-**This package is not published.** It is a skeleton for `npx deskhand-mcp mcp`, kept here so the download-and-verify logic is reviewed and tested before anything ships. `package.json` is `"private": true`. See [docs/releasing.md](../docs/releasing.md) for what the owner must do to publish it.
+The launcher for **deskhand**, a computer-use engine for AI agents. It reads and operates desktop apps through the accessibility tree, checks every write by reading it back, and puts policy, approvals and an audit log between the agent and your machine. It speaks the [Model Context Protocol](https://modelcontextprotocol.io) over stdio.
 
-- `lib/postinstall.js` downloads the release zip and its `.sha256` for this version from GitHub Releases, **verifies the SHA-256, and refuses on mismatch**, then unpacks the binary to `vendor/`.
+```sh
+npm install -g deskhand-mcp
+deskhand doctor                                      # checks Accessibility and Screen Recording
+claude mcp add deskhand -- deskhand mcp --allow TextEdit,Notes
+```
+
+Or run it without installing: `npx -y deskhand-mcp mcp --allow TextEdit,Notes`.
+
+Needs macOS and Node 18 or later. Switch on **Accessibility** for the app that launches deskhand (your terminal, or your MCP client) in System Settings > Privacy & Security, then restart that app. The full steps, the flags and the policy file are in the [README](https://github.com/all3n2601/deskhand-mcp#get-started) and the [quick start](https://github.com/all3n2601/deskhand-mcp/blob/main/docs/quickstart.md).
+
+## What this package does
+
+- It holds no engine code. It downloads the release zip and its `.sha256` for this exact version from [GitHub Releases](https://github.com/all3n2601/deskhand-mcp/releases), **verifies the SHA-256 and refuses on a mismatch**, requires the binary to be signed by Apple Team `Y95S4NY8AF`, and unpacks it to `vendor/`.
 - `bin/deskhand.js` runs that binary with your arguments (`DESKHAND_BIN` overrides which binary).
-- No runtime dependencies; tests: `npm test` (Node 18+, no network).
-- `server.json` is the MCP registry entry for this package.
-
-**npm 11 and later skip install scripts**, so the binary is fetched on the first run if the postinstall did not (progress on stderr, checked against the release's SHA-256, and required to be signed by Apple Team `Y95S4NY8AF` before it is installed). If that download fails, the launcher exits 127 and says why; `npm install -g deskhand-mcp --allow-scripts=deskhand-mcp` also fetches it at install time.
-
-Until it is published, build from source: see [docs/quickstart.md](../docs/quickstart.md).
+- npm 11 and later skip install scripts, so the binary is fetched on the first run if the postinstall did not (progress on stderr, because stdout is the MCP stream). `npm install -g deskhand-mcp --allow-scripts=deskhand-mcp` fetches it at install time. If the download fails, the launcher exits 127 and says why.
+- Only macOS (arm64 and x64, one universal binary) has a prebuilt release. On Linux and Windows, [build from source](https://github.com/all3n2601/deskhand-mcp#build-from-source).
+- The launcher installs only `deskhand`. The browser bridge also needs `deskhand-browser-host`, which is in the release zip: see [Browsers](https://github.com/all3n2601/deskhand-mcp#browsers).
+- No runtime dependencies. Tests: `npm test` (Node 18+, no network). `server.json` is the MCP registry entry for this package. How a release is cut is in [docs/releasing.md](../docs/releasing.md).

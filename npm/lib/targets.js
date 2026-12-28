@@ -19,7 +19,7 @@ function targetFor(platform, arch) {
   if (!t || !t.archs.includes(arch)) {
     throw new Error(
       `no prebuilt deskhand for ${platform}/${arch}. Build it from source instead: ` +
-      `https://github.com/${REPO}#try-it-macos (cargo build --release -p deskhand-cli)`);
+      `https://github.com/${REPO}#build-from-source (cargo build --release -p deskhand-cli)`);
   }
   return { key: t.key };
 }

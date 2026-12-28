@@ -17,4 +17,4 @@ Out of scope: problems that need an attacker who already controls the person's a
 
 ## Supported versions
 
-No version has been released yet (every crate is `0.0.1`). Fixes land on `main`. Once releases exist, this page will say which are supported.
+Only the latest release is supported (see the [releases page](https://github.com/all3n2601/deskhand-mcp/releases/latest)). Fixes land on `main` and ship in the next release.
