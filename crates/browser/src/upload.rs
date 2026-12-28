@@ -316,6 +316,31 @@ mod tests {
         }
     }
 
+    /// The Windows counterpart of the Unix test above: Windows, Program Files, ProgramData and the system folders of a drive, on any drive and in
+    /// any case, and a network share (`\\localhost\C$\Users` names the same folder as `C:\Users`, which the breadth check never sees), are not
+    /// upload folders. Only real folders are named, so the failure is the policy's and not a missing path's.
+    #[cfg(windows)]
+    #[test]
+    fn windows_system_folders_and_network_shares_are_refused_as_upload_folders() {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| std::path::Path::new(v).is_dir());
+        let mut named: Vec<String> = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"].iter().filter_map(|k| env(k)).collect();
+        named.push(format!(r"{}\System32", env("SystemRoot").unwrap()));
+        let lower = named[0].to_lowercase();
+        named.push(lower); // the same folder in another case
+        for d in &named {
+            let e = UploadPolicy::new(&[d.clone()]).expect_err(&format!("{d} must not be an upload folder"));
+            assert!(e.contains("system folder"), "{d}: {e}");
+        }
+        let drive = env("SystemRoot").unwrap()[..1].to_string();
+        for share in [format!(r"\\localhost\{drive}$\Users"), format!(r"\\127.0.0.1\{drive}$\Windows")] {
+            // a share that cannot be opened is refused too, but for being unreachable: the point is that one that can be never gets in
+            let e = UploadPolicy::new(&[share.clone()]).expect_err(&format!("{share} must not be an upload folder"));
+            assert!(e.contains("network share") || e.contains("cannot use"), "{share}: {e}");
+        }
+        let ok = scratch("windows-ok");
+        assert!(UploadPolicy::new(&[s(&ok)]).is_ok(), "a folder of the person's own is still fine");
+    }
+
     #[test]
     fn a_big_file_is_refused() {
         let a = scratch("big");
