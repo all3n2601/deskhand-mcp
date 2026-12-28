@@ -40,6 +40,7 @@ export function registryGuard(key, { backupDir }) {
   const backupFile = before && !stale ? join(backupDir, "registry-backup.reg") : null;
   const original = backupFile ? snapshot(key, backupFile) : null;
   if (backupFile && !original) throw new Error(`the key ${key} exists but could not be backed up; not writing it`);
+  let done = null; // the result of the first restore: a run restores twice (its cleanup, then its exit handler) and the second must touch nothing
   const g = {
     key,
     existedBefore: before && !stale,
@@ -47,6 +48,7 @@ export function registryGuard(key, { backupDir }) {
     backupFile,
     /** Put the registry back as it was. Never throws; returns { ok, detail }. */
     restore() {
+      if (done?.ok) return done;
       try {
         if (keyExists(key)) { const d = reg("delete", key, "/f"); if (d.status !== 0) return { ok: false, detail: `reg delete failed: ${d.stderr.trim()}` }; }
         if (g.existedBefore) {
@@ -55,11 +57,13 @@ export function registryGuard(key, { backupDir }) {
         } else if (!parentExisted && keyExists(parent) && isEmpty(parent)) {
           reg("delete", parent, "/f"); // the write made this key; nothing else is in it
         }
-        return g.verify();
+        done = g.verify();
+        return done;
       } catch (e) { return { ok: false, detail: String(e?.message ?? e) }; }
     },
     /** Is the registry as it was before the run? */
     verify() {
+      if (done?.ok) return done; // the backup may be gone by now
       if (g.existedBefore) {
         const now = snapshot(key, join(backupDir, "registry-after.reg"));
         return now && now.equals(original) ? { ok: true, detail: "the key is back as it was (export identical to the backup)" } : { ok: false, detail: "the key differs from its backup" };
