@@ -22,6 +22,7 @@ export function fakeRegistry(initial = {}) {
     }
     return keys.get(id(key));
   };
+  ensure("HKCU\\Software"); // always there
   for (const [k, v] of Object.entries(initial)) { const e = ensure(k); if (v !== null) e.values.set("", v); }
   const children = (key) => [...keys.values()].filter((e) => id(e.name).startsWith(id(key) + "\\") && !id(e.name).slice(id(key).length + 1).includes("\\"));
   const descendants = (key) => [...keys.values()].filter((e) => id(e.name).startsWith(id(key) + "\\"));

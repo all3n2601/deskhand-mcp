@@ -10,13 +10,23 @@
 // (`--i-know-real-home` in firefox.mjs). Any other plan whose work or manifest directory resolves inside the real home (the one in
 // the user database, or the $HOME the test was started with) is refused: symlinks (dangling ones too), `..` and, on macOS, a
 // difference only in letter case included. When the real home cannot be told, the guard refuses rather than standing down.
+//
+// Windows is different: Firefox reads no directory there, only the registry. The plan (planHome) names one key and one manifest of the
+// run's own; installManifests writes the manifest into the work directory, lets `deskhand browser install` write the key (it does, on
+// Windows), puts the key back at once, and hands out `arm()`, which writes the one value just before the browser is started, and `cleanup()`,
+// which puts the person's value back (see e2e/lib/registry.mjs for the guard, and firefox-windows.mjs for the checks).
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { userInfo } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep, basename } from "node:path";
+import { registryGuard, recoverLeftover } from "./e2e/lib/registry.mjs";
 
 export const REAL_HOME_FLAG = "--i-know-real-home";
 export const MANIFEST = "dev.deskhand.engine.json";
+/** The one registry key a Windows run may write: the default value of this key is the path of a native-messaging host manifest. */
+export const MOZILLA_KEY = "HKCU\\Software\\Mozilla\\NativeMessagingHosts\\dev.deskhand.engine";
+/** The start of the name of a run's work directory: what a killed run leaves behind is recognised by it (see recoverLeftover). */
+export const WORK_PREFIX = "dhff-";
 
 // The person's real home, from the user database: not $HOME, which a caller (or this test) may have changed. No answer is an error:
 // a guard with nothing to compare against would allow everything.
@@ -39,7 +49,26 @@ export function browserCandidates({ platform, arg, env = process.env, onPath = (
 export function manifestDirsFor(platform, home) {
   if (platform === "darwin") return [join(home, "Library/Application Support/Mozilla/NativeMessagingHosts")];
   if (platform === "linux") return [join(home, ".mozilla/native-messaging-hosts"), join(home, ".config/mozilla/native-messaging-hosts")];
-  throw new Error(`unsupported platform ${platform}: Firefox on Windows reads a registry key, which this test does not write`);
+  // Windows: Firefox reads no directory, only the registry key MOZILLA_KEY, whose value is the path of a manifest wherever it is. This is
+  // where the run keeps its own manifest (inside the throwaway home), not a place a browser looks.
+  if (platform === "win32") return [join(home, "NativeMessagingHosts")];
+  throw new Error(`unsupported platform ${platform}`);
+}
+
+/** Only the one key: any other (another Mozilla name, Zen, HKLM, Chrome, Edge, Chromium, a subkey) is refused, in any letter case. */
+export function assertRegistryKey(key) {
+  if (typeof key !== "string" || key.toLowerCase() !== MOZILLA_KEY.toLowerCase()) {
+    throw new Error(`refusing to touch the registry key ${JSON.stringify(key)}: the only key this test writes is ${MOZILLA_KEY}`);
+  }
+}
+
+/** Only the plan's own manifest, inside the work directory, as the value: not a path elsewhere, another file, a relative one or one with a quote. */
+export function assertRegistryValue(plan, value) {
+  assertRegistryKey(plan?.registry?.key);
+  const same = (a, b) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
+  const own = plan.manifestDirs?.[0] ? join(plan.manifestDirs[0], MANIFEST) : "";
+  const ok = typeof value === "string" && isAbsolute(value) && !/["\r\n]/.test(value) && own !== "" && same(value, own) && isInside(value, plan.work, true);
+  if (!ok) throw new Error(`refusing to write ${JSON.stringify(value)} as the value of ${MOZILLA_KEY}: it is not this run's own manifest (${own}) inside ${plan.work}`);
 }
 
 const MAX_LINKS = 40;
@@ -99,6 +128,7 @@ export function planHome({ platform, work, useRealHome = false, home, env = proc
   if (home === undefined) home = realHome();
   if (!home || !isAbsolute(home)) throw new Error("refusing to run: cannot tell the real home directory");
   if (!work || !isAbsolute(work)) throw new Error("the work directory must be an absolute path");
+  if (platform === "win32") return planWindows({ work, useRealHome, home, env });
   const fold = platform === "darwin";
   const guarded = guardedHomes(home, env.HOME);
   if (useRealHome) return { home, real: true, fold, guarded, manifestDirs: manifestDirsFor(platform, home), env: { ...env } };
@@ -127,6 +157,33 @@ export function planHome({ platform, work, useRealHome = false, home, env = proc
   return { home: throwaway, real: false, fold, guarded, manifestDirs, env: { ...env, ...fake } };
 }
 
+// The Windows plan. The temp folder is inside the person's profile there, and that is fine: no browser reads a home directory for a host
+// (it reads MOZILLA_KEY), so what is guarded is the person's own Mozilla data (profiles, caches), which the work directory must stay out of.
+function planWindows({ work, useRealHome, home, env }) {
+  if (useRealHome) throw new Error(`${REAL_HOME_FLAG} does not apply on Windows: Firefox reads the registry key ${MOZILLA_KEY}, not a home directory (the run writes it, and puts it back, itself)`);
+  const abs = (p) => typeof p === "string" && p !== "" && isAbsolute(p);
+  const guarded = [...new Set([join(home, "AppData", "Roaming", "Mozilla"), join(home, "AppData", "Local", "Mozilla"),
+    abs(env.APPDATA) && join(env.APPDATA, "Mozilla"), abs(env.LOCALAPPDATA) && join(env.LOCALAPPDATA, "Mozilla")].filter(Boolean))];
+  for (const g of guarded) {
+    if (isInside(work, g, true)) throw new Error(`refusing to run: the work directory ${work} is inside ${g}, which holds the person's own Mozilla data`);
+  }
+  const throwaway = join(work, "home");
+  const manifestDirs = manifestDirsFor("win32", throwaway);
+  for (const d of manifestDirs) for (const g of guarded) {
+    if (isInside(d, g, true)) throw new Error(`refusing to run: the manifest directory ${d} resolves inside ${g}`);
+  }
+  const fake = {
+    HOME: throwaway, USERPROFILE: throwaway,
+    APPDATA: join(throwaway, "AppData", "Roaming"), LOCALAPPDATA: join(throwaway, "AppData", "Local"),
+    XDG_CONFIG_HOME: join(throwaway, ".config"), XDG_DATA_HOME: join(throwaway, ".local/share"), XDG_CACHE_HOME: join(throwaway, ".cache"), XDG_STATE_HOME: join(throwaway, ".local/state"),
+  };
+  return {
+    home: throwaway, work, real: false, fold: true, guarded, manifestDirs, env: { ...env, ...fake },
+    makeDirs: [fake.APPDATA, fake.LOCALAPPDATA, fake.XDG_CONFIG_HOME, fake.XDG_DATA_HOME, fake.XDG_CACHE_HOME, fake.XDG_STATE_HOME],
+    registry: { key: MOZILLA_KEY, manifest: join(manifestDirs[0], MANIFEST) },
+  };
+}
+
 // The environment of each process firefox.mjs starts. One place, so the test can check every one of them runs in the plan's HOME.
 export function processEnvs(plan, { bridge }) {
   return {
@@ -149,7 +206,12 @@ export function assertWritable(plan, dir) {
 // Put the manifest where the plan says, with `deskhand browser install` run in the plan's environment. Returns what was done and a
 // cleanup for the end of the run. With the real home: installed only if missing (and then removed at the end), else left alone.
 //   deskhand   the deskhand binary          hostDir   where the host copy goes          env   processEnvs(...).install
-export function installManifests(plan, { deskhand, hostDir, env, log = () => {} }) {
+//   (Windows only)  reg, run   the `reg` and the process runner, replaceable for a test (e2e/lib/fake-reg.mjs)       tmpRoot   the temp folder
+//   Returns { usedExisting, cleanup, arm, recovered? }. `arm()` is called once, just before the browser is started: on Windows it writes the
+//   one registry value (until then the person's value is in place); everywhere else it does nothing.
+export function installManifests(plan, opts) {
+  if (plan.registry) return installOnWindows(plan, opts);
+  const { deskhand, hostDir, env, log = () => {} } = opts;
   const first = plan.manifestDirs[0];
   const firstFile = join(first, MANIFEST);
   const install = () => {
@@ -158,14 +220,60 @@ export function installManifests(plan, { deskhand, hostDir, env, log = () => {} 
     if (r.status !== 0) throw new Error("cannot install the native host manifest: " + (r.stderr || r.stdout || r.error?.message));
   };
   if (plan.real) {
-    if (existsSync(firstFile)) { log(`${REAL_HOME_FLAG}: using the existing ${firstFile} (left in place)`); return { usedExisting: true, cleanup: () => {} }; }
+    if (existsSync(firstFile)) { log(`${REAL_HOME_FLAG}: using the existing ${firstFile} (left in place)`); return { usedExisting: true, cleanup: () => {}, arm: () => {} }; }
     install();
     log(`${REAL_HOME_FLAG}: installed ${firstFile} (removed again at the end)`);
-    return { usedExisting: false, cleanup: () => spawnSync(deskhand, ["browser", "uninstall", "--browser", "firefox", "--dir", first], { env }) };
+    return { usedExisting: false, cleanup: () => spawnSync(deskhand, ["browser", "uninstall", "--browser", "firefox", "--dir", first], { env }), arm: () => {} };
   }
   install();
   // the same file wherever this Firefox may look for it (the XDG layout on Linux): all inside the throwaway HOME
   for (const d of plan.manifestDirs.slice(1)) { assertWritable(plan, d); mkdirSync(d, { recursive: true }); copyFileSync(firstFile, join(d, MANIFEST)); }
   log(`native host manifest in a throwaway HOME: ${plan.manifestDirs.join(", ")}`);
-  return { usedExisting: false, cleanup: () => {} }; // the work directory, and the throwaway HOME in it, is removed at the end
+  return { usedExisting: false, cleanup: () => {}, arm: () => {} }; // the work directory, and the throwaway HOME in it, is removed at the end
+}
+
+// Windows. In this order, each step after the one before it succeeded:
+//   1. refuse a plan that names any key, value or directory but the plan's own;
+//   2. recover what a killed earlier run left (its key still points into its own work directory): put the person's value back first;
+//   3. start the guard: it records whether MOZILLA_KEY exists, backs it up (in the work directory) and keeps the bytes;
+//   4. `deskhand browser install --browser firefox --dir <plan dir> --host-dir <host dir>`: writes the manifest and copies the host; on
+//      Windows it also writes MOZILLA_KEY itself (there is no way to ask it not to), so
+//   5. the key is put back at once (it stays as the person had it while the extension is built and the daemon started), and
+//   6. `arm()` writes the one value just before the browser starts, `cleanup()` puts the person's value back (also from a failed step).
+function installOnWindows(plan, { deskhand, hostDir, env, log = () => {}, reg, run = spawnSync, tmpRoot }) {
+  assertRegistryKey(plan.registry?.key);
+  assertRegistryValue(plan, plan.registry.manifest);
+  const dir = plan.manifestDirs[0];
+  assertWritable(plan, dir);
+  const recovered = recoverLeftover(MOZILLA_KEY, { prefix: WORK_PREFIX, tmpRoot: tmpRoot ?? dirname(plan.work), ...(reg ? { reg } : {}) });
+  if (recovered.found) {
+    if (!recovered.ok) throw new Error(`cannot recover the registry key of a killed earlier run: ${recovered.detail}`);
+    log(`recovered after a killed earlier run: ${recovered.detail}`);
+  }
+  const guard = registryGuard(MOZILLA_KEY, { backupDir: plan.work, staleMarker: null, ...(reg ? { reg } : {}) });
+  log(`${MOZILLA_KEY}: ${guard.existedBefore ? `exists, backed up to ${guard.backupFile} (put back exactly at the end)` : "does not exist (removed again at the end)"}`);
+  let r;
+  try {
+    r = run(deskhand, ["browser", "install", "--browser", "firefox", "--host-dir", hostDir, "--dir", dir], { encoding: "utf8", env, windowsHide: true });
+  } catch (e) { r = { status: 1, stderr: e.message }; }
+  if (r.status !== 0) {
+    const why = "cannot install the native host manifest: " + (r.stderr || r.stdout || r.error?.message);
+    const undone = guard.restore();
+    throw new Error(undone.ok ? why : `${why}; the registry key could not be put back: ${undone.detail}`);
+  }
+  const parked = guard.restore();
+  if (!parked.ok) throw new Error(`the registry key could not be put back after the install: ${parked.detail}`);
+  log(`native host manifest in the work directory: ${plan.registry.manifest}`);
+  return {
+    usedExisting: false, recovered: recovered.found ? recovered : null, guard,
+    arm: () => {
+      assertRegistryKey(plan.registry.key);
+      assertRegistryValue(plan, plan.registry.manifest);
+      if (!existsSync(plan.registry.manifest)) throw new Error(`refusing to point ${MOZILLA_KEY} at ${plan.registry.manifest}: the file is not there`);
+      const w = guard.arm(plan.registry.manifest);
+      log(`armed: ${w.detail}`);
+      return w;
+    },
+    cleanup: () => guard.restore(),
+  };
 }

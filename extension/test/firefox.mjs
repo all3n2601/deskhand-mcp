@@ -24,6 +24,12 @@
 //    removed again at the end, left alone if already there (the behaviour this test had before). Without the flag any plan
 //    whose manifest directory resolves inside the real home is refused before anything is written.
 // Nothing in the person's own profile is touched either way: the browser here has its own profile and `--no-remote`.
+//  - on Windows Firefox reads no directory at all, only one registry key (MOZILLA_KEY in firefox-home.mjs: the Mozilla
+//    NativeMessagingHosts entry for dev.deskhand.engine, under the current user). The run writes that one value (the path of a manifest in its own work directory) and nothing else, behind the guard in
+//    e2e/lib/registry.mjs: the person's value is backed up first, the key is armed only just before the browser starts and put back as
+//    soon as the browser has been stopped (a Firefox the person starts in between would see this run's key, so the window is short),
+//    verified, and a killed run's leftover is put back by the next one (firefox-cleanup-check.mjs proves it on the real key). Run one at a
+//    time. Start it with a portable Firefox unpacked into a throwaway folder, never the installed one.
 //
 // What it covers, and what it marks Chrome-only: see the CHECKS list printed at the end, and docs/manual-tests.md.
 import { spawn, spawnSync } from "node:child_process";
@@ -34,7 +40,9 @@ import { tmpdir, platform } from "node:os";
 import { join, dirname, resolve, basename } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { REAL_HOME_FLAG, planHome, realHome, isInside, browserCandidates, processEnvs, installManifests } from "./firefox-home.mjs";
+import { REAL_HOME_FLAG, WORK_PREFIX, planHome, realHome, isInside, browserCandidates, processEnvs, installManifests } from "./firefox-home.mjs";
+import { killTree, pidsMatching, suspend } from "./e2e/lib/procs.mjs";
+import { findSh } from "./e2e/lib/stack.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
@@ -57,14 +65,16 @@ const skip = (why) => {
 };
 
 const os = platform();
-if (os !== "darwin" && os !== "linux") skip(`${os} is not supported (Firefox on Windows reads a registry key, which this test does not write)`);
+const win = os === "win32";
+if (os !== "darwin" && os !== "linux" && !win) skip(`${os} is not supported`);
+if (win && !findSh()) skip("on Windows this needs `sh` (Git for Windows) to build the extension");
 const onPath = (name) => { const r = spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : ""; };
 // only a browser the person names (on Linux, also `firefox` on the PATH): never an installed macOS app by default
 const candidates = browserCandidates({ platform: os, arg: positional[0], env: process.env, onPath });
 // a directory (what some installers report) means the `firefox` binary in it
-const asBinary = (p) => { try { return statSync(p).isDirectory() ? join(p, "firefox") : p; } catch { return p; } };
+const asBinary = (p) => { try { return statSync(p).isDirectory() ? join(p, win ? "firefox.exe" : "firefox") : p; } catch { return p; } };
 const browserPath = candidates.map(asBinary).find((p) => existsSync(p));
-const deskhand = process.env.DESKHAND_BIN || join(root, "target/debug/deskhand");
+const deskhand = process.env.DESKHAND_BIN || join(root, `target/debug/deskhand${win ? ".exe" : ""}`);
 if (!browserPath) skip(os === "darwin" ? "on macOS the browser is never chosen for you: pass its path (e.g. /Applications/Zen.app/Contents/MacOS/zen) or set FIREFOX_BIN" : "no Firefox-family browser (pass its path, set FIREFOX_BIN, or put firefox on the PATH)");
 if (!existsSync(deskhand)) skip(`no ${deskhand} (cargo build -p deskhand-cli, or set DESKHAND_BIN)`);
 if (typeof WebSocket === "undefined") skip("this Node has no global WebSocket (Node 22 or later)");
@@ -73,14 +83,17 @@ if (typeof WebSocket === "undefined") skip("this Node has no global WebSocket (N
 let real;
 try { real = realHome(); } catch (e) { say(e.message); process.exit(1); }
 const insideAHome = (d) => [real, process.env.HOME].filter(Boolean).some((h) => isInside(d, h, os === "darwin"));
-const base = tmpdir().length > 40 || insideAHome(tmpdir()) ? "/tmp" : tmpdir();
-const work = mkdtempSync(join(base, "dhff-"));
+// Windows has no /tmp, and its temp folder is inside the profile, which is fine there (see firefox-home.mjs); a unix socket path must fit in 107 bytes
+const base = win ? tmpdir() : tmpdir().length > 40 || insideAHome(tmpdir()) ? "/tmp" : tmpdir();
+if (win && join(base, `${WORK_PREFIX}XXXXXX`, "b.sock").length > 100) { say(`the temp folder ${base} is too long for a unix socket path (107 bytes): set TEMP to a shorter folder`); process.exit(1); }
+const work = mkdtempSync(join(base, WORK_PREFIX));
 let plan;
 try { plan = planHome({ platform: os, work, useRealHome, home: real, env: process.env }); }
 catch (e) { say(e.message); rmSync(work, { recursive: true, force: true }); process.exit(1); }
 
 const profile = join(work, "profile");
 mkdirSync(profile);
+for (const d of plan.makeDirs ?? []) mkdirSync(d, { recursive: true });
 const bridge = join(work, "b.sock");
 const sock = join(work, "d.sock");
 const extDir = join(work, "ext");
@@ -91,15 +104,24 @@ writeFileSync(join(upDir, "resume.txt"), "a résumé\n");
 const results = [];
 const cleanups = [];
 let socket, servers = [], finishing = false;
+let done = null; // what installManifests did: on Windows it owns the registry key (done.arm, done.cleanup, done.guard)
 // every exit goes through here: it stops what this script started and removes what it installed, whatever went wrong
 const finish = async (code) => {
   if (finishing) return new Promise(() => {});
   finishing = true;
+  // newest first: the browser is stopped before the registry key is put back (it is the first thing installed, so the last undone)
   for (const c of cleanups.reverse()) { try { c(); } catch {} }
   try { socket?.close(); } catch {}
   for (const s of servers) { try { s.closeAllConnections?.(); s.close(); } catch {} }
   await delay(300);
-  try { rmSync(work, { recursive: true, force: true }); } catch {}
+  // the registry is checked again before the work directory (which holds the key's backup) goes: if it is not as it was, the backup stays
+  const key = done?.guard ? done.guard.verify() : null;
+  if (key) say(`registry: ${key.ok ? "ok" : "NOT OK"}: ${key.detail}`);
+  if (key && !key.ok) {
+    say(`REGISTRY NOT RESTORED: ${key.detail}. The backup is ${done.guard.backupFile ?? "(the key did not exist)"}; nothing in ${work} was deleted. Rerun this test (it recovers it) or import the backup by hand.`);
+    process.exit(code || 1);
+  }
+  try { rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
   process.exit(code);
 };
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { say(`\n${sig}: cleaning up`); finish(130); });
@@ -148,25 +170,30 @@ const URL_BLOCKED = `http://localhost:${portA}/other`; // same server, a host th
 const envs = processEnvs(plan, { bridge });
 let usedExisting = false; // --i-know-real-home found a manifest already there: its host is not this test's copy
 try {
-  const done = installManifests(plan, { deskhand, hostDir, env: envs.install, log: say });
+  done = installManifests(plan, { deskhand, hostDir, env: envs.install, log: say });
   usedExisting = done.usedExisting;
   cleanups.push(done.cleanup);
+  // a crash of this process: synchronous, so it runs here too (a second restore is harmless)
+  process.once("exit", () => { try { done.cleanup(); } catch {} });
 } catch (e) { say(e.message); await finish(1); }
-const hostBin = join(hostDir, "deskhand-browser-host");
+const hostBin = join(hostDir, win ? "deskhand-browser-host.exe" : "deskhand-browser-host");
 
 // ---- the extension ----
 // --xpi <file> installs that signed package (the published add-on) instead of building the source
 if (xpiPath && !existsSync(xpiPath)) skip(`--xpi ${xpiPath}: no such file`);
-const built = xpiPath ? { status: 0 } : spawnSync("sh", [join(root, "extension/build.sh"), "firefox", extDir], { encoding: "utf8" });
+const fwd = (p) => (win ? p.replaceAll("\\", "/") : p); // `sh` takes forward slashes
+const built = xpiPath ? { status: 0 } : spawnSync(win ? findSh() : "sh", [fwd(join(root, "extension/build.sh")), "firefox", fwd(extDir)], { encoding: "utf8", windowsHide: true });
 if (built.status !== 0) { say("extension build failed: " + (built.stderr || built.stdout)); await finish(1); }
 
 // ---- daemon (restartable: one check stops it and starts it again) ----
 let daemon = null, daemonErr = "";
 const startDaemon = async () => {
+  const from = daemonErr.length;
   daemon = spawn(deskhand, ["daemon", "--socket", sock, "--audit", join(work, "audit.jsonl"), "--browser-bridge", "--bridge", bridge, "--bridge-host", hostBin,
-    "--allow", "Firefox", "--allow-sites", "127.0.0.1", "--allow-private-network", "--upload-dirs", upDir], { stdio: ["ignore", "ignore", "pipe"], env: envs.daemon });
+    "--allow", "Firefox", "--allow-sites", "127.0.0.1", "--allow-private-network", "--upload-dirs", upDir], { stdio: ["ignore", "ignore", "pipe"], env: envs.daemon, windowsHide: true });
   daemon.stderr.on("data", (d) => { daemonErr += d; });
-  for (let i = 0; i < 50 && !existsSync(sock); i++) await delay(100);
+  // on Windows `stat` cannot see an AF_UNIX socket, so the daemon's own "bridge listening" line is what says it is up
+  for (let i = 0; i < 50 && !(win ? /browser bridge listening/.test(daemonErr.slice(from)) : existsSync(sock)); i++) await delay(100);
 };
 cleanups.push(() => daemon?.kill("SIGKILL"));
 await startDaemon();
@@ -187,11 +214,14 @@ writeFileSync(join(profile, "user.js"), [
 ].join("\n"));
 // a free port, asked of the OS, so this can never reach another browser's debugging port
 const bport = await new Promise((r) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
+// Windows: the one registry value is written now, as late as it can be, so that nothing started by the person before this sees it; it is put
+// back as soon as the browser has been stopped (finish: the browser's cleanup, pushed below, runs before the key's)
+done.arm();
 const browser = spawn(browserPath, ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", String(bport)], {
   env: envs.browser,
-  stdio: "ignore", detached: true,
+  stdio: "ignore", detached: !win, windowsHide: true,
 });
-cleanups.push(() => { try { process.kill(-browser.pid, "SIGKILL"); } catch {} });
+cleanups.push(() => { killTree(browser.pid); try { browser.kill("SIGKILL"); } catch {} });
 for (let i = 0; i < 150 && !socket && browser.exitCode === null; i++) {
   await delay(200);
   socket = await new Promise((r) => { const s = new WebSocket(`ws://127.0.0.1:${bport}/session`); s.onopen = () => r(s); s.onerror = () => r(null); });
@@ -205,12 +235,14 @@ if (session.error) { say("the browser refused a BiDi session: " + JSON.stringify
 const installed = await bidi("webExtension.install", { extensionData: xpiPath ? { type: "archivePath", path: xpiPath } : { type: "path", path: extDir } });
 if (installed.error) { say("extension install failed: " + JSON.stringify(installed)); await finish(1); }
 
-const version = spawnSync(browserPath, ["--version"], { encoding: "utf8", env: envs.browser }).stdout.trim();
+// firefox.exe is a GUI program: `--version` may print nothing into a pipe on Windows, so its file version stands in
+const version = spawnSync(browserPath, ["--version"], { encoding: "utf8", env: envs.browser, windowsHide: true }).stdout.trim()
+  || (win ? "Mozilla Firefox " + spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-Item -LiteralPath $env:DH_EXE).VersionInfo.ProductVersion"], { encoding: "utf8", windowsHide: true, env: { ...process.env, DH_EXE: browserPath } }).stdout.trim() : "");
 say(`browser: ${version} (${browserPath}); event page idle timeout ${IDLE_MS} ms`);
 
 // ---- MCP over stdio, through the daemon (a new client can be started: one check ends the session) ----
 function startMcp() {
-  const p = spawn(deskhand, ["mcp", "--socket", sock], { stdio: ["pipe", "pipe", "pipe"], env: envs.mcp });
+  const p = spawn(deskhand, ["mcp", "--socket", sock], { stdio: ["pipe", "pipe", "pipe"], env: envs.mcp, windowsHide: true });
   cleanups.push(() => p.kill("SIGKILL"));
   const waiting = new Map(); let mid = 0;
   createInterface({ input: p.stdout }).on("line", (l) => { try { const m = JSON.parse(l); waiting.get(m.id)?.(m); } catch {} });
@@ -229,7 +261,7 @@ function startMcp() {
 }
 let mcp = startMcp();
 const tool = (...a) => mcp.tool(...a);
-const doctor = () => spawnSync(deskhand, ["doctor", "--socket", sock], { encoding: "utf8", env: envs.doctor }).stdout.split("\n").find((l) => l.includes("browser bridge")) ?? "";
+const doctor = () => spawnSync(deskhand, ["doctor", "--socket", sock], { encoding: "utf8", env: envs.doctor, windowsHide: true }).stdout.split(/\r?\n/).find((l) => l.includes("browser bridge")) ?? "";
 
 // the extension connects to the host, which connects to the daemon: wait for the browser to appear
 let up = false;
@@ -280,7 +312,7 @@ const fieldId = (list, label) => list.split("\n").find((l) => l.includes(`"${lab
 
 // The host the browser started must be this test's own copy: that proves the browser read the manifest this test wrote. (A browser
 // that ignored the throwaway HOME and found an older manifest in the real home would start another host and could still connect.)
-const hostPids = () => spawnSync("pgrep", ["-f", hostBin], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number).filter((p) => p !== daemon?.pid);
+const hostPids = () => pidsMatching(hostBin, win ? "deskhand-browser-host.exe" : undefined).filter((p) => p !== daemon?.pid);
 await check("the browser started this test's own native host (it read the manifest this test wrote)", async () => {
   if (usedExisting) return `skipped: ${REAL_HOME_FLAG} with an existing manifest, whose host is not this test's copy`;
   const t = await until(async () => hostPids().length > 0, 5000);
@@ -607,16 +639,16 @@ await check("a link that goes quiet: calls fail at once saying it is reconnectin
   assert(ok0 !== null, "doctor never said it answers pings: " + doctor());
   const pids = hostPids();
   assert(pids.length === 1, "expected one host process, found " + JSON.stringify(pids));
-  cleanups.push(() => { try { process.kill(pids[0], "SIGKILL"); } catch {} });
+  cleanups.push(() => killTree(pids[0]));
   const t0 = performance.now();
-  process.kill(pids[0], "SIGSTOP");
+  suspend(pids[0]); // SIGSTOP; NtSuspendProcess on Windows
   const silentAt = await until(async () => doctor().includes("not answering pings"), 30_000);
   assert(silentAt !== null, "never judged silent: " + doctor());
   const r = await tool("browser_tabs");
   assert(r.error && /reconnect/i.test(r.text), "a call over a quiet link did not fail saying it reconnects:\n" + r.text);
   const back = await until(async () => doctor().includes("answers pings") && !hostPids().every((p) => p === pids[0]), 60_000);
   assert(back !== null, "the extension never reconnected: " + doctor());
-  try { process.kill(pids[0], "SIGKILL"); } catch {}
+  killTree(pids[0]);
   const after = await tool("browser_tabs");
   assert(!after.error, after.text);
   return `silent after ${silentAt} ms, reconnected ${Math.round(performance.now() - t0)} ms after the stop`;

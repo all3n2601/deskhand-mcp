@@ -101,7 +101,7 @@ export async function run() {
     check(`${label}: cleanup() puts it back exactly`, fake.value(MOZILLA_KEY) === originalValue && JSON.stringify(fake.dump()) === JSON.stringify(before) && r?.ok !== false, fake.dump().join(" | "));
     check(`${label}: a second cleanup() is harmless`, (done.cleanup(), JSON.stringify(fake.dump()) === JSON.stringify(before)));
     check(`${label}: every write, delete and export named the one key`, only(fake, [MOZILLA_KEY]), touched(fake).join(" | "));
-    check(`${label}: every read was of the key or its parent`, fake.calls.filter((c) => c[0] === "query").every((c) => [MOZILLA_KEY, PARENT].some((k) => k.toLowerCase() === c[1].toLowerCase())));
+    check(`${label}: every read was of the key or of the two keys above it (to know whether the write made them)`, fake.calls.filter((c) => c[0] === "query").every((c) => [MOZILLA_KEY, PARENT, "HKCU\\Software\\Mozilla"].some((k) => k.toLowerCase() === c[1].toLowerCase())));
     check(`${label}: HKLM and every other browser's key were never named`, fake.calls.flat().every((a) => !/HKLM|Google|Chrome|Edge|Chromium|Zen/i.test(String(a))));
   }
   {
@@ -197,10 +197,12 @@ export async function run() {
     const evil = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\Mozilla\\Firefox]\r\n@=\"x\"\r\n\r\n", "utf16le")]);
     writeFileSync(join(k.w, "registry-backup.reg"), evil);
     const armed = k.fake.value(MOZILLA_KEY); const names = k.fake.dump().join("|");
+    const imports = () => k.fake.calls.filter((c) => c[0] === "import").length;
+    const i0 = imports();
     const r = recoverLeftover(MOZILLA_KEY, { prefix: WORK_PREFIX, tmpRoot, reg: k.fake.reg });
-    check("a backup file that names another key is refused: nothing imported", r.found && r.ok === false && /refus/.test(r.detail) && !k.fake.calls.some((c) => c[0] === "import") && k.fake.dump().join("|") === names && k.fake.value(MOZILLA_KEY) === armed, JSON.stringify(r));
+    check("a backup file that names another key is refused: nothing imported", r.found && r.ok === false && /refus/.test(r.detail) && imports() === i0 && k.fake.dump().join("|") === names && k.fake.value(MOZILLA_KEY) === armed, JSON.stringify(r));
     writeFileSync(join(k.w, "registry-backup.reg"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Windows Registry Editor Version 5.00\r\n\r\n[-HKEY_CURRENT_USER\\Software\\Mozilla\\Firefox]\r\n", "utf16le")]));
-    check("...and so is one that deletes a key", recoverLeftover(MOZILLA_KEY, { prefix: WORK_PREFIX, tmpRoot, reg: k.fake.reg }).ok === false && !k.fake.calls.some((c) => c[0] === "import"));
+    check("...and so is one that deletes a key", recoverLeftover(MOZILLA_KEY, { prefix: WORK_PREFIX, tmpRoot, reg: k.fake.reg }).ok === false && imports() === i0);
   }
   {
     // a value that points into a folder of that name that is not directly in the temp folder is not a leftover of ours: it is left alone

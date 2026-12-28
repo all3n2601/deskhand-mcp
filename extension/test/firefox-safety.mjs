@@ -121,5 +121,9 @@ check("(source) firefox.mjs never calls homedir(), and names no .app bundle as a
 check("(source) firefox.mjs uses browserCandidates, planHome, processEnvs and installManifests", ["browserCandidates(", "planHome(", "processEnvs(", "installManifests("].every((f) => src.includes(f)));
 check("(source) every process firefox.mjs starts takes its env from processEnvs", !/env: plan\.env/.test(src) && (src.match(/env: envs\.(daemon|browser|mcp|doctor|install)/g) ?? []).length >= 5);
 
+// ---- 6. the Windows plan and its registry key: firefox-windows.mjs (an in-memory registry, every OS), run here so CI needs no new step ----
+console.log("-- firefox-windows.mjs");
+bad += await (await import("./firefox-windows.mjs")).run();
+
 rmSync(t, { recursive: true, force: true });
 process.exit(bad ? 1 : 0);
