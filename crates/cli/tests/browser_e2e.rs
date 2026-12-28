@@ -12,6 +12,24 @@ static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0
 
 fn bin() -> Command { Command::new(env!("CARGO_BIN_EXE_deskhand")) }
 
+/// `deskhand browser install` and `uninstall` also write and delete an HKCU registry key on Windows, even with `--dir`. These tests
+/// move that key to one of their own (`DESKHAND_NMH_REGISTRY_ROOT`, no browser reads it) and delete it afterwards, so running them
+/// never overwrites or removes the registration of the Chrome or Firefox the person actually uses. Other platforms ignore the variable.
+struct NmhRegistry(String);
+
+impl NmhRegistry {
+    fn new(tag: &str) -> Self { Self(format!(r"Software\DeskhandTest-{tag}-{}", std::process::id())) }
+    /// A `deskhand` command with the throwaway root set.
+    fn bin(&self) -> Command { let mut c = bin(); c.env("DESKHAND_NMH_REGISTRY_ROOT", &self.0); c }
+}
+
+impl Drop for NmhRegistry {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        { let _ = Command::new("reg").args(["delete", &format!(r"HKCU\{}", self.0), "/f"]).output(); }
+    }
+}
+
 fn host_bin() -> PathBuf {
     let name = if cfg!(windows) { "deskhand-browser-host.exe" } else { "deskhand-browser-host" };
     PathBuf::from(env!("CARGO_BIN_EXE_deskhand")).with_file_name(name)
@@ -247,11 +265,12 @@ fn the_host_tells_the_extension_when_there_is_no_daemon() {
 fn browser_install_writes_only_our_manifest_with_the_pinned_extension_id() {
     let dir = std::env::temp_dir().join(format!("dh-bro-install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let reg = NmhRegistry::new("install");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("dev.deskhand.desktop.json"), "other tool").unwrap();
 
     let hostdir = dir.join("hostbin");
-    let o = bin().args(["browser", "install", "--browser", "chrome", "--host-dir"]).arg(&hostdir).arg("--dir").arg(&dir).output().unwrap();
+    let o = reg.bin().args(["browser", "install", "--browser", "chrome", "--host-dir"]).arg(&hostdir).arg("--dir").arg(&dir).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let m: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("dev.deskhand.engine.json")).unwrap()).unwrap();
     assert_eq!(m["name"], "dev.deskhand.engine");
@@ -260,20 +279,20 @@ fn browser_install_writes_only_our_manifest_with_the_pinned_extension_id() {
     assert!(std::path::Path::new(m["path"].as_str().unwrap()).is_file(), "the host binary the manifest points at must exist");
     assert_eq!(std::fs::read_to_string(dir.join("dev.deskhand.desktop.json")).unwrap(), "other tool");
 
-    let o = bin().args(["browser", "install", "--browser", "firefox", "--extension-id", "x@y.z", "--host-dir"]).arg(&hostdir).arg("--dir").arg(&dir).output().unwrap();
+    let o = reg.bin().args(["browser", "install", "--browser", "firefox", "--extension-id", "x@y.z", "--host-dir"]).arg(&hostdir).arg("--dir").arg(&dir).output().unwrap();
     assert!(o.status.success());
     let m: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("dev.deskhand.engine.json")).unwrap()).unwrap();
     assert_eq!(m["allowed_extensions"][0], "x@y.z");
 
-    let o = bin().args(["browser", "uninstall", "--browser", "chrome", "--dir"]).arg(&dir).output().unwrap();
+    let o = reg.bin().args(["browser", "uninstall", "--browser", "chrome", "--dir"]).arg(&dir).output().unwrap();
     assert!(o.status.success());
     assert!(!dir.join("dev.deskhand.engine.json").exists());
     assert!(dir.join("dev.deskhand.desktop.json").exists(), "uninstall must not touch other manifests");
 
     // refusals
-    assert!(!bin().args(["browser", "install", "--browser", "safari", "--dir"]).arg(&dir).output().unwrap().status.success());
-    assert!(!bin().args(["browser", "install", "--dir"]).arg(&dir).output().unwrap().status.success());
-    assert!(!bin().args(["browser", "install", "--browser", "chrome", "--extension-id", "*", "--dir"]).arg(&dir).output().unwrap().status.success());
+    assert!(!reg.bin().args(["browser", "install", "--browser", "safari", "--dir"]).arg(&dir).output().unwrap().status.success());
+    assert!(!reg.bin().args(["browser", "install", "--dir"]).arg(&dir).output().unwrap().status.success());
+    assert!(!reg.bin().args(["browser", "install", "--browser", "chrome", "--extension-id", "*", "--dir"]).arg(&dir).output().unwrap().status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -353,9 +372,10 @@ fn a_host_installed_with_browser_install_attaches_when_it_is_the_one_the_daemon_
     // the real install command (manifest and copied host in a throwaway place), then a daemon that names that copy
     let dir = std::env::temp_dir().join(format!("dh-bro-instattach-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let reg = NmhRegistry::new("attach");
     std::fs::create_dir_all(&dir).unwrap();
     let hostdir = dir.join("hostbin");
-    let o = bin().args(["browser", "install", "--browser", "chrome", "--host-dir"]).arg(&hostdir).arg("--dir").arg(&dir).output().unwrap();
+    let o = reg.bin().args(["browser", "install", "--browser", "chrome", "--host-dir"]).arg(&hostdir).arg("--dir").arg(&dir).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let installed = hostdir.join(host_bin().file_name().unwrap());
     assert!(installed.is_file());
