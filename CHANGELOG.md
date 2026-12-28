@@ -8,6 +8,8 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-28
+
 - **npm launcher: installs `deskhand-browser-host` next to `deskhand`** (launcher and docs; no engine change). 0.13.2 unpacked only `deskhand`, so `deskhand browser install` from an npm install failed with "cannot copy the host binary". The launcher now finds and checks both files (SHA-256 of the zip, then the Apple Team ID signature of each) before it installs either, and puts `deskhand` in place last. A zip without the host installs nothing. The README, quick start and npm README no longer say the package is unreleased, and the unsupported-platform message points at the README's build-from-source section.
 
 ## [0.13.2] - 2026-12-27
@@ -360,7 +362,8 @@ First release of Deskhand as its own project: published to npm as [`deskhand-mcp
 - **"Chrome's native host is not connected" while a host was still alive.** Chrome's extension opens one native host per registered name, and the bridge remembered only the newest connection, so dropping it reported no host even if the older one was connected. The bridge now tracks every live host and fails only the calls that were waiting on the one that dropped.
 - **A native host that hung before running.** A host Chrome launched from a binary under `~/Desktop`, `~/Documents` or `~/Downloads` could block in macOS's protected-folder check before `main`. `install-native-host` now copies the binary to `~/Library/Application Support/deskhand/deskhand` and the wrappers run the copy.
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.2...HEAD
+[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.3...HEAD
+[0.13.3]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.3
 [0.13.2]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.2
 [0.13.1]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.1
 [0.13.0]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.0

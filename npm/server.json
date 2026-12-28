@@ -8,13 +8,13 @@
     "url": "https://github.com/all3n2601/deskhand-mcp",
     "source": "github"
   },
-  "version": "0.13.2",
+  "version": "0.13.3",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "deskhand-mcp",
-      "version": "0.13.2",
+      "version": "0.13.3",
       "transport": {
         "type": "stdio"
       },
@@ -45,7 +45,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/all3n2601/deskhand-sandbox:0.13.2",
+      "identifier": "ghcr.io/all3n2601/deskhand-sandbox:0.13.3",
       "transport": {
         "type": "stdio"
       },
