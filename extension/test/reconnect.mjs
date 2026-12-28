@@ -20,6 +20,7 @@ import { homedir, tmpdir, platform } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { LIVE_PLATFORMS, INSTALL_BROWSER, findChromeAny, findSh, hostName, shortTmp, slash, guardRegistry, daemonUp, killTree, pidsMatching, suspend, isWin } from "./e2e/lib/live.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
@@ -39,15 +40,15 @@ function findChrome() {
   }
   return null;
 }
-const chromePath = findChrome();
-const deskhand = process.env.DESKHAND_BIN || join(root, "target/debug/deskhand");
-if (!chromePath || !existsSync(deskhand) || typeof WebSocket === "undefined" || platform() !== "darwin") {
+const chromePath = findChrome() ?? findChromeAny();
+const deskhand = process.env.DESKHAND_BIN || join(root, "target/debug/deskhand" + (isWin ? ".exe" : ""));
+if (!chromePath || !existsSync(deskhand) || typeof WebSocket === "undefined" || !LIVE_PLATFORMS.includes(platform())) {
   console.log("skipped: needs macOS, Node with a global WebSocket, a built target/debug/deskhand and Chrome for Testing (Playwright's cache, or DESKHAND_CHROME)");
   process.exit(SKIP);
 }
 
 // a unix socket path must fit in ~100 bytes
-const work = mkdtempSync(join(tmpdir().length > 40 ? "/tmp" : tmpdir(), "dhrc-"));
+const work = mkdtempSync(join(shortTmp(), "dhrc-"));
 const profile = join(work, "profile");
 mkdirSync(profile);
 const bridge = join(work, "b.sock");
@@ -79,24 +80,25 @@ await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const URL_OK = `http://127.0.0.1:${server.address().port}/page`;
 
 // ---- extension, native host manifest (inside the throwaway profile only), daemon ----
-const built = spawnSync("sh", [join(root, "extension/build.sh"), "chrome", extDir], { encoding: "utf8" });
+const built = spawnSync(findSh(), [slash(join(root, "extension/build.sh")), "chrome", slash(extDir)], { encoding: "utf8", windowsHide: true });
 if (built.status !== 0) { say("extension build failed: " + (built.stderr || built.stdout)); await finish(1); }
-const inst = spawnSync(deskhand, ["browser", "install", "--browser", "chrome", "--dir", join(profile, "NativeMessagingHosts"), "--host-dir", join(work, "host")], { encoding: "utf8" });
+guardRegistry(work, cleanups);
+const inst = spawnSync(deskhand, ["browser", "install", "--browser", INSTALL_BROWSER, "--dir", join(profile, "NativeMessagingHosts"), "--host-dir", join(work, "host")], { encoding: "utf8" });
 if (inst.status !== 0) { say("cannot write the host manifest: " + (inst.stderr || inst.stdout)); await finish(1); }
 
-const daemon = spawn(deskhand, ["daemon", "--socket", sock, "--audit", join(work, "audit.jsonl"), "--browser-bridge", "--bridge", bridge, "--bridge-host", join(work, "host", "deskhand-browser-host"), "--allow", "Chrome", "--allow-sites", "127.0.0.1", "--allow-private-network"], { stdio: ["ignore", "ignore", "pipe"] });
+const daemon = spawn(deskhand, ["daemon", "--socket", sock, "--audit", join(work, "audit.jsonl"), "--browser-bridge", "--bridge", bridge, "--bridge-host", join(work, "host", hostName), "--allow", "Chrome", "--allow-sites", "127.0.0.1", "--allow-private-network"], { stdio: ["ignore", "ignore", "pipe"] });
 let daemonErr = "";
 daemon.stderr.on("data", (d) => { daemonErr += d; });
 cleanups.push(() => daemon.kill("SIGKILL"));
-for (let i = 0; i < 50 && !existsSync(sock); i++) await delay(100);
+await daemonUp(daemon, sock, existsSync, delay);
 
 // ---- the browser: headless, throwaway profile, a debugging port asked of the OS ----
 const bport = await new Promise((r) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
 const chrome = spawn(chromePath, [
   "--headless=new", `--user-data-dir=${profile}`, `--remote-debugging-port=${bport}`, "--no-first-run", "--no-default-browser-check",
   `--load-extension=${extDir}`, `--disable-extensions-except=${extDir}`, "--disable-background-networking", "about:blank",
-], { env: { ...process.env, DESKHAND_BRIDGE: bridge }, stdio: ["ignore", "ignore", "pipe"], detached: true });
-cleanups.push(() => { try { process.kill(-chrome.pid, "SIGKILL"); } catch {} });
+], { env: { ...process.env, DESKHAND_BRIDGE: bridge }, stdio: ["ignore", "ignore", "pipe"], detached: !isWin, windowsHide: true });
+cleanups.push(() => { killTree(chrome.pid); });
 const wsUrl = await new Promise((res) => {
   let buf = "";
   const t = setTimeout(() => res(null), 20_000);
@@ -155,13 +157,13 @@ await check("a tab opens and its page is read", async () => {
 // The native host Chrome started for this profile is suspended (SIGSTOP): the port stays open and nothing gets through
 // either way. The daemon must call the connection silent and fail calls at once; the extension's watchdog must give
 // up on the port and connect again through a new host, and the next call must work.
-const hostPids = () => spawnSync("pgrep", ["-f", join(work, "host")], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).map(Number).filter((p) => p !== daemon.pid); // the daemon's own command line names the host (--bridge-host)
+const hostPids = () => pidsMatching(join(work, "host"), hostName).filter((p) => p !== daemon.pid); // the daemon's own command line names the host (--bridge-host)
 await check("a link that goes quiet: calls fail at once saying it is reconnecting, then the watchdog reconnects", async () => {
   const pids = hostPids();
   assert(pids.length === 1, "expected one host process, found " + JSON.stringify(pids));
   cleanups.push(() => { try { process.kill(pids[0], "SIGKILL"); } catch {} });
   const t0 = performance.now();
-  process.kill(pids[0], "SIGSTOP");
+  suspend(pids[0]);
   const silentAt = await until(async () => doctor().includes("not answering pings"), 30_000);
   assert(silentAt !== null, "never judged silent: " + doctor());
   const d = doctor();
