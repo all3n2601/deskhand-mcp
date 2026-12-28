@@ -89,6 +89,7 @@ for (let i = 0; i < scenarioFiles.length; i++) {
   const name = names[i];
   if (only && !only.includes(name)) continue;
   const mod = await import(pathToFileURL(join(e2eDir, "scenarios", scenarioFiles[i])).href); // a file: URL: a bare `F:\\...` path is no module address on Windows
+  if (mod.platforms && !mod.platforms.includes(process.platform)) { say(`\n== ${name}: skipped, only for ${mod.platforms.join(", ")} (this is ${process.platform})`); continue; }
   say(`\n== ${name}: ${mod.title} [${mod.rows}]`);
   // a scenario starts with no tab of the agent's open: two tabs at one address would make "the page" ambiguous when it is looked at
   for (const l of (await stack.tool("browser_tabs")).text.split("\n")) {
