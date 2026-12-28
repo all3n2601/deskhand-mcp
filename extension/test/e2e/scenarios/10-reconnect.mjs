@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { suspend } from "../lib/procs.mjs";
 export const title = "health check and reconnect: the daemon killed and started again mid-run, a quiet link, a stopped service worker";
 export const rows = "R6.6, R6.3";
 export async function run(c) {
@@ -55,7 +56,7 @@ export async function run(c) {
     assert(pids.length === 1, "expected one host process, found " + JSON.stringify(pids));
     c.cleanups.push(() => { try { process.kill(pids[0], "SIGKILL"); } catch {} });
     const t0 = performance.now();
-    process.kill(pids[0], "SIGSTOP");
+    suspend(pids[0]);
     const silentAt = await until(() => /not answering pings/.test(c.bridgeLine()), 30_000);
     assert(silentAt !== null, "never judged silent: " + c.bridgeLine());
     const said = c.bridgeLine().trim();

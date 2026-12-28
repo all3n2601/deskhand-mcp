@@ -8,7 +8,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { e2eDir, unsupported, SKIP, delay } from "./lib/stack.mjs";
+import { pidsMatching, killTree } from "./lib/procs.mjs";
 
 const why = unsupported();
 if (why) { console.log(`skipped: ${why}`); process.exit(process.env.DESKHAND_REQUIRE_E2E === "1" ? 1 : SKIP); }
@@ -16,13 +18,13 @@ if (why) { console.log(`skipped: ${why}`); process.exit(process.env.DESKHAND_REQ
 let bad = 0;
 const check = (title, ok, note = "") => { console.log(`${ok ? "PASS" : "FAIL"} ${title}${ok ? "" : "  " + note}`); if (!ok) bad++; };
 const run = (env) => spawnSync(process.execPath, [join(e2eDir, "run.mjs"), "--only", "read-search"], { encoding: "utf8", env: { ...process.env, ...env }, timeout: 120_000 });
-const alive = (needle) => (spawnSync("pgrep", ["-f", needle], { encoding: "utf8" }).stdout || "").split("\n").filter(Boolean).filter((p) => Number(p) !== process.pid);
+const alive = (needle) => pidsMatching(needle).map(String);
 
 // 1. a failed start cleans up
 {
-  const tmp = mkdtempSync("/tmp/dhe2e-chk-");
-  const arts = mkdtempSync("/tmp/dhe2e-arts-");
-  const r = run({ TMPDIR: tmp, DESKHAND_E2E_ARTIFACTS: arts, DESKHAND_E2E_FAIL_AFTER_START: "1", DESKHAND_E2E_KEEP: "" });
+  const tmp = mkdtempSync(join(tmpdir(), "dhe2e-chk-"));
+  const arts = mkdtempSync(join(tmpdir(), "dhe2e-arts-"));
+  const r = run({ TMPDIR: tmp, TEMP: tmp, TMP: tmp, DESKHAND_E2E_ARTIFACTS: arts, DESKHAND_E2E_FAIL_AFTER_START: "1", DESKHAND_E2E_KEEP: "" });
   check("a start that fails after the daemon and the browser are up exits 1 and says why", r.status === 1 && /failing on purpose/.test(r.stdout + r.stderr), `status ${r.status}\n${(r.stdout + r.stderr).slice(-600)}`);
   await delay(800);
   // only the run's own work directories (dhe2e-*): other tools put their scratch folders in a temp folder too (Chromium: org.chromium.Chromium.*)
@@ -30,13 +32,13 @@ const alive = (needle) => (spawnSync("pgrep", ["-f", needle], { encoding: "utf8"
   check("no work directory of the run (dhe2e-*) is left in the temp folder", mine.length === 0, mine.join(", "));
   const left = alive(tmp);
   check("no process started from it is still running (browser, daemon, native host)", left.length === 0, `pids ${left.join(",")}`);
-  for (const p of left) { try { process.kill(Number(p), "SIGKILL"); } catch {} }
+  for (const p of left) killTree(Number(p));
   rmSync(tmp, { recursive: true, force: true }); rmSync(arts, { recursive: true, force: true });
 }
 
 // 2. the output folder is the harness's own
 {
-  const arts = mkdtempSync("/tmp/dhe2e-arts-");
+  const arts = mkdtempSync(join(tmpdir(), "dhe2e-arts-"));
   writeFileSync(join(arts, "mine.txt"), "keep\n");
   mkdirSync(join(arts, "upload")); writeFileSync(join(arts, "upload/a.txt"), "keep\n");
   mkdirSync(join(arts, "deskhand-e2e-out")); writeFileSync(join(arts, "deskhand-e2e-out/notmine.txt"), "keep\n");
