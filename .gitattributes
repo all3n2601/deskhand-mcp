@@ -7,3 +7,12 @@ extension/** text eol=lf
 ci/*.sh text eol=lf
 scripts/*.sh text eol=lf
 *.sh text eol=lf
+# ...but not the binary files under those folders (the icons, the store images, the signed .xpi): "text" would let git rewrite bytes inside them.
+extension/**/*.png binary
+extension/**/*.jpg binary
+extension/**/*.gif binary
+extension/**/*.ico binary
+extension/**/*.xpi binary
+extension/**/*.zip binary
+extension/**/*.woff binary
+extension/**/*.woff2 binary
