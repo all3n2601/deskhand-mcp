@@ -44,7 +44,8 @@ for (const platform of ["linux", "darwin"]) {
 }
 check("linux: Firefox's ~/.mozilla and the XDG ~/.config/mozilla directories are both covered", JSON.stringify(manifestDirsFor("linux", "/h")) === JSON.stringify(["/h/.mozilla/native-messaging-hosts", "/h/.config/mozilla/native-messaging-hosts"]));
 check("darwin: the macOS Mozilla directory", JSON.stringify(manifestDirsFor("darwin", "/h")) === JSON.stringify(["/h/Library/Application Support/Mozilla/NativeMessagingHosts"]));
-check("windows is refused (a registry key, not a directory)", throws(() => manifestDirsFor("win32", "/h"), /unsupported/));
+check("windows: one directory inside the home it is given, for the run's own manifest (the browser finds it through a registry key: firefox-windows.mjs)", (() => { const d = manifestDirsFor("win32", "/h"); return d.length === 1 && isInside(d[0], "/h"); })());
+check("an unknown platform is still refused", throws(() => manifestDirsFor("freebsd", "/h"), /unsupported/));
 
 // ---- 3. a work directory that reaches a home, however it is written, is refused ----
 const inside = join(home, "tmp", "w");
@@ -119,6 +120,10 @@ const src = readFileSync(resolve(here, "firefox.mjs"), "utf8");
 check("(source) firefox.mjs never calls homedir(), and names no .app bundle as a candidate", !/\bhomedir\s*\(/.test(src) && !/["']\/Applications\/[^"']*\.app\/Contents/.test(src));
 check("(source) firefox.mjs uses browserCandidates, planHome, processEnvs and installManifests", ["browserCandidates(", "planHome(", "processEnvs(", "installManifests("].every((f) => src.includes(f)));
 check("(source) every process firefox.mjs starts takes its env from processEnvs", !/env: plan\.env/.test(src) && (src.match(/env: envs\.(daemon|browser|mcp|doctor|install)/g) ?? []).length >= 5);
+
+// ---- 6. the Windows plan and its registry key: firefox-windows.mjs (an in-memory registry, every OS), run here so CI needs no new step ----
+console.log("-- firefox-windows.mjs");
+bad += await (await import("./firefox-windows.mjs")).run();
 
 rmSync(t, { recursive: true, force: true });
 process.exit(bad ? 1 : 0);
