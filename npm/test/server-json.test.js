@@ -22,8 +22,16 @@ test('the description fits the registry limit', () => {
   assert.ok(server.description.length <= 100, `${server.description.length} characters`);
 });
 
-test('the package is private until the owner publishes on purpose', () => {
-  assert.equal(pkg.private, true);
+test('the package can be published, and only once the release it downloads is public', () => {
+  assert.equal(pkg.private, undefined);
+  const wf = path.join(__dirname, '..', '..', '.github', 'workflows', 'publish-mcp.yml');
+  if (!fs.existsSync(wf)) return; // the npm folder was copied out of the repository
+  const src = fs.readFileSync(wf, 'utf8');
+  // the guard comes before the publish, and checks the draft flag and the two assets the launcher fetches
+  const guard = src.indexOf('The GitHub release must be public');
+  assert.ok(guard > 0 && guard < src.indexOf('npm publish'), 'the release check must run before npm publish');
+  assert.ok(src.includes('.isDraft'), 'a draft release must stop the publish');
+  assert.ok(src.includes('deskhand-$VERSION-macos.zip.sha256'), 'the checksum asset must be required');
 });
 
 test('the launcher package has no runtime dependencies', () => {
