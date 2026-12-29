@@ -181,6 +181,8 @@ pub struct Secrets {
     bindings: HashMap<String, Vec<String>>,
     /// Per secret, the web sites a browser page may receive it at (`--secret-bind-site`); a secret with none is never typed into a page.
     sites: HashMap<String, Vec<String>>,
+    /// The same from the policy file (`secret_sites`), swapped whole whenever the file is read again; a secret may go where either says.
+    file_sites: HashMap<String, Vec<String>>,
     memory: HashMap<String, Secret>,
     file: Option<PathBuf>,
     keychain: bool,
@@ -189,7 +191,7 @@ pub struct Secrets {
 }
 
 impl Secrets {
-    pub fn none() -> Self { Self { bindings: HashMap::new(), sites: HashMap::new(), memory: HashMap::new(), file: None, keychain: false, loads: AtomicU32::new(0) } }
+    pub fn none() -> Self { Self { bindings: HashMap::new(), sites: HashMap::new(), file_sites: HashMap::new(), memory: HashMap::new(), file: None, keychain: false, loads: AtomicU32::new(0) } }
 
     /// Test and injected values. No file, no keychain.
     pub fn memory(bindings: Vec<(String, Vec<String>)>, values: Vec<(String, String)>) -> Self {
@@ -215,6 +217,22 @@ impl Secrets {
         self
     }
 
+    /// The same, at start-up, from the policy file read then.
+    pub fn with_file_sites(mut self, sites: &[(String, Vec<String>)]) -> Self { self.set_file_sites(sites); self }
+
+    /// Replace the sites the policy file gives (an empty list: the file gives none, as when it is broken). Patterns `valid_site_pattern`
+    /// does not accept are dropped; the file's own parse has refused them already.
+    pub fn set_file_sites(&mut self, sites: &[(String, Vec<String>)]) {
+        self.file_sites = sites.iter().map(|(n, l)| (n.clone(), l.iter().filter(|p| valid_site_pattern(p)).cloned().collect())).collect();
+    }
+
+    /// Where secret `name` may be typed in a page: the flags' sites and the file's.
+    fn sites_of(&self, name: &str) -> Vec<String> {
+        let mut all = self.sites.get(name).cloned().unwrap_or_default();
+        for p in self.file_sites.get(name).into_iter().flatten() { if !all.contains(p) { all.push(p.clone()); } }
+        all
+    }
+
     pub fn loads(&self) -> u32 { self.loads.load(Ordering::Relaxed) }
 
     pub(crate) fn bound_apps(&self, name: &str) -> Option<&[String]> {
@@ -222,7 +240,7 @@ impl Secrets {
     }
 
     pub(crate) fn load(&self, name: &str) -> Result<Secret, ErrorCode> {
-        self.load_value(name).map(|s| s.with_sites(self.sites.get(name).cloned().unwrap_or_default()))
+        self.load_value(name).map(|s| s.with_sites(self.sites_of(name)))
     }
 
     fn load_value(&self, name: &str) -> Result<Secret, ErrorCode> {
@@ -440,6 +458,18 @@ mod tests {
         for no in ["http://login.example.com/", "https://login.example.com:8443/", "https://login.example.com:443/", "https://user@login.example.com/", "https://login.example.com@evil.example/", "https://[::1]/", "https://127.0.0.1/", "https://localhost/", "ftp://login.example.com/", "login.example.com", "HTTPS://login.example.com/", "https://login.example.com./x/\u{0}"] {
             assert!(secret_site_host(no).is_none(), "{no:?}");
         }
+    }
+
+    #[test]
+    fn the_files_sites_and_the_flags_sites_both_count_and_the_file_can_take_its_own_back() {
+        let mut s = Secrets::memory(vec![("v".into(), vec!["Chrome".into()])], vec![("v".into(), "x".into())]).with_sites(vec![("v".into(), vec!["*.flag.example".into()])]);
+        assert_eq!(s.load("v").unwrap().sites(), ["*.flag.example".to_string()], "no file: the flags' only");
+        s.set_file_sites(&[("v".into(), vec!["*.file.example".into(), "*.flag.example".into(), "not a site".into()]), ("other".into(), vec!["a.example.com".into()])]);
+        assert_eq!(s.load("v").unwrap().sites(), ["*.flag.example".to_string(), "*.file.example".to_string()], "both, once each, a bad pattern dropped");
+        s.set_file_sites(&[("v".into(), vec!["*.new.example".into()])]);
+        assert_eq!(s.load("v").unwrap().sites(), ["*.flag.example".to_string(), "*.new.example".to_string()], "the file's list is replaced whole, not added to");
+        s.set_file_sites(&[]);
+        assert_eq!(s.load("v").unwrap().sites(), ["*.flag.example".to_string()], "a file that gives none takes its sites back; the flags' stay");
     }
 
     #[test]

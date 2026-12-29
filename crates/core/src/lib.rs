@@ -127,7 +127,7 @@ pub use outcome::{settings_url, Check, Outcome};
 pub use pointer::{Anchor, AnchorError, Button, Fraction, Pointer, PointerArgs, ScrollUnit, Spot, MAX_COORD, MAX_MARGIN, MAX_SCROLL_LINES, MAX_SCROLL_PIXELS};
 pub use policy::{AskRules, Explanation, ForegroundRule, Policy, PolicyFile, SiteAsk, ASK_KINDS, MAX_POLICY_BYTES, POLICY_VERSION};
 pub use caps::{caps_of_action, caps_of_capability, caps_of_kind, Cap, CapRules, CapSet, CapSource, CapVerdict, Decision, CAPS};
-pub use policy_reload::{file_name as policy_file_name, policy_hash, read_once as read_policy_once, Effective, PolicyFlags, PolicyReloader, Reload, ReloadOutcome};
+pub use policy_reload::{file_name as policy_file_name, policy_hash, read_once as read_policy_once, secret_sites_summary, Effective, PolicyFlags, PolicyReloader, Reload, ReloadOutcome};
 pub use refs::{is_ref, RefError, RefTable};
 pub use risky::{risky_at_point, risky_label, risky_node, risky_title, PointRisk, RiskyHit, RiskyMode};
 pub use stop::{StopDetector, BOUNCE as STOP_BOUNCE, MAX_TAP as STOP_MAX_TAP, WINDOW as STOP_WINDOW};

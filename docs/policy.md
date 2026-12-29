@@ -23,9 +23,20 @@ The approvals that `ask` leads to, and the other gates (stop, risky gate, budget
       "Mail":     { "input": "deny", "screenshot": "deny" },
       "TextEdit": { "screenshot": "allow" }
     }
-  }
+  },
+  "secret_sites": { "ats": ["*.myworkdayjobs.com", "*.icims.com", "jobs.example.com"] }
 }
 ```
+
+`secret_sites` is the same list as `--secret-bind-site name=host,*.domain`, kept in the file so that adding a site is one edit and no
+restart: per secret name, the web sites a browser page may receive that secret at (see
+[`type_secret` into a web page](trust.md)). A secret still needs its `--secret-bind name=<browser>` and every condition there; the
+file only says where on the web it may go. The sites of the flag and of the file add up. Each name must be a secret name, each
+entry a lower-case host or `*.domain` (no scheme, port, path or address, no bare or top-level wildcard), a list may not be empty,
+and a name may not appear twice (at most 64 secrets and 200 sites each); anything else stops the start, or, on a reload, blocks
+everything like any invalid edit. A reload replaces the file's sites whole (a site taken out of the file is gone at once), and a file
+that cannot be used leaves only the sites the flags name. The audit log's `policy.reload` line names the secrets and how many sites
+each has, never the list.
 
 Every key is optional. Anything the build does not understand stops `mcp` or `daemon` before they start (exit 2), with the
 reason: an unknown key at any level, a repeated key at any level (a repeated app name in `capabilities.apps` too), a wrong

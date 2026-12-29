@@ -1662,8 +1662,12 @@ impl<P: Platform> Engine<P> {
                 self.policy = e.policy();
                 self.risky = e.risky;
                 self.foreground_rule = e.foreground;
+                self.secrets.set_file_sites(&e.secret_sites);
             }
-            None => self.policy = Policy::broken(),
+            None => {
+                self.policy = Policy::broken();
+                self.secrets.set_file_sites(&[]); // a file that cannot be used gives no site: that only narrows
+            }
         }
         self.policy_note = Some(note);
         // ids read from a window's picture were served under the old rules: none is aimed at again without a new read
@@ -2699,7 +2703,7 @@ impl<P: Platform> Engine<P> {
 
     /// The value of secret `name` for `app`, after the binding is judged once more (so a later edit that skips the early gate still
     /// cannot type an unbound secret) and the value is known to be non-empty text. A refusal says why in the detail.
-    fn loaded_secret(&mut self, app: &str, name: &str) -> Result<Secret, ErrorCode> {
+    pub(crate) fn loaded_secret(&mut self, app: &str, name: &str) -> Result<Secret, ErrorCode> {
         self.gate_secret(app, name)?;
         let secret = match self.secrets.load(name) {
             Ok(s) => s,

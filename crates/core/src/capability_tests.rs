@@ -734,3 +734,22 @@ fn the_recogniser_never_runs_on_the_read_plan_or_act_path_when_screenshots_are_d
         assert_eq!(runs.runs(), 1, "{verdict:?}: read");
     }
 }
+
+/// `secret_sites` of the policy file reach the secrets of a running engine on a reload, and a file that cannot be used takes them
+/// back (a broken policy only narrows).
+#[test]
+fn a_reload_swaps_the_secret_sites_and_a_broken_file_takes_them_back() {
+    use crate::Secrets;
+    let secrets = || Secrets::memory(vec![("ats".into(), vec!["App".into()])], vec![("ats".into(), "pw".into())]);
+    let mut e = Engine::new(FakePlatform::new("App"), Policy::deny(vec![])).with_secrets(secrets());
+    let sites = |e: &mut Engine<FakePlatform>| e.loaded_secret("App", "ats").unwrap().sites().to_vec();
+    assert!(sites(&mut e).is_empty(), "no file: none");
+    e.apply_policy(Some(&eff(r#"{"secret_sites":{"ats":["*.icims.com"]}}"#)), "v1".into());
+    assert_eq!(sites(&mut e), ["*.icims.com".to_string()]);
+    e.apply_policy(Some(&eff(r#"{"secret_sites":{"ats":["*.taleo.net"]}}"#)), "v2".into());
+    assert_eq!(sites(&mut e), ["*.taleo.net".to_string()], "replaced, not added to");
+    e.apply_policy(None, "broken".into());
+    assert!(sites(&mut e).is_empty(), "a file that cannot be used gives none");
+    e.apply_policy(Some(&eff("{}")), "ok".into());
+    assert!(sites(&mut e).is_empty(), "a valid file without the key gives none");
+}

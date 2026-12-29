@@ -289,6 +289,8 @@ pub struct Cli {
     pub policy_flags: deskhand_core::PolicyFlags,
     /// The capability matrix (from the policy file; there is no flag for it).
     pub capabilities: deskhand_core::CapRules,
+    /// `secret_sites` of the policy file read at start-up (a reload hands the new ones to the engine itself).
+    pub policy_secret_sites: Vec<(String, Vec<String>)>,
     /// The policy file's version (0: none) and `sha256:` hash, as read at startup.
     pub policy_version: u32,
     pub policy_hash: Option<String>,
@@ -1273,7 +1275,7 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
     if let Some(a) = &allow { deskhand_core::check_app_entries("--allow", a)?; }
     deskhand_core::check_app_entries("--deny", &deny)?;
     let policy_flags = deskhand_core::PolicyFlags { allow: allow.clone(), deny: deny.clone(), ask: ask.clone(), risky, foreground };
-    let (mut capabilities, mut policy_version, mut policy_hash) = (deskhand_core::CapRules::default(), 0, None);
+    let (mut capabilities, mut policy_version, mut policy_hash, mut policy_secret_sites) = (deskhand_core::CapRules::default(), 0, None, Vec::new());
     if let Some(path) = &policy_file {
         // --no-policy-reload reads it exactly as before hot reload; a watched file must also be the user's alone (R4.1), and
         // why it is refused is said on its own, without the usage text
@@ -1286,6 +1288,7 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
         policy_hash = Some(hash);
         (allow, deny, ask, risky, capabilities, policy_version) = (eff.allow, eff.deny, eff.ask, eff.risky, eff.caps, eff.version);
         foreground = Some(eff.foreground);
+        policy_secret_sites = eff.secret_sites;
     }
     ask = ask.validated().map_err(|e| format!("--ask-actions / ask: {e}"))?;
     // ---- end r4.2 approvals ----
@@ -1338,7 +1341,7 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
     if evalopts.real_apps && evalopts.llm {
         return Err("--real-apps and --llm are two suites: run them one at a time".into());
     }
-    let cli = Cli { command, evalopts, json, metrics, allow, deny, socket, daemon, fake, audit, audit_max_bytes, audit_keep, record, follow, verify, kinds, count, for_secs, duration_secs, schedule_dir, trigger_dir, traces, browser_bridge, browser, extension_ids, dir, bridge, bridge_hosts, host_dir, allow_sites, deny_sites, upload_dirs, allow_all_sites, allow_private_network, plugins, grants, self_heal, no_self_heal, focus_settle_ms, restore_focus, no_restore_focus, no_indicator, clipboard, risky, budgets, foreground: foreground.unwrap_or_default(), full, taint, shadow, shadow_report, secrets_file, secret_binds, secret_site_binds, ask, approval_ttl_ms, approver_prompt, approver_auth, approver_notify, elicit_approvals, export_format, from_seq, to_seq, since, until, proof, allow_broken, force, policy_file, policy_flags, capabilities, policy_version, policy_hash, no_policy_reload, yes, params, trust_project_recipes, allow_quit, allow_risky, return_state, recipe_dirs, recipe_name, recipe_app, keep_ids, out, include_text, dry_run, stop_on_diverge, speed, html, live, allow_coordinates, once, interval_secs, otel_endpoint, otel_insecure_remote, otel_interval_secs, start_daemon, daemon_args };
+    let cli = Cli { command, evalopts, json, metrics, allow, deny, socket, daemon, fake, audit, audit_max_bytes, audit_keep, record, follow, verify, kinds, count, for_secs, duration_secs, schedule_dir, trigger_dir, traces, browser_bridge, browser, extension_ids, dir, bridge, bridge_hosts, host_dir, allow_sites, deny_sites, upload_dirs, allow_all_sites, allow_private_network, plugins, grants, self_heal, no_self_heal, focus_settle_ms, restore_focus, no_restore_focus, no_indicator, clipboard, risky, budgets, foreground: foreground.unwrap_or_default(), full, taint, shadow, shadow_report, secrets_file, secret_binds, secret_site_binds, ask, approval_ttl_ms, approver_prompt, approver_auth, approver_notify, elicit_approvals, export_format, from_seq, to_seq, since, until, proof, allow_broken, force, policy_file, policy_flags, capabilities, policy_secret_sites, policy_version, policy_hash, no_policy_reload, yes, params, trust_project_recipes, allow_quit, allow_risky, return_state, recipe_dirs, recipe_name, recipe_app, keep_ids, out, include_text, dry_run, stop_on_diverge, speed, html, live, allow_coordinates, once, interval_secs, otel_endpoint, otel_insecure_remote, otel_interval_secs, start_daemon, daemon_args };
     if cli.start_daemon && !(cli.command == Command::Mcp && cli.remote()) {
         return Err("--start-daemon belongs to `deskhand mcp --daemon` (or --socket): it starts the daemon that command attaches to".into());
     }
