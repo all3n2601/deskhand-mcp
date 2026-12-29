@@ -779,6 +779,10 @@ fn a_file_of_keys_or_credentials_cannot_be_opened_on_the_screen_and_an_ordinary_
         for f in ["innocent.txt", "docs/id_ed25519"] {
             assert_eq!(open(&mut e, f).err(), Some(ErrorCode::PolicyBlocked), "{f}: judged where it really is");
         }
+        // a second name for a key file: no name says what it is, so a file with more than one name is not opened
+        std::fs::hard_link(dir.join(".ssh").join("id_ed25519"), dir.join("plain.txt")).unwrap();
+        assert_eq!(open(&mut e, "plain.txt").err(), Some(ErrorCode::PolicyBlocked), "hard link");
+        assert!(e.take_detail().is_some_and(|d| d.contains("more than one name")));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

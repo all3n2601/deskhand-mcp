@@ -121,8 +121,15 @@
   // a field that stopped being type=password (a "show password" control, the page's own script) shows its value. `secretShown` says
   // whether one does now, so the extension can refuse the picture; it never says what the field holds.
   const filled = [];
-  const markFilled = (el) => { if (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") { filled.push(new WeakRef(el)); if (filled.length > 50) filled.shift(); } };
-  const secretShown = () => filled.some((r) => { const e = r.deref(); if (!e || !e.isConnected || e.value === "") return false; if (!(e.tagName === "INPUT" && (e.type || "").toLowerCase() === "password")) return true; const ts = getComputedStyle(e).webkitTextSecurity; return ts !== undefined && ts !== "" && ts !== "disc" && ts !== "circle" && ts !== "square"; });
+  let filledOverflow = false; // more fields than the list holds: from then on a picture is never taken (no field is forgotten)
+  // `wasPassword`: the field was a password field when the person was shown it, whatever it is by the time of the write
+  const markFilled = (el, wasPassword) => {
+    if (!(el.tagName === "INPUT" && ((el.type || "").toLowerCase() === "password" || wasPassword))) return;
+    if (filled.some((r) => r.deref() === el)) return;
+    if (filled.length >= 50) { const i = filled.findIndex((r) => !r.deref()); if (i < 0) { filledOverflow = true; return; } filled.splice(i, 1); }
+    filled.push(new WeakRef(el));
+  };
+  const secretShown = () => filledOverflow || filled.some((r) => { const e = r.deref(); if (!e || !e.isConnected || e.value === "") return false; if (!(e.tagName === "INPUT" && (e.type || "").toLowerCase() === "password")) return true; const ts = getComputedStyle(e).webkitTextSecurity; return ts !== undefined && ts !== "" && ts !== "disc" && ts !== "circle" && ts !== "square"; });
   const isSecret = (el) => holdsTyped(el) || (el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "password")
     || ((el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") && SECRET_AUTOCOMPLETE.test((el.getAttribute("autocomplete") || "").toLowerCase()))
     || cardExpiry(el);
@@ -1527,12 +1534,11 @@
       const f = pin && pin.el.isConnected ? credField(pin.el) : null;
       if (!pin || !f || f.type !== pin.type || f.label !== pin.label) out.gone.push(e.token);
       else if (e.value === "") out.empty.push(e.token); // nothing typed: the field is left as it is
-      else todo.push([e.token, pin.el, e.value]);
+      else { todo.push([e.token, pin.el, e.value]); markFilled(pin.el, pin.type === "password"); } // tracked before the first write: a page's handler may change the type between writes
     }
     const written = [];
     for (const [token, el, value] of todo) {
       if (!el.isConnected) { out.gone.push(token); continue; }
-      markFilled(el); // while it is still a password field (a field of another kind has nothing to hide behind)
       typed.add(el); // a secret from before the page hears of it: no event it sees can carry the value anywhere
       el.focus({ preventScroll: true });
       writeValue(el, value);

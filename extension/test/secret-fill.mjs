@@ -153,6 +153,11 @@ check("a page cannot unmask a password field by style in Chrome (its own rule wi
 await evaluate(`document.getElementById("pw").style.webkitTextSecurity = ""; true`);
 await evaluate(`document.getElementById("pw").type = "text"; document.getElementById("pw").value = ""; true`);
 check("an emptied field shows nothing", (await run({ cmd: "secret_shown" })).ok?.shown === false);
+// more filled fields than the list holds: nothing is forgotten, so a picture is refused from then on (never an eviction of a live field)
+await visit(HOME);
+await evaluate(`for (let i = 0; i < 52; i++) { const e = document.createElement("input"); e.type = "password"; e.id = "many" + i; document.body.appendChild(e); } true`);
+for (let i = 0; i < 52; i++) { await focus("many" + i); await fill(["*.myworkdayjobs.com"]); }
+check("52 filled fields: a picture is refused, not a field forgotten", (await run({ cmd: "secret_shown" })).ok?.shown === true);
 await evaluate(`document.getElementById("pw").type = "password"; true`);
 await clean(); await focus("eat");
 r = await fill(["*.myworkdayjobs.com"]);

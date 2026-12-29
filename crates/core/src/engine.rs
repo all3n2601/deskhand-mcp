@@ -1109,6 +1109,14 @@ impl<P: Platform> Engine<P> {
             self.last_detail = Some("open_resource: that is a file that holds keys, credentials, history or a browser's data, which the agent may not open on the screen. Nothing was done; ask the person".into());
             return Err(ErrorCode::PolicyBlocked);
         }
+        // a second name for the same file (a hard link) leads to whatever it was made from, and no name can say which: only a file
+        // with one name is opened (an upload is held to the same rule)
+        #[cfg(unix)]
+        if is_file && std::fs::metadata(&argument).is_ok_and(|m| { use std::os::unix::fs::MetadataExt; m.is_file() && m.nlink() > 1 }) {
+            self.metrics.policy_blocks += 1;
+            self.last_detail = Some("open_resource: that file has more than one name (a hard link), so it cannot be told from a file the agent may not open. Nothing was done; ask the person".into());
+            return Err(ErrorCode::PolicyBlocked);
+        }
         // a link file goes where it points, and a page runs its scripts in any app but an editor: either way the site rules would be
         // skipped. Judged on the path as given and on the place it really is (a link named .txt that leads to a page is the page), and by
         // what the file starts with (a page called notes.txt is still a page). `who` is the app that will open it (None: not known)

@@ -432,12 +432,20 @@ async function screenshot(msg) {
   }
   // a picture shows what the page shows: a password field that was filled with a secret and has since been turned into a plain text
   // field ("show password") would show it. Checked before and after the capture; the picture is dropped if either says so.
-  const shown = async () => (await inPage(msg.tab, { cmd: "secret_shown" })).ok?.shown === true;
-  if (await shown()) return { err: "permission_denied" };
+  // An answer that is not a plain "no" is a refusal: only a page the browser forbids scripting (where nothing can have been filled)
+  // is photographed without one.
+  const probe = async () => {
+    const r = await inPage(msg.tab, { cmd: "secret_shown" });
+    if (r.ok?.shown === false || r.err === "unsupported") return null;
+    return { err: r.ok?.shown === true ? "permission_denied" : "unavailable" };
+  };
+  const first = await probe();
+  if (first) return first;
   const dataUrl = await api.tabs.captureVisibleTab(before.windowId, { format: "png" });
   const after = await get();
   if (!after || !after.active || after.url !== before.url) return { err: "not_found" };
-  if (await shown()) return { err: "permission_denied" };
+  const last = await probe();
+  if (last) return last;
   const side = Math.min(Math.max(Number(msg.max_side) || 1568, 64), 4096);
   let pic;
   try { pic = await shrink(dataUrl, side); } catch (_) { return { err: "unavailable" }; }
