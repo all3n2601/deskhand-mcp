@@ -1,5 +1,7 @@
 //! `deskhand mcp --daemon --start-daemon`: the real binary, with the fake backend, a socket of its own and a throwaway
 //! home for the log and the start lock (`DESKHAND_AUDIT` decides where those go).
+//! Unix only, like `--start-daemon` itself.
+#![cfg(unix)]
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
