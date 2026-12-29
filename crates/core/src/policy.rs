@@ -156,10 +156,41 @@ pub struct PolicyFile {
     pub version: u32,
     /// `capabilities` (version 2): the capability matrix.
     pub caps: CapRules,
+    /// `secret_sites`: per secret name, the web sites a browser page may receive it at (what `--secret-bind-site` names, kept in a
+    /// file that is read again while running). Never a value, only names of secrets and hosts.
+    pub secret_sites: Vec<(String, Vec<String>)>,
 }
 
 impl Default for PolicyFile {
-    fn default() -> Self { Self { allow: None, deny: vec![], ask: AskRules::default(), risky_ask: false, foreground: None, version: 1, caps: CapRules::default() } }
+    fn default() -> Self { Self { allow: None, deny: vec![], ask: AskRules::default(), risky_ask: false, foreground: None, version: 1, caps: CapRules::default(), secret_sites: vec![] } }
+}
+
+/// Most secrets a file may name sites for, and most sites for each: a bound, not a use case.
+const MAX_SECRET_SITE_NAMES: usize = 64;
+const MAX_SECRET_SITES_EACH: usize = 200;
+
+/// `secret_sites`: an object of secret name to a list of site patterns, kept in order. A name given twice is refused (a map would
+/// keep the last and hide the first).
+#[derive(Default)]
+struct SecretSites(Vec<(String, Vec<String>)>);
+
+impl<'de> serde::Deserialize<'de> for SecretSites {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = SecretSites;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("an object of secret name to a list of sites") }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<SecretSites, A::Error> {
+                let mut out: Vec<(String, Vec<String>)> = vec![];
+                while let Some((k, v)) = m.next_entry::<String, Vec<String>>()? {
+                    if out.iter().any(|(n, _)| *n == k) { return Err(serde::de::Error::custom(format!("duplicate secret {k:?} in secret_sites"))); }
+                    out.push((k, v));
+                }
+                Ok(SecretSites(out))
+            }
+        }
+        d.deserialize_map(V)
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -171,6 +202,7 @@ struct FileShape {
     #[serde(default)] ask: Option<FileAsk>,
     #[serde(default)] foreground: Option<ForegroundRule>,
     #[serde(default)] capabilities: Option<FileCaps>,
+    #[serde(default)] secret_sites: Option<SecretSites>,
 }
 
 #[derive(serde::Deserialize)]
@@ -278,7 +310,27 @@ impl PolicyFile {
                 CapRules { global, apps: c.apps.0 }.validated()?
             }
         };
-        Ok(Self { allow: f.allow, deny: f.deny, ask: rules, risky_ask: ask.risky, foreground: f.foreground, version, caps })
+        // `secret_sites`: every name a secret name, every entry a site pattern (a name or `*.domain`, never an address or a bare
+        // wildcard): an entry that could never match is an error, not a rule about nothing. A list `[]` also parses as a struct
+        // field of this shape, so the table must be an object, as written
+        let secret_sites = match f.secret_sites {
+            None => vec![],
+            Some(t) => {
+                let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not a valid policy file: {e}"))?;
+                if !v["secret_sites"].is_object() { return Err("not a valid policy file: secret_sites must be a JSON object of secret name to a list of sites".into()); }
+                if t.0.len() > MAX_SECRET_SITE_NAMES { return Err(format!("secret_sites names {} secrets; the limit is {MAX_SECRET_SITE_NAMES}", t.0.len())); }
+                for (name, sites) in &t.0 {
+                    if !crate::secrets::valid_secret_name(name) { return Err(format!("secret_sites: {name:?} is not a secret name (1 to 64 characters: letters, digits, '.', '_' or '-')")); }
+                    if sites.is_empty() { return Err(format!("secret_sites.{name}: the list is empty (leave the secret out to bind it to no site)")); }
+                    if sites.len() > MAX_SECRET_SITES_EACH { return Err(format!("secret_sites.{name} lists {} sites; the limit is {MAX_SECRET_SITES_EACH}", sites.len())); }
+                    if let Some(bad) = sites.iter().find(|p| !crate::secrets::valid_site_pattern(p)) {
+                        return Err(format!("secret_sites.{name}: {bad:?} is not a site pattern (a lower-case host such as login.example.com, or *.example.com for every host under it; no scheme, port, path or address)"));
+                    }
+                }
+                t.0
+            }
+        };
+        Ok(Self { allow: f.allow, deny: f.deny, ask: rules, risky_ask: ask.risky, foreground: f.foreground, version, caps, secret_sites })
     }
 }
 
@@ -495,6 +547,34 @@ mod tests {
     use super::*;
 
     fn s(v: &[&str]) -> Vec<String> { v.iter().map(|x| x.to_string()).collect() }
+
+    #[test]
+    fn the_policy_file_names_the_sites_a_secret_may_go_to_and_refuses_what_could_never_match() {
+        let f = PolicyFile::parse(r#"{"secret_sites":{"ats":["*.icims.com","jobs.example.com"],"default":["*.myworkdayjobs.com"]}}"#).unwrap();
+        assert_eq!(f.secret_sites, vec![("ats".to_string(), s(&["*.icims.com", "jobs.example.com"])), ("default".to_string(), s(&["*.myworkdayjobs.com"]))]);
+        assert!(PolicyFile::parse("{}").unwrap().secret_sites.is_empty(), "absent: no sites");
+        for bad in [
+            r#"{"secret_sites":[]}"#,                                              // not an object
+            r#"{"secret_sites":"ats"}"#,
+            r#"{"secret_sites":{"ats":"*.icims.com"}}"#,                           // not a list
+            r#"{"secret_sites":{"ats":[]}}"#,                                      // a list that says nothing
+            r#"{"secret_sites":{"ats":["*"]}}"#,                                   // a bare wildcard
+            r#"{"secret_sites":{"ats":["*.com"]}}"#,                               // a top-level wildcard
+            r#"{"secret_sites":{"ats":["https://login.example.com"]}}"#,           // a scheme
+            r#"{"secret_sites":{"ats":["login.example.com:8443"]}}"#,              // a port
+            r#"{"secret_sites":{"ats":["login.example.com/path"]}}"#,              // a path
+            r#"{"secret_sites":{"ats":["10.0.0.1"]}}"#,                            // an address
+            r#"{"secret_sites":{"ats":["Login.Example.com"]}}"#,                   // not lower case
+            r#"{"secret_sites":{"bad name":["login.example.com"]}}"#,              // not a secret name
+            r#"{"secret_sites":{"ats":["a.example.com"],"ats":["b.example.com"]}}"#, // the first would be hidden
+            r#"{"secret_sites":{"ats":["a.example.com"]},"secret_sites":{}}"#,
+            r#"{"secret_sites":{"ats":[1]}}"#,
+        ] {
+            assert!(PolicyFile::parse(bad).is_err(), "{bad} must not load");
+        }
+        let many = (0..=MAX_SECRET_SITES_EACH).map(|i| format!("\"h{i}.example.com\"")).collect::<Vec<_>>().join(",");
+        assert!(PolicyFile::parse(&format!(r#"{{"secret_sites":{{"ats":[{many}]}}}}"#)).unwrap_err().contains("limit"));
+    }
 
     #[test]
     fn only_a_policy_with_something_in_it_restricts() {

@@ -1076,7 +1076,7 @@ fn console_uid() -> Option<u32> {
 #[cfg(target_os = "macos")]
 fn frontmost_via_lsappinfo() -> Option<String> {
     let run = |args: &[&str]| {
-        let o = std::process::Command::new("lsappinfo").args(args).output().ok()?;
+        let o = std::process::Command::new("/usr/bin/lsappinfo").args(args).output().ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     };
     let asn = run(&["front"])?;
@@ -1666,7 +1666,7 @@ fn capture_window_part(app: &str, max_side: Option<u32>, rect: Option<&deskhand_
     let run = |cmd: &mut Command| cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
     let result = (|| {
         // -x no sound, -o no shadow, -l one window by id
-        if !run(Command::new("screencapture").args(["-x", "-o", "-t", "png", "-l", &win.id.to_string()]).arg(&path)) {
+        if !run(Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-t", "png", "-l", &win.id.to_string()]).arg(&path)) {
             note_unavailable(app, "window capture failed (`screencapture`). Check Screen Recording permission and run deskhand doctor.");
             return Err(ErrorCode::Unavailable);
         }
@@ -1681,12 +1681,12 @@ fn capture_window_part(app: &str, max_side: Option<u32>, rect: Option<&deskhand_
             None => None,
             Some(r) => {
                 let c = r.crop(win.w, win.h, w, h).map_err(|_| ErrorCode::InvalidInput)?;
-                if !run(Command::new("sips").args(sips_crop_args(&c)).arg(&path)) { return Err(ErrorCode::Unavailable); }
+                if !run(Command::new("/usr/bin/sips").args(sips_crop_args(&c)).arg(&path)) { return Err(ErrorCode::Unavailable); }
                 Some(c)
             }
         };
         let (cw, ch) = crop.map_or((w, h), |c| (c.pw, c.ph));
-        if cw.max(ch) > max_side && !run(Command::new("sips").args(["-Z", &max_side.to_string()]).arg(&path)) {
+        if cw.max(ch) > max_side && !run(Command::new("/usr/bin/sips").args(["-Z", &max_side.to_string()]).arg(&path)) {
             return Err(ErrorCode::Unavailable);
         }
         let png = std::fs::read(&path).map_err(|_| ErrorCode::Unavailable)?;
@@ -1801,7 +1801,7 @@ fn clipboard_capability(req: &Capability) -> Result<CapResult, ErrorCode> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let read = || -> Result<String, ErrorCode> {
-        let o = Command::new("pbpaste").args(["-Prefer", "txt"]).stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|_| {
+        let o = Command::new("/usr/bin/pbpaste").args(["-Prefer", "txt"]).stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|_| {
             note_unavailable("", "clipboard command (`pbpaste`) failed. Check that the user pasteboard service is running.");
             ErrorCode::Unavailable
         })?;
@@ -1814,7 +1814,7 @@ fn clipboard_capability(req: &Capability) -> Result<CapResult, ErrorCode> {
     match req {
         Capability::ClipboardRead => Ok(CapResult::Text { text: read()? }),
         Capability::ClipboardWrite { text } => {
-            let mut c = Command::new("pbcopy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| {
+            let mut c = Command::new("/usr/bin/pbcopy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| {
                 note_unavailable("", "clipboard command (`pbcopy`) failed. Check that the user pasteboard service is running.");
                 ErrorCode::Unavailable
             })?;
@@ -1948,7 +1948,7 @@ fn launch_app(app: &str, activate: bool) -> Result<Outcome, ErrorCode> {
     if was_running.is_none() && deskhand_core::split_instance(app).1.is_some() { return Err(ErrorCode::NotFound); }
     if was_running.is_none() {
         // the name is a value of `-a`, never parsed as an option (checked by `launchable_name`)
-        let ok = std::process::Command::new("open").args(["-g", "-a", app]).stdin(std::process::Stdio::null())
+        let ok = std::process::Command::new("/usr/bin/open").args(["-g", "-a", app]).stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
         if !ok { return Err(ErrorCode::NotFound); } // `open` says no app has that name
     }
@@ -3324,7 +3324,7 @@ impl Platform for MacPlatform {
     }
 
     fn apps(&self) -> Result<Vec<String>, ErrorCode> {
-        let o = std::process::Command::new("lsappinfo").arg("list").output().map_err(|_| {
+        let o = std::process::Command::new("/usr/bin/lsappinfo").arg("list").output().map_err(|_| {
             note_unavailable("", "lsappinfo failed to list running apps. Check that a desktop session is active and run deskhand doctor.");
             ErrorCode::Unavailable
         })?;
@@ -3336,7 +3336,7 @@ impl Platform for MacPlatform {
     }
 
     fn app_infos(&self) -> Result<Vec<deskhand_core::AppInfo>, ErrorCode> {
-        let o = std::process::Command::new("lsappinfo").arg("list").output().map_err(|_| {
+        let o = std::process::Command::new("/usr/bin/lsappinfo").arg("list").output().map_err(|_| {
             note_unavailable("", "lsappinfo failed to list running apps. Check that a desktop session is active and run deskhand doctor.");
             ErrorCode::Unavailable
         })?;
@@ -4126,7 +4126,7 @@ mod tests {
     fn bring_back_the_previous_app_through_axfrontmost() {
         let original = frontmost_app().expect("a frontmost app");
         eprintln!("front now: {original}");
-        let _ = std::process::Command::new("osascript").args(["-e", "tell application \"Finder\" to activate"]).status();
+        let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", "tell application \"Finder\" to activate"]).status();
         let t = std::time::Instant::now();
         while frontmost_app().as_deref() == Some(original.as_str()) && t.elapsed().as_secs() < 3 { std::thread::sleep(std::time::Duration::from_millis(10)); }
         eprintln!("Finder in front after {} ms: {:?}", t.elapsed().as_millis(), frontmost_app());
@@ -4144,10 +4144,10 @@ mod tests {
     #[test]
     fn the_front_app_is_the_one_launch_services_names() {
         let ls_pid = || -> Option<i32> {
-            let o = std::process::Command::new("lsappinfo").arg("front").output().ok()?;
+            let o = std::process::Command::new("/usr/bin/lsappinfo").arg("front").output().ok()?;
             let asn = String::from_utf8_lossy(&o.stdout).trim().to_string();
             if !asn.starts_with("ASN:") { return None; }
-            let i = std::process::Command::new("lsappinfo").args(["info", "-only", "pid", &asn]).output().ok()?;
+            let i = std::process::Command::new("/usr/bin/lsappinfo").args(["info", "-only", "pid", &asn]).output().ok()?;
             let t = String::from_utf8_lossy(&i.stdout).to_string();
             t.split_once("pid = ")?.1.split_whitespace().next()?.parse().ok()
         };
@@ -4435,7 +4435,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn pixel(dir: &std::path::Path, png: &std::path::Path, x: u32, y: u32) -> (u8, u8, u8) {
         let bmp = dir.join("p.bmp");
-        let ok = std::process::Command::new("sips").args(["-s", "format", "bmp"]).arg(png).arg("--out").arg(&bmp).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap().success();
+        let ok = std::process::Command::new("/usr/bin/sips").args(["-s", "format", "bmp"]).arg(png).arg("--out").arg(&bmp).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap().success();
         assert!(ok);
         let b = std::fs::read(&bmp).unwrap();
         let off = u32::from_le_bytes(b[10..14].try_into().unwrap()) as usize;
@@ -4462,7 +4462,7 @@ mod tests {
         assert_eq!((crop.px, crop.py, crop.pw, crop.ph), (6, 2, 10, 8));
         let out = dir.join("cut.png");
         std::fs::copy(&src, &out).unwrap();
-        let ok = std::process::Command::new("sips").args(sips_crop_args(&crop)).arg(&out).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap().success();
+        let ok = std::process::Command::new("/usr/bin/sips").args(sips_crop_args(&crop)).arg(&out).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap().success();
         assert!(ok, "sips accepted the arguments");
         assert_eq!(png_size(&std::fs::read(&out).unwrap()), Some((10, 8)), "the size of the part");
         assert_eq!(pixel(&dir, &out, 0, 0), (6 * 7, 2 * 9, 7), "its top-left pixel is the source's (6, 2)");

@@ -6,6 +6,7 @@
 
 - [Quick start](quickstart.md)
 - [Migrating from deskhand-mcp](migrating-from-deskhand-mcp.md)
+- [Compared with other tools](comparison.md)
 - [Comparing with Munim](vs-munim.md)
 
 # Reference
@@ -29,6 +30,7 @@
 - [Extension permissions](extension-permissions.md)
 - [Extension privacy policy](extension-privacy.md)
 - [Audit: December 2026](audit-2026-12.md)
+- [Audit: 29 December 2026](audit-2026-12-29.md)
 
 # Benchmarks & Quality
 

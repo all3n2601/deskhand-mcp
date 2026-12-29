@@ -247,6 +247,8 @@ pub struct Cli {
     pub secrets_file: Option<String>,
     /// `mcp` / `daemon`: `name=App1,App2`. A secret with no binding is refused.
     pub secret_binds: Vec<(String, Vec<String>)>,
+    /// `mcp` / `daemon`: `name=host,*.domain`. The web sites a bound secret may be typed into; with none, it is never typed into a page.
+    pub secret_site_binds: Vec<(String, Vec<String>)>,
     // ---- end r4.5 secrets ----
     // ---- r4.2 approvals ----
     /// `mcp` / `daemon`: what to ask a person about (`--ask`, `--ask-sites`, `--ask-actions`, and the policy file's `ask`).
@@ -287,6 +289,8 @@ pub struct Cli {
     pub policy_flags: deskhand_core::PolicyFlags,
     /// The capability matrix (from the policy file; there is no flag for it).
     pub capabilities: deskhand_core::CapRules,
+    /// `secret_sites` of the policy file read at start-up (a reload hands the new ones to the engine itself).
+    pub policy_secret_sites: Vec<(String, Vec<String>)>,
     /// The policy file's version (0: none) and `sha256:` hash, as read at startup.
     pub policy_version: u32,
     pub policy_hash: Option<String>,
@@ -421,7 +425,7 @@ USAGE:
                [--risky deny] [--max-actions-per-minute N] [--max-read-bytes-per-minute N] [--max-focus-steals N]
                [--taint-guard off|warn|enforce [--taint-trust a,b] [--taint-untrusted a,b]]
                [--shadow-risky deny] [--shadow-taint enforce] [--shadow-allow a,b] [--shadow-deny a,b]
-               [--secrets-file path] [--secret-bind name=App1,App2]
+               [--secrets-file path] [--secret-bind name=App1,App2] [--secret-bind-site name=host,*.domain]
                [--elicit-approvals [--audit <path>]]
                [--policy-file path] [--ask a,b] [--ask-sites a.com,b.org] [--ask-actions type_text,press_key] [--approval-ttl SECONDS]
                [--foreground block|ask|allow]
@@ -440,7 +444,7 @@ USAGE:
   deskhand leaderboard render [--history <file>] [--out <file.md>] [--html <file.html>]
   deskhand replay <trace.jsonl> [--live] [--allow-coordinates] [--dry-run] [--verify] [--no-stop-on-diverge] [--speed N] [--json] [--html out.html]
                   [--allow a,b] [--deny a,b] [--risky deny] [--max-actions-per-minute N] [--taint-guard enforce]
-                  [--secrets-file path] [--secret-bind name=App1,App2] [--fake | --daemon | --socket <path>]
+                  [--secrets-file path] [--secret-bind name=App1,App2] [--secret-bind-site name=host,*.domain] [--fake | --daemon | --socket <path>]
   deskhand view <trace.jsonl|audit.jsonl> [--out file.html] [--include-text]
   deskhand doctor [--fix]
   deskhand selftest [--list] [--results <dir>] [--only ids] [--rerun] [--no-foreground] [--no-browser] ...   (live check kit, macOS; docs/live-checks.md)
@@ -516,6 +520,11 @@ OPTIONS:
   --secret-bind n=App1,App2
                    `mcp`/`daemon`: apps allowed to receive secret `n` (repeatable). A secret with no binding is
                    refused. Names match the way a deny list does (case and a trailing .app do not matter).
+  --secret-bind-site n=host,*.domain
+                   `mcp`/`daemon`: the web sites secret `n` may be typed into, in a browser page (repeatable per secret name,
+                   once each). Without it a secret is never typed into a page. Only into the focused password field of the
+                   page's own document, on https, at a listed host (`*.example.com` is every host under it, not example.com).
+                   Needs `--secret-bind n=<browser>` too.
   --param k=v      recipe run: a value for the recipe's parameter k (repeatable); values are data, checked against the
                    parameter's rules, and never change which tool or app a step uses
   --name n         recipe from-trace: the new recipe's name (a-z 0-9 - _)
@@ -700,6 +709,7 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
     // ---- r4.5 secrets ----
     let mut secrets_file = None;
     let mut secret_binds: Vec<(String, Vec<String>)> = vec![];
+    let mut secret_site_binds: Vec<(String, Vec<String>)> = vec![];
     // ---- end r4.5 secrets ----
     // ---- r4.2 approvals ----
     let mut ask = deskhand_core::AskRules::default();
@@ -844,6 +854,20 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
                 if apps.is_empty() { return Err("--secret-bind needs at least one app".into()); }
                 if secret_binds.iter().any(|(e, _)| e == n) { return Err(format!("--secret-bind {n} is given twice")); }
                 secret_binds.push((n.to_string(), apps));
+            }
+            "--secret-bind-site" => {
+                let v = it.next().ok_or("--secret-bind-site needs name=host,*.domain")?;
+                let (n, sites) = v.split_once('=').ok_or("--secret-bind-site needs name=host,*.domain")?;
+                if !deskhand_core::valid_secret_name(n) {
+                    return Err(format!("--secret-bind-site name {n:?} must be 1 to 64 characters of letters, digits, '.', '_' or '-'"));
+                }
+                let sites: Vec<String> = list(sites).into_iter().filter(|a| !a.is_empty()).collect();
+                if sites.is_empty() { return Err("--secret-bind-site needs at least one site".into()); }
+                if let Some(bad) = sites.iter().find(|p| !deskhand_core::valid_site_pattern(p)) {
+                    return Err(format!("--secret-bind-site {bad:?} is not a site: write a lower-case host name (login.example.com) or every host under a domain (*.example.com), no scheme, port or path, and never an address or a bare *"));
+                }
+                if secret_site_binds.iter().any(|(e, _)| e == n) { return Err(format!("--secret-bind-site {n} is given twice")); }
+                secret_site_binds.push((n.to_string(), sites));
             }
             // ---- end r4.5 secrets ----
             "--restore-focus" => restore_focus = true,
@@ -1132,8 +1156,12 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
         return Err("--clipboard only applies to `mcp`, `daemon` and `recipe run`".into());
     }
     // ---- r4.5 secrets ----
-    if (secrets_file.is_some() || !secret_binds.is_empty()) && !(command.acts() || replays) {
-        return Err("--secrets-file and --secret-bind only apply to `mcp`, `daemon`, `replay` and `recipe run`".into());
+    if (secrets_file.is_some() || !secret_binds.is_empty() || !secret_site_binds.is_empty()) && !(command.acts() || replays) {
+        return Err("--secrets-file, --secret-bind and --secret-bind-site only apply to `mcp`, `daemon`, `replay` and `recipe run`".into());
+    }
+    // a site for a secret that no app may receive would never be used, and look as if it were
+    if let Some((n, _)) = secret_site_binds.iter().find(|(n, _)| !secret_binds.iter().any(|(b, _)| b == n)) {
+        return Err(format!("--secret-bind-site {n} needs --secret-bind {n}=<browser>: the sites only narrow where a bound app may type it"));
     }
     // ---- end r4.5 secrets ----
     // ---- r7.2 replay: an unattended replay fails closed. In-process it refuses a press on Send, Delete, Buy ...
@@ -1247,7 +1275,7 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
     if let Some(a) = &allow { deskhand_core::check_app_entries("--allow", a)?; }
     deskhand_core::check_app_entries("--deny", &deny)?;
     let policy_flags = deskhand_core::PolicyFlags { allow: allow.clone(), deny: deny.clone(), ask: ask.clone(), risky, foreground };
-    let (mut capabilities, mut policy_version, mut policy_hash) = (deskhand_core::CapRules::default(), 0, None);
+    let (mut capabilities, mut policy_version, mut policy_hash, mut policy_secret_sites) = (deskhand_core::CapRules::default(), 0, None, Vec::new());
     if let Some(path) = &policy_file {
         // --no-policy-reload reads it exactly as before hot reload; a watched file must also be the user's alone (R4.1), and
         // why it is refused is said on its own, without the usage text
@@ -1260,6 +1288,7 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
         policy_hash = Some(hash);
         (allow, deny, ask, risky, capabilities, policy_version) = (eff.allow, eff.deny, eff.ask, eff.risky, eff.caps, eff.version);
         foreground = Some(eff.foreground);
+        policy_secret_sites = eff.secret_sites;
     }
     ask = ask.validated().map_err(|e| format!("--ask-actions / ask: {e}"))?;
     // ---- end r4.2 approvals ----
@@ -1312,7 +1341,7 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
     if evalopts.real_apps && evalopts.llm {
         return Err("--real-apps and --llm are two suites: run them one at a time".into());
     }
-    let cli = Cli { command, evalopts, json, metrics, allow, deny, socket, daemon, fake, audit, audit_max_bytes, audit_keep, record, follow, verify, kinds, count, for_secs, duration_secs, schedule_dir, trigger_dir, traces, browser_bridge, browser, extension_ids, dir, bridge, bridge_hosts, host_dir, allow_sites, deny_sites, upload_dirs, allow_all_sites, allow_private_network, plugins, grants, self_heal, no_self_heal, focus_settle_ms, restore_focus, no_restore_focus, no_indicator, clipboard, risky, budgets, foreground: foreground.unwrap_or_default(), full, taint, shadow, shadow_report, secrets_file, secret_binds, ask, approval_ttl_ms, approver_prompt, approver_auth, approver_notify, elicit_approvals, export_format, from_seq, to_seq, since, until, proof, allow_broken, force, policy_file, policy_flags, capabilities, policy_version, policy_hash, no_policy_reload, yes, params, trust_project_recipes, allow_quit, allow_risky, return_state, recipe_dirs, recipe_name, recipe_app, keep_ids, out, include_text, dry_run, stop_on_diverge, speed, html, live, allow_coordinates, once, interval_secs, otel_endpoint, otel_insecure_remote, otel_interval_secs, start_daemon, daemon_args };
+    let cli = Cli { command, evalopts, json, metrics, allow, deny, socket, daemon, fake, audit, audit_max_bytes, audit_keep, record, follow, verify, kinds, count, for_secs, duration_secs, schedule_dir, trigger_dir, traces, browser_bridge, browser, extension_ids, dir, bridge, bridge_hosts, host_dir, allow_sites, deny_sites, upload_dirs, allow_all_sites, allow_private_network, plugins, grants, self_heal, no_self_heal, focus_settle_ms, restore_focus, no_restore_focus, no_indicator, clipboard, risky, budgets, foreground: foreground.unwrap_or_default(), full, taint, shadow, shadow_report, secrets_file, secret_binds, secret_site_binds, ask, approval_ttl_ms, approver_prompt, approver_auth, approver_notify, elicit_approvals, export_format, from_seq, to_seq, since, until, proof, allow_broken, force, policy_file, policy_flags, capabilities, policy_secret_sites, policy_version, policy_hash, no_policy_reload, yes, params, trust_project_recipes, allow_quit, allow_risky, return_state, recipe_dirs, recipe_name, recipe_app, keep_ids, out, include_text, dry_run, stop_on_diverge, speed, html, live, allow_coordinates, once, interval_secs, otel_endpoint, otel_insecure_remote, otel_interval_secs, start_daemon, daemon_args };
     if cli.start_daemon && !(cli.command == Command::Mcp && cli.remote()) {
         return Err("--start-daemon belongs to `deskhand mcp --daemon` (or --socket): it starts the daemon that command attaches to".into());
     }
@@ -1337,8 +1366,8 @@ pub fn parse(all_args: &[String]) -> Result<Cli, String> {
         return Err("--risky, the --max-* limits and --clipboard are set by the daemon: pass them to `deskhand daemon`, not to a client of it".into());
     }
     // ---- r4.5 secrets: the daemon loads the value. A client flag would be ignored and look like it worked.
-    if cli.remote() && cli.command != Command::Daemon && (cli.secrets_file.is_some() || !cli.secret_binds.is_empty()) {
-        return Err("--secrets-file and --secret-bind are set by the daemon: pass them to `deskhand daemon`, not to a client of it".into());
+    if cli.remote() && cli.command != Command::Daemon && (cli.secrets_file.is_some() || !cli.secret_binds.is_empty() || !cli.secret_site_binds.is_empty()) {
+        return Err("--secrets-file, --secret-bind and --secret-bind-site are set by the daemon: pass them to `deskhand daemon`, not to a client of it".into());
     }
     // ---- end r4.5 secrets ----
     if cli.remote() && matches!(cli.command, Command::Mcp | Command::Replay { .. } | Command::Recipe(_)) && (cli.taint.mode != deskhand_core::TaintMode::Off || !cli.shadow.is_off()) {
@@ -1397,6 +1426,27 @@ mod tests {
         assert_eq!(p("daemon --clipboard both").unwrap().clipboard, deskhand_core::ClipboardMode::ReadWrite);
         assert!(p("mcp --clipboard sometimes").is_err());
         assert!(p("doctor --clipboard read").is_err());
+    }
+
+    #[test]
+    fn a_secret_is_bound_to_web_sites_only_with_names_of_sites_and_an_app_binding() {
+        let c = p("daemon --secret-bind default=Chrome --secret-bind-site default=*.myworkdayjobs.com,login.example.com").unwrap();
+        assert_eq!(c.secret_site_binds, [("default".to_string(), vec!["*.myworkdayjobs.com".to_string(), "login.example.com".to_string()])]);
+        for (line, why) in [
+            ("daemon --secret-bind default=Chrome --secret-bind-site default=*", "a bare wildcard"),
+            ("daemon --secret-bind default=Chrome --secret-bind-site default=*.com", "a top-level wildcard"),
+            ("daemon --secret-bind default=Chrome --secret-bind-site default=https://example.com", "a scheme"),
+            ("daemon --secret-bind default=Chrome --secret-bind-site default=example.com:8443", "a port"),
+            ("daemon --secret-bind default=Chrome --secret-bind-site default=10.0.0.1", "an address"),
+            ("daemon --secret-bind default=Chrome --secret-bind-site default=", "no site"),
+            ("daemon --secret-bind default=Chrome --secret-bind-site", "no value"),
+            ("daemon --secret-bind default=Chrome --secret-bind-site default=a.example.com --secret-bind-site default=b.example.com", "given twice"),
+            ("daemon --secret-bind-site default=a.example.com", "no app binding for it"),
+            ("daemon --secret-bind other=Chrome --secret-bind-site default=a.example.com", "an app binding for another secret"),
+            ("mcp --daemon --secret-bind-site default=a.example.com", "a client of the daemon"),
+        ] {
+            assert!(p(line).is_err(), "{why}: {line}");
+        }
     }
 
     #[test]

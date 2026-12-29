@@ -237,6 +237,14 @@ impl Platform for BrowserPlatform {
         r
     }
 
+    // ---- r4.5 secrets: typed into a web page only where the secret's own binding says (see `type_secret_in_page`)
+    fn type_secret(&self, app: &str, secret: &deskhand_core::Secret) -> Result<Outcome, ErrorCode> {
+        crate::bridge::forget_unavailable();
+        let conn = self.conn(app)?;
+        type_secret_in_page(&conn, app, &self.session(), secret)
+    }
+    // ---- end r4.5 secrets ----
+
     fn page_epoch(&self, app: &str) -> Option<u64> { self.clocks.lock().unwrap_or_else(|p| p.into_inner()).current(&self.session(), app) }
 
     fn subscribe(&self, app: &str, sink: EventSink) -> Result<Subscription, ErrorCode> {
@@ -308,6 +316,10 @@ struct CompositeLive {
 impl CompositeLive {
     fn attached(&self, app: &str) -> bool { self.browser.attached(app) }
     fn in_the_gap(&self, app: &str) -> bool { !self.attached(app) && self.browser.reconnecting(app) }
+    /// A secret for this app goes into a page: the extension is attached for it under the name given or under the name `list_apps`
+    /// shows for the same browser (`Google Chrome` for `Chrome`). The desktop path refuses web content on purpose, so a secret for a
+    /// browser with an extension is never the desktop's.
+    fn in_page(&self, app: &str) -> bool { self.attached(app) || self.browser.serves_browser_ops(app) }
 }
 
 impl deskhand_core::LiveSource for CompositeLive {
@@ -340,14 +352,17 @@ impl deskhand_core::LiveSource for CompositeLive {
         if self.in_the_gap(app) { return Err(ErrorCode::Unavailable); }
         self.inner.quit(app, host_pids)
     }
-    fn can_type_secret(&self, app: &str) -> bool { self.attached(app) || (!self.in_the_gap(app) && self.inner.can_type_secret(app)) }
+    fn can_type_secret(&self, app: &str) -> bool { self.in_page(app) || (!self.in_the_gap(app) && self.inner.can_type_secret(app)) }
     fn type_secret(&self, app: &str, secret: &deskhand_core::Secret) -> Result<Outcome, ErrorCode> {
-        if self.attached(app) { return Platform::type_secret(&self.browser, app, secret); }
+        if self.in_page(app) { return Platform::type_secret(&self.browser, app, secret); }
         if self.in_the_gap(app) { return Err(ErrorCode::Unavailable); }
         self.inner.type_secret(app, secret)
     }
-    fn foreground(&self, app: &str, action: &Action) -> deskhand_core::Foreground { self.inner.foreground(app, action) }
-    fn uses_front(&self, app: &str, action: &Action) -> bool { !self.attached(app) && self.inner.uses_front(app, action) } // a page is not a window: nothing in a tab touches the front
+    fn foreground(&self, app: &str, action: &Action) -> deskhand_core::Foreground {
+        if matches!(action, Action::TypeSecret { .. }) && self.in_page(app) { return deskhand_core::Foreground::NotNeeded; } // a page is not a window
+        self.inner.foreground(app, action)
+    }
+    fn uses_front(&self, app: &str, action: &Action) -> bool { !self.attached(app) && !(matches!(action, Action::TypeSecret { .. }) && self.in_page(app)) && self.inner.uses_front(app, action) } // a page is not a window: nothing in a tab touches the front
     fn can_capability(&self, req: &Capability) -> bool {
         match req {
             Capability::Browser { app, .. } => self.browser.serves_browser_ops(app),
@@ -470,7 +485,8 @@ impl<P: Platform> Platform for Composite<P> {
 
     // ---- r4.5 secrets: the desktop backend types; a bridged browser has no caret path, same as type_text
     fn type_secret(&self, app: &str, secret: &deskhand_core::Secret) -> Result<Outcome, ErrorCode> {
-        if self.handles(app) { self.browser.type_secret(app, secret) } else { self.inner.type_secret(app, secret) }
+        // a secret for a browser the extension serves goes into its page, whichever of its two names was used (see `CompositeLive::in_page`)
+        if self.handles(app) || self.browser.serves_browser_ops(app) { self.browser.type_secret(app, secret) } else { self.inner.type_secret(app, secret) }
     }
     // ---- end r4.5 secrets ----
 
@@ -597,6 +613,45 @@ fn working_tab(conn: &Conn, session: &str, use_: Use) -> Result<Tab, ErrorCode> 
     if !conn.sites().allows_url(&t.url) { return Err(ErrorCode::PolicyBlocked); }
     adopted(conn, session, t.tab, use_)?;
     Ok(t)
+}
+
+/// The longest secret typed into a page (the page agent refuses more).
+const MAX_SECRET_CHARS: usize = 1000;
+
+/// Type a secret into the password field that has focus in the page of the tab this session chose, and only there:
+/// - the secret must be bound to web sites (`--secret-bind-site`; none means never into a page);
+/// - the page must be on `https`, on the default port, at a host those sites name (judged here from the address the tab shows, and
+///   again by the page agent from the page's own `location` in the same step as the typing, so a page that moved after this look
+///   gets nothing);
+/// - the tab must be the session's own (opened or taken over), never the person's;
+/// - the field must be an `<input type=password>` in the page's own document: never a frame, a text box, or a field the page hides.
+///
+/// The value goes to the extension in this one command and is never in the answer. A refusal says why in words, not the secret.
+fn type_secret_in_page(conn: &Conn, app: &str, session: &str, secret: &deskhand_core::Secret) -> Result<Outcome, ErrorCode> {
+    let refuse = |code: ErrorCode, why: String| { crate::bridge::note_not_adopted(app, why); code };
+    let n = secret.char_count();
+    if n == 0 || n > MAX_SECRET_CHARS { return Err(ErrorCode::InvalidInput); }
+    if secret.sites().is_empty() {
+        return Err(refuse(ErrorCode::PolicyBlocked, "this secret is bound to no web site, so it is never typed into a page: start the daemon with --secret-bind-site <name>=<host or *.domain>. Nothing was typed".into()));
+    }
+    // never the person's own tab: with no tab the agent chose, whatever field the person has focused would be judged by nobody
+    if conn.current_tab(session).is_none() {
+        return Err(refuse(ErrorCode::NotFound, "no tab of yours is chosen: browser_open_tab (or browser_select_tab) the page first, focus its password field, then type the secret. Nothing was typed".into()));
+    }
+    let tab = working_tab(conn, session, Use::Write)?;
+    let Some(host) = deskhand_core::secret_site_host(&tab.url) else {
+        return Err(refuse(ErrorCode::PolicyBlocked, "a secret is typed only into a page on https, on the default port, with a name for an address: this tab's page is not. Nothing was typed".into()));
+    };
+    if !deskhand_core::site_allows(secret.sites(), &host) {
+        return Err(refuse(ErrorCode::PolicyBlocked, format!("this secret is not bound to {host} (it is bound to: {}). Nothing was typed", secret.sites().join(", "))));
+    }
+    let r = conn.call(json!({"cmd": "secret", "tab": tab.tab, "text": secret.as_str(), "sites": secret.sites(), "expect_url": tab.url}))?;
+    if dialog_opened(&r) { return Ok(Outcome::new("not read back", false)); }
+    // the answer says only whether the page kept it: a field shows no value to read back
+    match r.get("kept").and_then(Value::as_bool) {
+        Some(true) => Ok(Outcome::new("not read back", false)),
+        _ => Err(ErrorCode::VerifyFailed),
+    }
 }
 
 /// Type text where the caret is in the page of the working tab: the control that has focus (`browser_click` puts it there).
@@ -1391,7 +1446,15 @@ fn frames(conn: &Conn, session: &str) -> Result<CapResult, ErrorCode> {
 fn screenshot(conn: &Conn, session: &str, max_side: Option<u32>) -> Result<CapResult, ErrorCode> {
     let t = working_tab(conn, session, Use::Read)?;
     if !t.is_showing() && conn.owner_of(session, t.tab) != Some(TabOwner::Created) { return Err(ErrorCode::ForegroundRequired); }
-    let r = conn.call(json!({"cmd": "screenshot", "tab": t.tab, "expect_url": t.url, "max_side": max_side.unwrap_or(1568).clamp(64, 4096)}))?;
+    crate::bridge::forget_unavailable();
+    let r = match conn.call(json!({"cmd": "screenshot", "tab": t.tab, "expect_url": t.url, "max_side": max_side.unwrap_or(1568).clamp(64, 4096)})) {
+        // the page shows a password the agent had a secret typed into (the field was turned into a plain text box): no picture
+        Err(ErrorCode::PermissionDenied) => {
+            crate::bridge::note_not_adopted(&conn.name, "no picture was taken: a password field that a secret was typed into now shows its text (a \"show password\" control or the page itself turned it into a plain text box). Hide the password, or reload the page, and ask again".into());
+            return Err(ErrorCode::PolicyBlocked);
+        }
+        r => r?,
+    };
     let after = conn.fetch_tabs()?;
     let now = after.iter().find(|x| x.tab == t.tab);
     // the page moved, or somewhere not allowed: the picture is thrown away and the refusal says why

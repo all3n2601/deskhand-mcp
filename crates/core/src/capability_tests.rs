@@ -734,3 +734,55 @@ fn the_recogniser_never_runs_on_the_read_plan_or_act_path_when_screenshots_are_d
         assert_eq!(runs.runs(), 1, "{verdict:?}: read");
     }
 }
+
+/// `secret_sites` of the policy file reach the secrets of a running engine on a reload, and a file that cannot be used takes them
+/// back (a broken policy only narrows).
+#[test]
+fn a_reload_swaps_the_secret_sites_and_a_broken_file_takes_them_back() {
+    use crate::Secrets;
+    let secrets = || Secrets::memory(vec![("ats".into(), vec!["App".into()])], vec![("ats".into(), "pw".into())]);
+    let mut e = Engine::new(FakePlatform::new("App"), Policy::deny(vec![])).with_secrets(secrets());
+    let sites = |e: &mut Engine<FakePlatform>| e.loaded_secret("App", "ats").unwrap().sites().to_vec();
+    assert!(sites(&mut e).is_empty(), "no file: none");
+    e.apply_policy(Some(&eff(r#"{"secret_sites":{"ats":["*.icims.com"]}}"#)), "v1".into());
+    assert_eq!(sites(&mut e), ["*.icims.com".to_string()]);
+    e.apply_policy(Some(&eff(r#"{"secret_sites":{"ats":["*.taleo.net"]}}"#)), "v2".into());
+    assert_eq!(sites(&mut e), ["*.taleo.net".to_string()], "replaced, not added to");
+    e.apply_policy(None, "broken".into());
+    assert!(sites(&mut e).is_empty(), "a file that cannot be used gives none");
+    e.apply_policy(Some(&eff("{}")), "ok".into());
+    assert!(sites(&mut e).is_empty(), "a valid file without the key gives none");
+}
+
+/// `open_resource` showed any file the user can read in an app, where `read_tree` returns it: a key, a cloud credential, a browser's
+/// saved logins. Held to the list an upload is held to. Mutation check: drop the `sensitive_path` test from `resolve_open_resource`.
+#[test]
+fn a_file_of_keys_or_credentials_cannot_be_opened_on_the_screen_and_an_ordinary_one_can() {
+    let dir = std::env::temp_dir().join(format!("deskhand-caps-sensitive-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+    std::fs::write(dir.join(".ssh").join("id_ed25519"), "k").unwrap();
+    std::fs::write(dir.join("server.pem"), "k").unwrap();
+    std::fs::write(dir.join("notes.txt"), "n").unwrap();
+    let mut e = engine(CapRules::default());
+    let open = |e: &mut Engine<FakePlatform>, f: &str| e.capability(&Capability::OpenResource { resource: dir.join(f).display().to_string(), app: Some("App".into()), activate: false });
+    for f in [".ssh/id_ed25519", "server.pem"] {
+        assert_eq!(open(&mut e, f).err(), Some(ErrorCode::PolicyBlocked), "{f}");
+        assert!(e.take_detail().is_some_and(|d| d.contains("keys, credentials")), "{f}: says why");
+    }
+    let r = open(&mut e, "notes.txt");
+    assert_ne!(r.err(), Some(ErrorCode::PolicyBlocked), "an ordinary file passes the gates (the fake desktop cannot open one: unsupported)");
+    // a link with an innocent name that leads to one is that file; so is a folder link into a sensitive folder
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join(".ssh").join("id_ed25519"), dir.join("innocent.txt")).unwrap();
+        std::os::unix::fs::symlink(dir.join(".ssh"), dir.join("docs")).unwrap();
+        for f in ["innocent.txt", "docs/id_ed25519"] {
+            assert_eq!(open(&mut e, f).err(), Some(ErrorCode::PolicyBlocked), "{f}: judged where it really is");
+        }
+        // a second name for a key file: no name says what it is, so a file with more than one name is not opened
+        std::fs::hard_link(dir.join(".ssh").join("id_ed25519"), dir.join("plain.txt")).unwrap();
+        assert_eq!(open(&mut e, "plain.txt").err(), Some(ErrorCode::PolicyBlocked), "hard link");
+        assert!(e.take_detail().is_some_and(|d| d.contains("more than one name")));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1102,6 +1102,21 @@ impl<P: Platform> Engine<P> {
         };
         let is_file = matches!(target, crate::resource::ResourceTarget::File { .. });
         if is_file { self.refuse_protected("open_resource", &argument)?; } // R4.1: never one of deskhand's own files (see `protect`)
+        // nor a file that holds keys, tokens, history or a browser's own data: an app that shows it puts it where `read_tree` reads it,
+        // and from there it can go anywhere the agent can type (the same list an upload is held to)
+        if is_file && crate::sensitive_path(std::path::Path::new(&argument)) {
+            self.metrics.policy_blocks += 1;
+            self.last_detail = Some("open_resource: that is a file that holds keys, credentials, history or a browser's data, which the agent may not open on the screen. Nothing was done; ask the person".into());
+            return Err(ErrorCode::PolicyBlocked);
+        }
+        // a second name for the same file (a hard link) leads to whatever it was made from, and no name can say which: only a file
+        // with one name is opened (an upload is held to the same rule)
+        #[cfg(unix)]
+        if is_file && std::fs::metadata(&argument).is_ok_and(|m| { use std::os::unix::fs::MetadataExt; m.is_file() && m.nlink() > 1 }) {
+            self.metrics.policy_blocks += 1;
+            self.last_detail = Some("open_resource: that file has more than one name (a hard link), so it cannot be told from a file the agent may not open. Nothing was done; ask the person".into());
+            return Err(ErrorCode::PolicyBlocked);
+        }
         // a link file goes where it points, and a page runs its scripts in any app but an editor: either way the site rules would be
         // skipped. Judged on the path as given and on the place it really is (a link named .txt that leads to a page is the page), and by
         // what the file starts with (a page called notes.txt is still a page). `who` is the app that will open it (None: not known)
@@ -1662,8 +1677,12 @@ impl<P: Platform> Engine<P> {
                 self.policy = e.policy();
                 self.risky = e.risky;
                 self.foreground_rule = e.foreground;
+                self.secrets.set_file_sites(&e.secret_sites);
             }
-            None => self.policy = Policy::broken(),
+            None => {
+                self.policy = Policy::broken();
+                self.secrets.set_file_sites(&[]); // a file that cannot be used gives no site: that only narrows
+            }
         }
         self.policy_note = Some(note);
         // ids read from a window's picture were served under the old rules: none is aimed at again without a new read
@@ -2699,7 +2718,7 @@ impl<P: Platform> Engine<P> {
 
     /// The value of secret `name` for `app`, after the binding is judged once more (so a later edit that skips the early gate still
     /// cannot type an unbound secret) and the value is known to be non-empty text. A refusal says why in the detail.
-    fn loaded_secret(&mut self, app: &str, name: &str) -> Result<Secret, ErrorCode> {
+    pub(crate) fn loaded_secret(&mut self, app: &str, name: &str) -> Result<Secret, ErrorCode> {
         self.gate_secret(app, name)?;
         let secret = match self.secrets.load(name) {
             Ok(s) => s,
@@ -2720,6 +2739,8 @@ impl<P: Platform> Engine<P> {
         let secret = self.loaded_secret(app, name)?;
         let n = secret.char_count();
         let result = self.platform.type_secret(app, &secret);
+        // a browser says in words why a secret was not typed into a page (not bound to its site, not a password field)
+        if result.is_err() && self.last_detail.is_none() { self.last_detail = self.platform.unavailable_detail(app); }
         let sealed = result.map(|o| seal_outcome(app, name, n, o, &secret));
         drop(secret);
         sealed

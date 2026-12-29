@@ -196,7 +196,7 @@ pub fn list() -> Value {
         {
             "name": "type_secret",
             "title": "Type a secret",
-            "description": "Type a named secret at the caret. The value stays in the keychain or secrets file and is not returned. The app must be one bound with --secret-bind, or the call is refused. Only into a secure (password) field. Says `not read back`: the field shows no value.",
+            "description": "Type a named secret at the caret. The value stays in the keychain or secrets file and is not returned. The app must be one bound with --secret-bind, or the call is refused. Only into a secure (password) field. In a browser: the focused password field of your own tab, on a site --secret-bind-site names. Says `not read back`: the field shows no value.",
             "inputSchema": {"type": "object", "properties": {
                 "app": app(),
                 "name": {"type": "string", "description": "Secret name (letters, digits, . _ -)"},

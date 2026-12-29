@@ -309,6 +309,22 @@ async function ask(b, msg) {
   check("a picture of a page that moved while it was taken is dropped", r.err === "not_found" && !JSON.stringify(r).includes("WA"), JSON.stringify(r));
 }
 
+{
+  // a picture is taken only on a plain "no" from the page agent: "yes" and no answer are both refusals; a page the browser forbids
+  // scripting (nothing can have been filled there) is photographed
+  for (const [why, answer, err] of [["the page agent says a secret is shown", () => ({ ok: { shown: true } }), "permission_denied"], ["the page agent gives no answer", () => undefined, "unavailable"], ["the page agent answers with an error", () => ({ err: "internal" }), "unavailable"]]) {
+    const b = makeBrowser();
+    const id = b.add({ url: "https://s.test/", title: "s", active: true });
+    b.pageAnswer = async () => answer();
+    const r = await ask(b, { cmd: "screenshot", tab: id, expect_url: "https://s.test/" });
+    check(`no picture when ${why}`, r.err === err && b.log.captured.length === 0, JSON.stringify(r));
+  }
+  const b = makeBrowser();
+  const id = b.add({ url: "https://s.test/", title: "s", active: true });
+  b.pageAnswer = async () => ({ ok: { shown: false } });
+  check("a plain no gives a picture", (await ask(b, { cmd: "screenshot", tab: id, expect_url: "https://s.test/" })).ok !== undefined && b.log.captured.length === 1);
+}
+
 
 // ---- the debugger: off unless the person turned it on ----
 {

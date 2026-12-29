@@ -39,7 +39,8 @@ pub fn run(cli: &Cli, op: &PolicyOp, out: &mut dyn Write) -> Result<(), String> 
             if cli.json {
                 let v = serde_json::json!({ "ok": true, "path": cli.policy_file, "hash": cli.policy_hash, "version": cli.policy_version,
                     "allow": cli.allow, "deny": cli.deny, "ask": { "apps": cli.ask.apps, "sites": cli.ask.sites, "actions": cli.ask.actions },
-                    "risky": risky_word(cli.risky), "foreground": cli.foreground.as_str(), "capabilities": cli.capabilities.summary() });
+                    "risky": risky_word(cli.risky), "foreground": cli.foreground.as_str(), "capabilities": cli.capabilities.summary(),
+                    "secret_sites": cli.policy_secret_sites.iter().map(|(n, l)| (n.clone(), l.clone())).collect::<std::collections::BTreeMap<_, _>>() });
                 writeln!(out, "{v}").map_err(w)?;
             } else {
                 writeln!(out, "ok: {} loads", source(cli)).map_err(w)?;
@@ -47,6 +48,7 @@ pub fn run(cli: &Cli, op: &PolicyOp, out: &mut dyn Write) -> Result<(), String> 
                 writeln!(out, "  deny: {}", if cli.deny.is_empty() { "(none)".to_string() } else { cli.deny.join(", ") }).map_err(w)?;
                 writeln!(out, "  ask: apps [{}] sites [{}] actions [{}]; risky {}; foreground {}", cli.ask.apps.join(", "), cli.ask.sites.join(", "), cli.ask.actions.join(", "), risky_word(cli.risky), cli.foreground).map_err(w)?;
                 writeln!(out, "  capabilities: {}", cli.capabilities.summary()).map_err(w)?;
+                writeln!(out, "  secret sites: {}", deskhand_core::secret_sites_summary(&cli.policy_secret_sites)).map_err(w)?;
             }
             Ok(())
         }

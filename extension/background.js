@@ -24,7 +24,7 @@ const letGo = (id) => letGoCount.set(id, (letGoCount.get(id) ?? 0) + 1);
 const letGoOf = (id) => letGoCount.get(id) ?? 0;
 // Commands that change a page or ask for a credential. (Reads of a tab the daemon was never given are allowed, as before; the debugger
 // commands and the tab commands already check `owned`.)
-const WRITES = new Set(["click", "append", "set", "hover", "key", "key_probe", "type", "focus", "scroll", "dropdown", "credentials"]);
+const WRITES = new Set(["click", "append", "set", "hover", "key", "key_probe", "type", "secret", "focus", "scroll", "dropdown", "credentials"]);
 let watching = false;
 const watched = new Set(); // tabs the page agent was told to watch: `watch: false` must reach each of them, not only the one in front
 
@@ -218,7 +218,7 @@ const failureOf = (e, fallback) => {
 };
 // Reads can be asked again when the page agent was not answering yet; nothing that writes, presses or asks for a credential is (it may
 // have run, and would run twice). A command whose page agent was not there at all (`AGENT_MISSING`) never ran, so any of them may be sent again.
-const READS = new Set(["snapshot", "text", "form", "frames", "at"]);
+const READS = new Set(["snapshot", "text", "form", "frames", "at", "secret_shown"]);
 const AGENT_MISSING = "agent_missing";
 const INJECT_RETRY_MS = [100, 250]; // a page that is still being replaced by the one it is navigating to: bounded, 350 ms in all
 const afterMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -430,9 +430,22 @@ async function screenshot(msg) {
     before = await get();
     if (!before || !before.active || (typeof msg.expect_url === "string" && before.url !== msg.expect_url)) return { err: "not_found" };
   }
+  // a picture shows what the page shows: a password field that was filled with a secret and has since been turned into a plain text
+  // field ("show password") would show it. Checked before and after the capture; the picture is dropped if either says so.
+  // An answer that is not a plain "no" is a refusal: only a page the browser forbids scripting (where nothing can have been filled)
+  // is photographed without one.
+  const probe = async () => {
+    const r = await inPage(msg.tab, { cmd: "secret_shown" });
+    if (r.ok?.shown === false || r.err === "unsupported") return null;
+    return { err: r.ok?.shown === true ? "permission_denied" : "unavailable" };
+  };
+  const first = await probe();
+  if (first) return first;
   const dataUrl = await api.tabs.captureVisibleTab(before.windowId, { format: "png" });
   const after = await get();
   if (!after || !after.active || after.url !== before.url) return { err: "not_found" };
+  const last = await probe();
+  if (last) return last;
   const side = Math.min(Math.max(Number(msg.max_side) || 1568, 64), 4096);
   let pic;
   try { pic = await shrink(dataUrl, side); } catch (_) { return { err: "unavailable" }; }
@@ -1318,7 +1331,7 @@ async function closeOrphanPrompts() {
 }
 void closeOrphanPrompts();
 
-const SENDS_INPUT = new Set(["click", "key", "type", "set", "append"]);
+const SENDS_INPUT = new Set(["click", "key", "type", "secret", "set", "append"]);
 
 async function onCommand(msg, from = port) {
   if (msg.type === "ready") return;
@@ -1369,7 +1382,7 @@ async function onCommand(msg, from = port) {
       const r = await unlessDialog(msg.tab, () => inPage(msg.tab, msg));
       return reply(id, r.err ? { err: r.err } : { ok: r.ok });
     }
-    if (["snapshot", "text", "form", "frames", "at", "wait_selector", "click", "append", "set", "hover", "key", "key_probe", "type", "focus", "scroll"].includes(cmd)) {
+    if (["snapshot", "text", "form", "frames", "at", "wait_selector", "click", "append", "set", "hover", "key", "key_probe", "type", "secret", "focus", "scroll"].includes(cmd)) {
       const r = await unlessDialog(msg.tab, () => inPage(msg.tab, msg));
       // a click, key, text, value or append during which a dialog (alert, confirm, prompt) opened: most likely its own handler's, so it took effect,
       // the page is held behind the dialog, and nothing could be read back. Not a refusal; the answer says so, and that it is not known (below)

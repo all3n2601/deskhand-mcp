@@ -477,6 +477,17 @@ jobs:
             77) echo "::error::shadow.mjs SKIPPED (exit 77), but this job provides Node 22 and Chrome: treated as a failure"; exit 1 ;;
             *) echo "::error::shadow.mjs FAILED (exit $code)"; exit "$code" ;;
           esac
+      - name: A stored secret typed into a web password field, in a real headless Chrome
+        run: |
+          set +e
+          node extension/test/secret-fill.mjs
+          code=$?
+          set -e
+          case "$code" in
+            0) echo "secret-fill.mjs: PASSED in $DESKHAND_CHROMIUM" ;;
+            77) echo "::error::secret-fill.mjs SKIPPED (exit 77), but this job provides Node 22 and Chrome: treated as a failure"; exit 1 ;;
+            *) echo "::error::secret-fill.mjs FAILED (exit $code)"; exit "$code" ;;
+          esac
       - name: Frames of another origin in a real headless Chrome
         run: |
           set +e
