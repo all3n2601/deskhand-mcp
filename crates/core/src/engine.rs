@@ -2884,7 +2884,9 @@ impl<P: Platform> Engine<P> {
     /// What names `app`'s lane (F5: one app takes one action at a time): the app's own name where the backend knows it, else the name
     /// asked for, in lower case, so two spellings of one app share a lane.
     pub fn lane_key(&self, app: &str) -> String {
-        self.platform.own_name(app).unwrap_or_else(|| crate::split_instance(app).0.to_string()).to_lowercase()
+        let name = self.platform.own_name(app).unwrap_or_else(|| crate::split_instance(app).0.to_string());
+        // one browser, one lane, whichever of its names an action, a capability or a take-back used
+        crate::browser_names(&name).first().map_or(name.clone(), |n| n.to_string()).to_lowercase()
     }
 
     /// A read of `app` succeeded.

@@ -484,9 +484,12 @@ impl<P: Platform> Hub<P> {
     pub(super) fn may_see_leases(&mut self, sid: &str, app: &str) -> bool {
         let Ok(s) = self.session(sid) else { return false };
         let policy = s.policy.clone();
-        if !self.engine.permits(&policy, app) { return false; }
+        // the leases are kept under one name for a browser (`lease_key`), so a rule on the other name of it must hold here too, on a
+        // platform that does not know the two are one program as well
+        let names: Vec<&str> = std::iter::once(app).chain(crate::browser_family(app).iter().copied().filter(|n| !n.eq_ignore_ascii_case(app))).collect();
+        if !names.iter().all(|n| self.engine.permits(&policy, n)) { return false; }
         self.engine.set_actor_policy(Some(policy));
-        let yes = self.engine.may_read(app);
+        let yes = names.iter().all(|n| self.engine.may_read(n));
         self.engine.set_actor_policy(None);
         yes
     }

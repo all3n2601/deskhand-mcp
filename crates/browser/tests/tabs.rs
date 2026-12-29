@@ -3049,3 +3049,26 @@ fn a_rule_or_lease_on_one_name_of_the_browser_holds_for_an_instance_of_the_other
     hub.lease(&a, "Chrome", None).unwrap();
     assert_eq!(hub.lease(&b, "Google Chrome#412", None).unwrap_err(), ErrorCode::Locked, "an instance of the other name is the same browser");
 }
+
+// ---------------------------------------------------------------- without the bridge's Composite: nothing else makes the names one
+
+#[test]
+fn a_session_denied_one_name_of_the_browser_does_not_see_its_leases_under_the_other() {
+    // a plain platform knows no alias between the two names; the leases are kept under one, so the check covers both
+    let platform = FakePlatform::new("Google Chrome");
+    let mut hub = Hub::new(Engine::new(platform, Policy::deny(vec![])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    let b = hub.open_session("b", Policy::deny(vec!["Google Chrome".to_string()])).unwrap();
+    hub.lease(&a, "Chrome", None).unwrap();
+    assert!(hub.leases_list_for(Some(&a), None).iter().any(|v| v.holder == a || !v.holder.is_empty()), "the holder sees its own lease");
+    assert!(hub.leases_list_for(Some(&b), None).is_empty(), "b is denied Google Chrome: it does not learn who holds the browser");
+    assert!(hub.leases_list_for(Some(&b), Some("Chrome")).is_empty());
+}
+
+#[test]
+fn every_name_of_the_browser_is_one_lane() {
+    let e = Engine::new(FakePlatform::new("Google Chrome"), Policy::deny(vec![]));
+    let lane = e.lane_key("Google Chrome");
+    for n in ["Chrome", "chrome", "Google Chrome#412", "Chrome#412", "Google Chrome.app"] { assert_eq!(e.lane_key(n), lane, "{n}"); }
+    assert_ne!(e.lane_key("Firefox"), lane);
+}
