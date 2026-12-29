@@ -89,13 +89,29 @@ pub fn valid_secret_name(name: &str) -> bool {
     (1..=64).contains(&b.len()) && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
+/// Domains whose subdomains belong to many different people (a hosting service's customers, a code host's pages). `*.` in front of one
+/// would hand a secret to whoever signs up for a name there, so it is not a site pattern. Not the public suffix list: the common ones,
+/// and any `co.uk`-style second level of a country (see `is_shared_suffix`). The extension keeps the same list (`SHARED_SUFFIXES` in
+/// `content.js`); a test holds the two together.
+pub const SHARED_SUFFIXES: &[&str] = &["github.io", "githubusercontent.com", "gitlab.io", "bitbucket.io", "vercel.app", "now.sh", "netlify.app", "herokuapp.com", "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "appspot.com", "azurewebsites.net", "azurestaticapps.net", "cloudfront.net", "amazonaws.com", "s3.amazonaws.com", "elasticbeanstalk.com", "blogspot.com", "wordpress.com", "myshopify.com", "onrender.com", "fly.dev", "glitch.me", "repl.co", "replit.app", "ngrok.io", "ngrok-free.app", "trycloudflare.com", "surge.sh", "notion.site", "webflow.io", "wixsite.com", "weebly.com", "squarespace.com"];
+
+/// Whether `base` (the part after `*.`) is a suffix many people register names under: a listed hosting domain, or the second level of a
+/// country (`co.uk`, `com.au`, `gov.in`: a word such as co, com, org, net, gov, edu, ac, or, ne, go, gob, mil or nom, then two letters).
+pub fn is_shared_suffix(base: &str) -> bool {
+    if SHARED_SUFFIXES.contains(&base) { return true; }
+    let labels: Vec<&str> = base.split('.').collect();
+    labels.len() == 2 && labels[1].len() == 2 && ["co", "com", "org", "net", "gov", "edu", "ac", "or", "ne", "go", "gob", "mil", "nom"].contains(&labels[0])
+}
+
 /// A web site a secret may be bound to (`--secret-bind-site`): a host name (`login.example.com`) or every host under a domain
 /// (`*.example.com`, which is not `example.com` itself). Lower-case ASCII (an international name is written in its `xn--` form), at
-/// least two labels after the `*.`, no port, no path, no IP address, never a bare `*` or a wildcard anywhere else.
+/// least two labels after the `*.`, no port, no path, no IP address, never a bare `*` or a wildcard anywhere else, and no `*.` in front
+/// of a domain many people register names under (`*.github.io`, `*.co.uk`: see `is_shared_suffix`; an exact host there is fine).
 pub fn valid_site_pattern(p: &str) -> bool {
     let host = p.strip_prefix("*.").unwrap_or(p);
     let labels: Vec<&str> = host.split('.').collect();
-    p.len() <= 253
+    (host == p || !is_shared_suffix(host))
+        && p.len() <= 253
         && labels.len() >= 2
         && labels.iter().all(|l| (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
         && !labels.last().is_some_and(|t| t.bytes().all(|b| b.is_ascii_digit())) // `10.0.0.1` and `1.2.3.4` are addresses, not sites
@@ -405,7 +421,7 @@ fn take_named(map: serde_json::Map<String, serde_json::Value>, name: &str) -> Re
 #[cfg(target_os = "macos")]
 fn read_keychain(name: &str) -> Result<Secret, ErrorCode> {
     let argv = keychain_argv(name).ok_or(ErrorCode::InvalidInput)?;
-    let out = std::process::Command::new("security")
+    let out = std::process::Command::new("/usr/bin/security")
         .args(&argv)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -470,6 +486,32 @@ mod tests {
         assert_eq!(s.load("v").unwrap().sites(), ["*.flag.example".to_string(), "*.new.example".to_string()], "the file's list is replaced whole, not added to");
         s.set_file_sites(&[]);
         assert_eq!(s.load("v").unwrap().sites(), ["*.flag.example".to_string()], "a file that gives none takes its sites back; the flags' stay");
+    }
+
+    #[test]
+    fn a_wildcard_over_a_domain_many_people_register_names_under_is_no_site_pattern_but_an_exact_host_there_is() {
+        for bad in ["*.github.io", "*.vercel.app", "*.herokuapp.com", "*.s3.amazonaws.com", "*.co.uk", "*.com.au", "*.gov.in", "*.ac.jp"] {
+            assert!(!valid_site_pattern(bad), "{bad}");
+        }
+        for ok in ["*.myworkdayjobs.com", "*.icims.com", "*.team.github.io", "alice.github.io", "careers.example.co.uk", "*.example.co.uk", "*.workday.com"] {
+            assert!(valid_site_pattern(ok), "{ok}");
+        }
+        // a page's own host on such a domain is still a name (it is judged against the patterns, which may name it exactly)
+        assert_eq!(secret_site_host("https://alice.github.io/x"), Some("alice.github.io".into()));
+    }
+
+    /// The extension keeps its own copy of the list (it cannot call this crate): the two must say the same.
+    #[test]
+    fn the_extensions_list_of_shared_domains_is_this_one() {
+        let js = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../extension/content.js")).unwrap();
+        let at = js.find("const SHARED_SUFFIXES = new Set([").expect("the extension has the list") + "const SHARED_SUFFIXES = new Set([".len();
+        let list = &js[at..at + js[at..].find("])").unwrap()];
+        let theirs: Vec<&str> = list.split(',').map(|x| x.trim().trim_matches('"')).collect();
+        assert_eq!(theirs, SHARED_SUFFIXES);
+        let cc = js.find("const CC_SECOND = new Set([").unwrap() + "const CC_SECOND = new Set([".len();
+        let words: Vec<&str> = js[cc..cc + js[cc..].find("])").unwrap()].split(',').map(|x| x.trim().trim_matches('"')).collect();
+        for w in &words { assert!(is_shared_suffix(&format!("{w}.uk")), "{w}"); }
+        assert_eq!(words.len(), 13, "the same words as is_shared_suffix");
     }
 
     #[test]

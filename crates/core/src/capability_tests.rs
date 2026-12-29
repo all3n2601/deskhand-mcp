@@ -753,3 +753,32 @@ fn a_reload_swaps_the_secret_sites_and_a_broken_file_takes_them_back() {
     e.apply_policy(Some(&eff("{}")), "ok".into());
     assert!(sites(&mut e).is_empty(), "a valid file without the key gives none");
 }
+
+/// `open_resource` showed any file the user can read in an app, where `read_tree` returns it: a key, a cloud credential, a browser's
+/// saved logins. Held to the list an upload is held to. Mutation check: drop the `sensitive_path` test from `resolve_open_resource`.
+#[test]
+fn a_file_of_keys_or_credentials_cannot_be_opened_on_the_screen_and_an_ordinary_one_can() {
+    let dir = std::env::temp_dir().join(format!("deskhand-caps-sensitive-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".ssh")).unwrap();
+    std::fs::write(dir.join(".ssh").join("id_ed25519"), "k").unwrap();
+    std::fs::write(dir.join("server.pem"), "k").unwrap();
+    std::fs::write(dir.join("notes.txt"), "n").unwrap();
+    let mut e = engine(CapRules::default());
+    let open = |e: &mut Engine<FakePlatform>, f: &str| e.capability(&Capability::OpenResource { resource: dir.join(f).display().to_string(), app: Some("App".into()), activate: false });
+    for f in [".ssh/id_ed25519", "server.pem"] {
+        assert_eq!(open(&mut e, f).err(), Some(ErrorCode::PolicyBlocked), "{f}");
+        assert!(e.take_detail().is_some_and(|d| d.contains("keys, credentials")), "{f}: says why");
+    }
+    let r = open(&mut e, "notes.txt");
+    assert_ne!(r.err(), Some(ErrorCode::PolicyBlocked), "an ordinary file passes the gates (the fake desktop cannot open one: unsupported)");
+    // a link with an innocent name that leads to one is that file; so is a folder link into a sensitive folder
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join(".ssh").join("id_ed25519"), dir.join("innocent.txt")).unwrap();
+        std::os::unix::fs::symlink(dir.join(".ssh"), dir.join("docs")).unwrap();
+        for f in ["innocent.txt", "docs/id_ed25519"] {
+            assert_eq!(open(&mut e, f).err(), Some(ErrorCode::PolicyBlocked), "{f}: judged where it really is");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

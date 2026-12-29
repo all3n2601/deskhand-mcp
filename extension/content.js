@@ -117,6 +117,12 @@
   // typed: a page that trims, lowercases, groups or masks the value has not made it any less theirs.
   const typed = new WeakSet();
   const holdsTyped = (el) => typed.has(el) && el.value !== "";
+  // The password fields a stored or typed secret was written into (weakly held): a picture of the page shows what a field shows, and
+  // a field that stopped being type=password (a "show password" control, the page's own script) shows its value. `secretShown` says
+  // whether one does now, so the extension can refuse the picture; it never says what the field holds.
+  const filled = [];
+  const markFilled = (el) => { if (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") { filled.push(new WeakRef(el)); if (filled.length > 50) filled.shift(); } };
+  const secretShown = () => filled.some((r) => { const e = r.deref(); if (!e || !e.isConnected || e.value === "") return false; if (!(e.tagName === "INPUT" && (e.type || "").toLowerCase() === "password")) return true; const ts = getComputedStyle(e).webkitTextSecurity; return ts !== undefined && ts !== "" && ts !== "disc" && ts !== "circle" && ts !== "square"; });
   const isSecret = (el) => holdsTyped(el) || (el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "password")
     || ((el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") && SECRET_AUTOCOMPLETE.test((el.getAttribute("autocomplete") || "").toLowerCase()))
     || cardExpiry(el);
@@ -1526,6 +1532,7 @@
     const written = [];
     for (const [token, el, value] of todo) {
       if (!el.isConnected) { out.gone.push(token); continue; }
+      markFilled(el); // while it is still a password field (a field of another kind has nothing to hide behind)
       typed.add(el); // a secret from before the page hears of it: no event it sees can carry the value anywhere
       el.focus({ preventScroll: true });
       writeValue(el, value);
@@ -1544,18 +1551,23 @@
   // Only here: the tab's own document (never a frame), `https` on the default port, a host one of `sites` names, and a focused
   // <input type=password> that is in plain view and not read-only. The value is written the way a person's typing leaves it (replacing
   // what the field held), and the answer says whether the page kept it, never what it holds.
+  // domains many different people register names under: `*.` in front of one is no site pattern (the same list as `SHARED_SUFFIXES` in secrets.rs; a test holds them together)
+  const SHARED_SUFFIXES = new Set(["github.io", "githubusercontent.com", "gitlab.io", "bitbucket.io", "vercel.app", "now.sh", "netlify.app", "herokuapp.com", "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "appspot.com", "azurewebsites.net", "azurestaticapps.net", "cloudfront.net", "amazonaws.com", "s3.amazonaws.com", "elasticbeanstalk.com", "blogspot.com", "wordpress.com", "myshopify.com", "onrender.com", "fly.dev", "glitch.me", "repl.co", "replit.app", "ngrok.io", "ngrok-free.app", "trycloudflare.com", "surge.sh", "notion.site", "webflow.io", "wixsite.com", "weebly.com", "squarespace.com"]);
+  const CC_SECOND = new Set(["co", "com", "org", "net", "gov", "edu", "ac", "or", "ne", "go", "gob", "mil", "nom"]);
+  const sharedSuffix = (base) => { if (SHARED_SUFFIXES.has(base)) return true; const l = base.split("."); return l.length === 2 && l[1].length === 2 && CC_SECOND.has(l[0]); };
   const SITE_PATTERN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
   const siteListed = (sites, host) => sites.some((p) => (p.startsWith("*.") ? host.length > p.length - 2 && host.endsWith(p.slice(1)) : host === p));
   async function secretFill(value, sites) {
     if (window !== window.top) return { err: "unsupported" };
     if (typeof value !== "string" || value === "" || value.length > 1000) return { err: "invalid_input" };
-    if (!Array.isArray(sites) || sites.length === 0 || sites.length > 50 || !sites.every((p) => typeof p === "string" && p.length <= 253 && SITE_PATTERN.test(p) && !/^[\d.]+$/.test(p.replace(/^\*\./, "")))) return { err: "invalid_input" };
+    if (!Array.isArray(sites) || sites.length === 0 || sites.length > 50 || !sites.every((p) => typeof p === "string" && p.length <= 253 && SITE_PATTERN.test(p) && !/^[\d.]+$/.test(p.replace(/^\*\./, "")) && !(p.startsWith("*.") && sharedSuffix(p.slice(2))))) return { err: "invalid_input" };
     if (location.protocol !== "https:" || location.port !== "" || !siteListed(sites, location.hostname)) return { err: "permission_denied" };
     const el = activeLeaf();
     if (!el || el === document.body || el === document.documentElement) return { err: "not_found" }; // nothing has focus
     if (opaqueFocus(el) || el.ownerDocument !== document) return { err: "unsupported" };
     if (el.tagName !== "INPUT" || (el.getAttribute("type") || "").toLowerCase() !== "password") return { err: "unsupported" };
     if (locked(el) || isHidden(el) || el.getClientRects().length === 0) return { err: "unsupported" };
+    markFilled(el);
     typed.add(el); // from here the field counts as holding a secret: no read of the page returns what it holds
     writeValue(el, value);
     el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertReplacementText" }));
@@ -2447,6 +2459,7 @@
       case "file_mark": return fileMark(String(cmd.el), Number(cmd.count), cmd.token);
       case "file_done": return fileDone();
       case "secret": return secretFill(cmd.text, cmd.sites);
+    case "secret_shown": return { ok: { shown: secretShown() } };
       case "cred_describe": return credDescribe(cmd.els);
       case "cred_fill": return credFill(cmd.entries);
       case "watch": return watch(cmd.on === true);

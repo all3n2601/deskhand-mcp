@@ -35,7 +35,7 @@ file only says where on the web it may go. The sites of the flag and of the file
 entry a lower-case host or `*.domain` (no scheme, port, path or address, no bare or top-level wildcard), a list may not be empty,
 and a name may not appear twice (at most 64 secrets and 200 sites each); anything else stops the start, or, on a reload, blocks
 everything like any invalid edit. A reload replaces the file's sites whole (a site taken out of the file is gone at once), and a file
-that cannot be used leaves only the sites the flags name. The audit log's `policy.reload` line names the secrets and how many sites
+that cannot be used leaves only the sites the flags name. `secret_sites` is the one key that widens (every other key can only narrow), so with `--no-policy-reload` too the file must be the user's alone, writable by its owner only, or a file that names any is refused at start. The audit log's `policy.reload` line names the secrets and how many sites
 each has, never the list.
 
 Every key is optional. Anything the build does not understand stops `mcp` or `daemon` before they start (exit 2), with the

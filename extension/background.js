@@ -218,7 +218,7 @@ const failureOf = (e, fallback) => {
 };
 // Reads can be asked again when the page agent was not answering yet; nothing that writes, presses or asks for a credential is (it may
 // have run, and would run twice). A command whose page agent was not there at all (`AGENT_MISSING`) never ran, so any of them may be sent again.
-const READS = new Set(["snapshot", "text", "form", "frames", "at"]);
+const READS = new Set(["snapshot", "text", "form", "frames", "at", "secret_shown"]);
 const AGENT_MISSING = "agent_missing";
 const INJECT_RETRY_MS = [100, 250]; // a page that is still being replaced by the one it is navigating to: bounded, 350 ms in all
 const afterMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -430,9 +430,14 @@ async function screenshot(msg) {
     before = await get();
     if (!before || !before.active || (typeof msg.expect_url === "string" && before.url !== msg.expect_url)) return { err: "not_found" };
   }
+  // a picture shows what the page shows: a password field that was filled with a secret and has since been turned into a plain text
+  // field ("show password") would show it. Checked before and after the capture; the picture is dropped if either says so.
+  const shown = async () => (await inPage(msg.tab, { cmd: "secret_shown" })).ok?.shown === true;
+  if (await shown()) return { err: "permission_denied" };
   const dataUrl = await api.tabs.captureVisibleTab(before.windowId, { format: "png" });
   const after = await get();
   if (!after || !after.active || after.url !== before.url) return { err: "not_found" };
+  if (await shown()) return { err: "permission_denied" };
   const side = Math.min(Math.max(Number(msg.max_side) || 1568, 64), 4096);
   let pic;
   try { pic = await shrink(dataUrl, side); } catch (_) { return { err: "unavailable" }; }

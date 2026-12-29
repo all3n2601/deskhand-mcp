@@ -5,7 +5,7 @@
 //! none listed nothing can be uploaded. Inside a listed folder a file still has to be an ordinary readable file of
 //! reasonable size, reached without a link that leads out of the folder, and not one of the kinds that hold keys, tokens or
 //! histories (a seatbelt against a folder that is too broad, not a boundary: the folders are).
-use deskhand_core::ErrorCode;
+use deskhand_core::{sensitive_path as sensitive, ErrorCode};
 use std::path::{Component, Path, PathBuf};
 
 /// Most files in one call, and the biggest file. A page's own limit is the page's; these are the person's.
@@ -182,19 +182,6 @@ fn off_this_machine(p: &Path) -> bool {
     { matches!(p.components().next(), Some(Component::Prefix(x)) if !matches!(x.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))) }
     #[cfg(not(windows))]
     { let _ = p; false }
-}
-
-/// Folders and files that hold keys, tokens, histories or a browser's own data, wherever they are. Compared without regard
-/// to case (a case-insensitive disk would let `.SSH` through otherwise).
-fn sensitive(p: &Path) -> bool {
-    const DIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".gcloud", ".config", ".password-store", ".git", "keychains", ".mozilla", ".pki", ".terraform"];
-    const FILES: &[&str] = &[".env", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".bash_history", ".zsh_history", ".psql_history", ".python_history", "credentials", "credentials.json", "token.json", "secrets.json", "login data", "cookies", "cookies.sqlite", "key4.db", "logins.json", "authorized_keys", "known_hosts", ".pgpass", ".my.cnf", ".vault-token", ".s3cfg", ".boto", ".htpasswd", "htpasswd", "master.passwd", "web data", "history", "terraform.tfstate"];
-    const EXTS: &[&str] = &["pem", "key", "p12", "pfx", "keychain", "keychain-db", "kdbx", "kdb", "ppk", "jks", "pkcs12", "crt", "cer", "asc", "gpg", "pgp", "ovpn", "p8", "keystore", "tfstate", "tfvars"];
-    let parts: Vec<String> = p.components().filter_map(|c| match c { Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()), _ => None }).collect();
-    let Some((name, dirs)) = parts.split_last() else { return false };
-    if dirs.iter().any(|d| DIRS.contains(&d.as_str())) || DIRS.contains(&name.as_str()) { return true; }
-    if FILES.contains(&name.as_str()) || name.starts_with(".env.") || name.starts_with("id_rsa") || name.starts_with("id_dsa") || name.starts_with("id_ecdsa") || name.starts_with("id_ed25519") { return true; }
-    Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| EXTS.contains(&e))
 }
 
 #[cfg(test)]

@@ -115,7 +115,7 @@ for (const [sites, why] of [[["myworkdayjobs.com"], "the bare domain is not a ho
   r = await fill(sites);
   check(`refused: ${why}`, r.err === "permission_denied" && (await val("pw")) === "", B(r));
 }
-for (const [sites, why] of [[[], "no site"], [["*"], "a bare wildcard"], [["*.com"], "a top-level wildcard"], [["1.2.3.4"], "an address"], [["https://hpe.wd5.myworkdayjobs.com"], "an address with a scheme"], [["Hpe.wd5.myworkdayjobs.com"], "upper case"], ["not a list", "not a list"]]) {
+for (const [sites, why] of [[[], "no site"], [["*"], "a bare wildcard"], [["*.github.io"], "a wildcard over a hosting domain"], [["*.co.uk"], "a wildcard over a country's second level"], [["*.com"], "a top-level wildcard"], [["1.2.3.4"], "an address"], [["https://hpe.wd5.myworkdayjobs.com"], "an address with a scheme"], [["Hpe.wd5.myworkdayjobs.com"], "upper case"], ["not a list", "not a list"]]) {
   await clean(); await focus("pw");
   r = await fill(sites);
   check(`invalid sites are refused: ${why}`, r.err === "invalid_input" && (await val("pw")) === "", B(r));
@@ -137,6 +137,23 @@ check("refused: nothing has focus", r.err === "not_found", B(r));
 await evaluate(`document.getElementById("fr").contentDocument.getElementById("fpw").focus(); true`);
 r = await fill(["*.myworkdayjobs.com"]);
 check("refused: focus is in a frame (the tab's own document only)", (r.err === "not_found" || r.err === "unsupported") && (await evaluate(`document.getElementById("fr").contentDocument.getElementById("fpw").value`)) === "", B(r));
+// ---- a picture shows what the page shows: a filled password field turned into a plain text box is "shown" ----
+await visit(HOME);
+check("before anything is filled nothing is shown", (await run({ cmd: "secret_shown" })).ok?.shown === false);
+await clean(); await focus("pw");
+await fill(["*.myworkdayjobs.com"]);
+check("a filled password field that is still a password field shows nothing", (await run({ cmd: "secret_shown" })).ok?.shown === false);
+await evaluate(`document.getElementById("pw").type = "text"; true`);
+r = await run({ cmd: "secret_shown" });
+check("turned into a text box (a \"show password\" control) it is shown", r.ok?.shown === true && !B(r).includes(SECRET), B(r));
+await evaluate(`document.getElementById("pw").type = "password"; true`);
+check("and hidden again it is not", (await run({ cmd: "secret_shown" })).ok?.shown === false);
+await evaluate(`document.getElementById("pw").style.webkitTextSecurity = "none"; true`);
+check("a page cannot unmask a password field by style in Chrome (its own rule wins), so it is not shown", (await run({ cmd: "secret_shown" })).ok?.shown === false && (await evaluate(`getComputedStyle(document.getElementById("pw")).webkitTextSecurity`)) === "disc");
+await evaluate(`document.getElementById("pw").style.webkitTextSecurity = ""; true`);
+await evaluate(`document.getElementById("pw").type = "text"; document.getElementById("pw").value = ""; true`);
+check("an emptied field shows nothing", (await run({ cmd: "secret_shown" })).ok?.shown === false);
+await evaluate(`document.getElementById("pw").type = "password"; true`);
 await clean(); await focus("eat");
 r = await fill(["*.myworkdayjobs.com"]);
 check("a page that wipes what was typed has not taken it, and the answer says so", r.ok?.kept === false, B(r));

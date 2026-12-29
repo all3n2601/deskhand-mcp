@@ -83,6 +83,8 @@ struct Browser {
     select_lands_at: Mutex<Option<String>>,
     /// What a `screenshot` answers instead of a good picture.
     shot_reply: Mutex<Option<Value>>,
+    /// An error code a `screenshot` answers with (a page that shows a secret).
+    shot_err: Mutex<Option<String>>,
     /// What a `text` answers instead of the page's default words (fields of the answer; `url` and `title` default to the tab's).
     text_reply: Mutex<Option<Value>>,
     /// What a `form` answers instead of the default two fields (fields of the answer; `url` and `title` default to the tab's).
@@ -244,6 +246,7 @@ impl Browser {
                 if !t.active && self.opened.lock().unwrap().contains(&tab) { t.active = true; }
                 if !t.active { return err("not_found"); }
                 if let Some(to) = self.move_after_capture.lock().unwrap().take() { t.url = to; }
+                if let Some(c) = self.shot_err.lock().unwrap().clone() { return err(&c); }
                 if let Some(r) = self.shot_reply.lock().unwrap().clone() { return json!({"id": id, "ok": r}); }
                 json!({"id": id, "ok": {"png_b64": "iVBORw0KGgo=", "width": 640, "height": 480}})
             }
@@ -1170,6 +1173,16 @@ fn a_malformed_picture_from_the_extension_is_not_passed_on() {
         *s.br.shot_reply.lock().unwrap() = Some(reply);
         assert_eq!(cap(&s.p, BrowserOp::Screenshot { max_side: None }).unwrap_err(), ErrorCode::Unavailable, "{what}");
     }
+}
+
+#[test]
+fn a_page_that_shows_a_secret_is_not_photographed_and_the_refusal_says_why() {
+    let s = setup("shot-secret", SitePolicy::allow_all());
+    *s.br.shot_err.lock().unwrap() = Some("permission_denied".into());
+    assert_eq!(cap(&s.p, BrowserOp::Screenshot { max_side: None }).unwrap_err(), ErrorCode::PolicyBlocked);
+    assert!(deskhand_core::Platform::unavailable_detail(&s.p, "Chrome").is_some_and(|d| d.contains("no picture was taken")), "the reason is in words");
+    *s.br.shot_err.lock().unwrap() = None;
+    assert!(cap(&s.p, BrowserOp::Screenshot { max_side: None }).is_ok(), "once the page hides it again the picture is taken");
 }
 
 // ---------------------------------------------------------------- through the hub: lease, audit, disconnect, stop

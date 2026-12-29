@@ -1102,6 +1102,13 @@ impl<P: Platform> Engine<P> {
         };
         let is_file = matches!(target, crate::resource::ResourceTarget::File { .. });
         if is_file { self.refuse_protected("open_resource", &argument)?; } // R4.1: never one of deskhand's own files (see `protect`)
+        // nor a file that holds keys, tokens, history or a browser's own data: an app that shows it puts it where `read_tree` reads it,
+        // and from there it can go anywhere the agent can type (the same list an upload is held to)
+        if is_file && crate::sensitive_path(std::path::Path::new(&argument)) {
+            self.metrics.policy_blocks += 1;
+            self.last_detail = Some("open_resource: that is a file that holds keys, credentials, history or a browser's data, which the agent may not open on the screen. Nothing was done; ask the person".into());
+            return Err(ErrorCode::PolicyBlocked);
+        }
         // a link file goes where it points, and a page runs its scripts in any app but an editor: either way the site rules would be
         // skipped. Judged on the path as given and on the place it really is (a link named .txt that leads to a page is the page), and by
         // what the file starts with (a page called notes.txt is still a page). `who` is the app that will open it (None: not known)

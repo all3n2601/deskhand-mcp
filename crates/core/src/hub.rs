@@ -233,6 +233,8 @@ impl HubCapJob {
         // R4.9: the reason a backend kept for a failure of this thread's call, asked on this thread
         let detail = match &result {
             Err(ErrorCode::Unavailable | ErrorCode::NotFound) => src.unavailable_detail(checked.app().unwrap_or("")),
+            // a browser says in words why it took no picture of a page that shows a secret
+            Err(ErrorCode::PolicyBlocked) if matches!(checked, crate::Capability::Browser { op: crate::BrowserOp::Screenshot { .. }, .. }) => src.unavailable_detail(checked.app().unwrap_or("")),
             _ => None,
         };
         CapRan { result, detail, unlocked: true }

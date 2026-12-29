@@ -49,6 +49,7 @@ mod policy;
 pub mod caps;
 mod policy_reload;
 pub mod protect;
+pub mod sensitive;
 mod risky;
 mod settle;
 #[cfg(test)]
@@ -136,6 +137,7 @@ pub use secrets::{accepts_secret, binding_allows, secret_as_value, secret_site_h
 // ---- end r4.5 secrets ----
 // ---- wave3/windows ----
 pub use protect::{Protected, ProtectedKind};
+pub use sensitive::sensitive_path;
 pub use window::{apply as apply_window, check as check_window, close_risk, failure_detail as window_failure_detail, resolve as resolve_window, CloseRisk, Resolution, WindowArgs, WindowInfo, WindowOp, WindowSystem};
 // ---- end wave3/windows ----
 pub use views::{Base, TreeRead, TreeReadWire, KEPT_VIEWS};

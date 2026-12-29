@@ -1446,7 +1446,15 @@ fn frames(conn: &Conn, session: &str) -> Result<CapResult, ErrorCode> {
 fn screenshot(conn: &Conn, session: &str, max_side: Option<u32>) -> Result<CapResult, ErrorCode> {
     let t = working_tab(conn, session, Use::Read)?;
     if !t.is_showing() && conn.owner_of(session, t.tab) != Some(TabOwner::Created) { return Err(ErrorCode::ForegroundRequired); }
-    let r = conn.call(json!({"cmd": "screenshot", "tab": t.tab, "expect_url": t.url, "max_side": max_side.unwrap_or(1568).clamp(64, 4096)}))?;
+    crate::bridge::forget_unavailable();
+    let r = match conn.call(json!({"cmd": "screenshot", "tab": t.tab, "expect_url": t.url, "max_side": max_side.unwrap_or(1568).clamp(64, 4096)})) {
+        // the page shows a password the agent had a secret typed into (the field was turned into a plain text box): no picture
+        Err(ErrorCode::PermissionDenied) => {
+            crate::bridge::note_not_adopted(&conn.name, "no picture was taken: a password field that a secret was typed into now shows its text (a \"show password\" control or the page itself turned it into a plain text box). Hide the password, or reload the page, and ask again".into());
+            return Err(ErrorCode::PolicyBlocked);
+        }
+        r => r?,
+    };
     let after = conn.fetch_tabs()?;
     let now = after.iter().find(|x| x.tab == t.tab);
     // the page moved, or somewhere not allowed: the picture is thrown away and the refusal says why

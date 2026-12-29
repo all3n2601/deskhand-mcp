@@ -181,6 +181,9 @@ pub fn read_once(path: &Path, flags: &PolicyFlags) -> Result<(String, Effective)
     use std::io::Read;
     let shown = path.display();
     let f = std::fs::File::open(path).map_err(|e| format!("cannot read the policy file {shown}: {e}"))?;
+    // Every other key can only narrow what the flags allow, so a file others could change was harmless here. `secret_sites` WIDENS
+    // (it says where a password may be typed), so a file that other accounts could change may not give any (checked below).
+    let others = others_can_write(path, &f);
     let mut bytes = Vec::new();
     f.take(crate::MAX_POLICY_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("cannot read the policy file {shown}: {e}"))?;
     if bytes.len() > crate::MAX_POLICY_BYTES {
@@ -189,6 +192,9 @@ pub fn read_once(path: &Path, flags: &PolicyFlags) -> Result<(String, Effective)
     let hash = policy_hash(&bytes);
     let text = String::from_utf8(bytes).map_err(|_| format!("{shown}: policy file is not valid UTF-8"))?;
     let f = PolicyFile::parse(&text).map_err(|e| format!("{shown}: {e}"))?;
+    if let (Some(why), false) = (others, f.secret_sites.is_empty()) {
+        return Err(format!("{shown}: it names secret_sites, which say where a password may be typed, and {why}"));
+    }
     Ok((hash, flags.with_file(Some(f))?))
 }
 
@@ -428,6 +434,27 @@ mod tests {
         std::fs::write(&p, r#"{"secret_sites":{"ats":["*"]}}"#).unwrap();
         assert!(!r.poll().unwrap().applied());
         assert!(PolicyFlags::default().with_file(None).unwrap().secret_sites.is_empty(), "no file, no sites");
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_file_read_once_that_others_can_change_may_not_say_where_a_password_goes() {
+        let p = tmp("once-sites.json");
+        std::fs::write(&p, r#"{"secret_sites":{"ats":["*.icims.com"]}}"#).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o666)).unwrap();
+            let e = read_once(&p, &PolicyFlags::default()).unwrap_err();
+            assert!(e.contains("secret_sites") && e.contains("other users"), "{e}");
+            // a file like that that narrows only is read as before hot reload
+            std::fs::write(&p, r#"{"deny":["Mail"]}"#).unwrap();
+            assert!(read_once(&p, &PolicyFlags::default()).is_ok());
+            // and the same file, closed to others, may name sites
+            std::fs::write(&p, r#"{"secret_sites":{"ats":["*.icims.com"]}}"#).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(read_once(&p, &PolicyFlags::default()).unwrap().1.secret_sites.len(), 1);
+        }
         let _ = std::fs::remove_file(&p);
     }
 
