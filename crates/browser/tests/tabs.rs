@@ -2866,3 +2866,263 @@ fn the_mark_is_in_the_text_a_model_reads_whatever_tool_shows_it() {
     let below: Vec<&str> = lines[at + 1..].iter().copied().take_while(|l| indent(l) > indent(lines[at])).collect();
     assert!(!below.is_empty() && below.iter().all(|l| l.contains("third-party widgets.test")), "every line of the widget names whose it is:\n{rendered}");
 }
+
+// ---------------------------------------------------------------- the name `list_apps` shows for a browser
+
+/// `list_apps` shows the desktop's name for a browser (`Google Chrome`); the extension attaches as `Chrome`. The tools say to use the
+/// name `list_apps` gave, so a tab operation under either name must reach the same extension.
+fn cap_as(p: &BrowserPlatform, app: &str, op: BrowserOp) -> Result<CapResult, ErrorCode> { p.capability(&Capability::Browser { app: app.into(), op }) }
+
+#[test]
+fn tab_operations_reach_the_extension_under_the_name_list_apps_shows() {
+    let s = setup("alias", SitePolicy::allow_all());
+    for (i, app) in ["Google Chrome", "google chrome", "Chrome", "chrome", "Google Chrome.app"].iter().enumerate() {
+        let t = tab_of(cap_as(&s.p, app, BrowserOp::OpenTab { url: format!("https://x.test/{i}") }));
+        assert_eq!(t.owner, Some(TabOwner::Created), "{app}");
+        assert_eq!(s.br.cmds("open_tab").len(), i + 1, "{app}: the command reached the one extension");
+    }
+    // one session, one browser: a tab opened under one name is the agent's under the other
+    let tabs = match cap_as(&s.p, "Chrome", BrowserOp::Tabs).unwrap() { CapResult::Tabs { tabs } => tabs, o => panic!("{o:?}") };
+    assert_eq!(tabs.iter().filter(|t| t.owner == Some(TabOwner::Created)).count(), 5);
+    let last = tab_of(cap_as(&s.p, "Google Chrome", BrowserOp::Navigate { url: "https://x.test/nav".into(), tab: None }));
+    assert_eq!(last.url.as_deref(), Some("https://x.test/nav"));
+}
+
+#[test]
+fn the_site_rules_judge_a_tab_operation_the_same_under_either_name() {
+    let s = setup("alias-sites", allow(&["a.test"]));
+    assert_eq!(cap_as(&s.p, "Google Chrome", BrowserOp::OpenTab { url: "https://evil.test/".into() }).unwrap_err(), ErrorCode::PolicyBlocked);
+    assert!(s.br.cmds("open_tab").is_empty(), "refused before anything was sent");
+    assert!(cap_as(&s.p, "Google Chrome", BrowserOp::OpenTab { url: "https://a.test/".into() }).is_ok());
+}
+
+#[test]
+fn a_name_that_is_not_a_browser_the_bridge_serves_is_not_found_and_says_which_are_attached() {
+    let s = setup("alias-no", SitePolicy::allow_all());
+    for app in ["TextEdit", "Safari", "Google Chrome Canary"] {
+        assert_eq!(cap_as(&s.p, app, BrowserOp::Tabs).unwrap_err(), ErrorCode::NotFound, "{app}");
+        let why = s.p.unavailable_detail(app).unwrap_or_else(|| panic!("{app}: no explanation"));
+        assert!(why.contains(app) && why.contains("attached now: Chrome"), "{why}");
+        assert_eq!(s.p.unavailable_detail(app), None, "the note is read once");
+    }
+    assert!(s.br.cmds("open_tab").is_empty());
+}
+
+#[test]
+fn with_no_extension_attached_the_answer_says_so_instead_of_blaming_the_name() {
+    let rig = Rig::new("alias-none", SitePolicy::allow_all());
+    let p = rig.platform();
+    assert_eq!(cap_as(&p, "Google Chrome", BrowserOp::Tabs).unwrap_err(), ErrorCode::NotFound);
+    let why = p.unavailable_detail("Google Chrome").unwrap();
+    assert!(why.contains("no browser extension is attached"), "{why}");
+}
+
+#[test]
+fn with_no_extension_the_answer_says_whether_to_open_the_browser_or_fix_its_extension() {
+    for (running, asked) in [("TextEdit", "Google Chrome"), ("TextEdit", "Chrome")] {
+        let rig = Rig::new("hint-closed", SitePolicy::allow_all());
+        let c = Composite { inner: FakePlatform::new(running), browser: rig.platform() };
+        assert_eq!(c.capability(&Capability::Browser { app: asked.into(), op: BrowserOp::Tabs }).unwrap_err(), ErrorCode::NotFound);
+        let why = c.unavailable_detail(asked).unwrap_or_default();
+        assert!(why.contains("Google Chrome is not running: open it first") && why.contains("launch_app"), "{asked}: {why}");
+    }
+    for asked in ["Google Chrome", "Chrome"] {
+        let rig = Rig::new("hint-open", SitePolicy::allow_all());
+        let c = Composite { inner: FakePlatform::new("Google Chrome"), browser: rig.platform() };
+        assert_eq!(c.capability(&Capability::Browser { app: asked.into(), op: BrowserOp::Tabs }).unwrap_err(), ErrorCode::NotFound);
+        let why = c.unavailable_detail(asked).unwrap_or_default();
+        assert!(why.contains("Google Chrome is running, so its deskhand extension is not connected") && why.contains("deskhand browser install"), "{asked}: {why}");
+    }
+}
+
+#[test]
+fn through_the_hub_a_lease_and_tab_operations_work_under_the_name_list_apps_shows() {
+    // the real flow of an agent: list_apps says "Google Chrome", it leases that, then opens a tab in it
+    let s = setup("alias-hub", SitePolicy::allow_all());
+    let platform = Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() };
+    let log = MemoryLog::new();
+    let mut hub = Hub::new(Engine::new(platform, Policy::deny(vec![])), Box::new(SystemClock), Box::new(log.clone()));
+    let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+    let req = |op| Capability::Browser { app: "Google Chrome".into(), op };
+    hub.lease(&sid, "Google Chrome", None).unwrap();
+    let tab = match hub.capability(&sid, &req(BrowserOp::OpenTab { url: "https://x.test/".into() })).expect("not_found here was the bug") { CapResult::Tab(t) => t, o => panic!("{o:?}") };
+    assert_eq!(tab.owner, Some(TabOwner::Created));
+    assert_eq!(s.br.cmds("open_tab").len(), 1);
+    assert!(hub.capability(&sid, &req(BrowserOp::CloseTab { tab: tab.id })).is_ok());
+}
+
+#[test]
+fn a_desktop_operation_on_the_browsers_desktop_name_is_still_the_desktops() {
+    // the alias is for tab and page operations only: the window and menus of `Google Chrome` are not the extension's page, and the
+    // extension answers `unsupported` to an activate or a quit
+    let s = setup("alias-desk", SitePolicy::allow_all());
+    let c = Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() };
+    assert_ne!(c.act("Google Chrome", &Action::Activate).err(), Some(ErrorCode::Unsupported), "an activate is the desktop's, not the extension's");
+    assert!(s.br.cmds("open_tab").is_empty());
+}
+
+// ---------------------------------------------------------------- one browser, two names: rules and leases hold for both
+
+fn hub_with(s: &Setup, deny: &[&str]) -> Hub<Composite<FakePlatform>> {
+    let platform = Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() };
+    Hub::new(Engine::new(platform, Policy::deny(deny.iter().map(|d| d.to_string()).collect())), Box::new(SystemClock), Box::new(MemoryLog::new()))
+}
+
+#[test]
+fn a_deny_rule_for_one_name_of_the_browser_holds_for_the_other() {
+    let s = setup("alias-deny", SitePolicy::allow_all());
+    let tabs = |app: &str| Capability::Browser { app: app.into(), op: BrowserOp::Tabs };
+    for (denied, asked) in [("Chrome", "Google Chrome"), ("Google Chrome", "Chrome"), ("Chrome", "Chrome"), ("Google Chrome", "Google Chrome"), ("chrome", "Google Chrome")] {
+        let mut hub = hub_with(&s, &[denied]);
+        let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+        assert_eq!(hub.capability(&sid, &tabs(asked)).unwrap_err(), ErrorCode::PolicyBlocked, "deny {denied:?}, asked as {asked:?}");
+    }
+    // a rule about another app touches neither name
+    let mut hub = hub_with(&s, &["Safari"]);
+    let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+    for asked in ["Chrome", "Google Chrome"] { assert!(hub.capability(&sid, &tabs(asked)).is_ok(), "{asked}"); }
+}
+
+#[test]
+fn an_allow_list_stays_strict_it_names_the_browser_by_the_name_that_is_asked() {
+    // an allow-list is compared with the name asked for (or the app's own name, never an alias): the other name of the browser is
+    // refused, which fails closed. A deny rule is the one that must cover both names (above).
+    let s = setup("alias-allow", SitePolicy::allow_all());
+    let tabs = |app: &str| Capability::Browser { app: app.into(), op: BrowserOp::Tabs };
+    for listed in ["Google Chrome", "Chrome"] {
+        let platform = Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() };
+        let mut hub = Hub::new(Engine::new(platform, Policy::allow_only(vec![listed.to_string()])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+        let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+        assert!(hub.capability(&sid, &tabs(listed)).is_ok(), "allow {listed:?}, asked as {listed:?}");
+        assert_eq!(hub.capability(&sid, &tabs("Safari")).unwrap_err(), ErrorCode::PolicyBlocked, "allow {listed:?}: any other app is refused");
+    }
+}
+
+#[test]
+fn one_session_holds_the_lease_on_the_browser_whichever_name_it_used() {
+    // one lease key for every spelling of a browser (`lease_key`): the lease, its release and the person's hold are one thing
+    let s = setup("alias-lease", SitePolicy::allow_all());
+    let mut hub = hub_with(&s, &[]);
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    let b = hub.open_session("b", Policy::deny(vec![])).unwrap();
+    hub.lease(&a, "Chrome", None).unwrap();
+    for other in ["Google Chrome", "google chrome", "chrome", "Google Chrome.app"] {
+        assert_eq!(hub.lease(&b, other, None).unwrap_err(), ErrorCode::Locked, "{other}: the other name of a leased browser is leased");
+    }
+    hub.lease(&a, "Google Chrome", None).expect("the holder may take its other name (it is the same lease)");
+    hub.release(&a, "Google Chrome").unwrap();
+    hub.lease(&b, "Google Chrome", None).expect("free once the holder let go");
+    for other in ["Chrome", "chrome", "Google Chrome"] {
+        assert_eq!(hub.lease(&a, other, None).unwrap_err(), ErrorCode::Locked, "{other}: and now it is b's, under every name");
+    }
+}
+
+#[test]
+fn the_persons_take_back_and_hold_are_on_the_browser_under_both_names() {
+    let s = setup("alias-take-back", SitePolicy::allow_all());
+    let mut hub = hub_with(&s, &[]);
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    let b = hub.open_session("b", Policy::deny(vec![])).unwrap();
+    hub.lease(&a, "Chrome", None).unwrap();
+    let dropped = hub.take_back("Google Chrome", None, None).expect("the person takes back the browser by the name list_apps shows");
+    assert_eq!(dropped.len(), 1, "a's lease, taken under the other name, is dropped");
+    for app in ["Chrome", "Google Chrome"] {
+        for sid in [&a, &b] { assert_eq!(hub.lease(sid, app, None).unwrap_err(), ErrorCode::Locked, "{app}: the person's hold stops a lease under either name"); }
+    }
+    hub.give_back("Chrome", None).expect("given back under the other name");
+    hub.lease(&b, "Google Chrome", None).expect("free again");
+}
+
+#[test]
+fn a_rule_or_lease_on_one_name_of_the_browser_holds_for_an_instance_of_the_other() {
+    // `Google Chrome#412` is an instance of the browser `Google Chrome` is: the instance suffix must not shed the other name
+    let s = setup("alias-instance", SitePolicy::allow_all());
+    let tabs = |app: &str| Capability::Browser { app: app.into(), op: BrowserOp::Tabs };
+    for (denied, asked) in [("Chrome", "Google Chrome#412"), ("Google Chrome", "Chrome#412"), ("Chrome", "Chrome#412"), ("Google Chrome", "Google Chrome#412")] {
+        let mut hub = hub_with(&s, &[denied]);
+        let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+        assert_eq!(hub.capability(&sid, &tabs(asked)).unwrap_err(), ErrorCode::PolicyBlocked, "deny {denied:?}, asked as {asked:?}");
+    }
+    let mut hub = hub_with(&s, &[]);
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    let b = hub.open_session("b", Policy::deny(vec![])).unwrap();
+    hub.lease(&a, "Chrome", None).unwrap();
+    assert_eq!(hub.lease(&b, "Google Chrome#412", None).unwrap_err(), ErrorCode::Locked, "an instance of the other name is the same browser");
+}
+
+// ---------------------------------------------------------------- without the bridge's Composite: nothing else makes the names one
+
+#[test]
+fn a_session_denied_one_name_of_the_browser_does_not_see_its_leases_under_the_other() {
+    // a plain platform knows no alias between the two names; the leases are kept under one, so the check covers both
+    let platform = FakePlatform::new("Google Chrome");
+    let mut hub = Hub::new(Engine::new(platform, Policy::deny(vec![])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    let b = hub.open_session("b", Policy::deny(vec!["Google Chrome".to_string()])).unwrap();
+    hub.lease(&a, "Chrome", None).unwrap();
+    assert!(hub.leases_list_for(Some(&a), None).iter().any(|v| v.holder == a || !v.holder.is_empty()), "the holder sees its own lease");
+    assert!(hub.leases_list_for(Some(&b), None).is_empty(), "b is denied Google Chrome: it does not learn who holds the browser");
+    assert!(hub.leases_list_for(Some(&b), Some("Chrome")).is_empty());
+}
+
+#[test]
+fn every_name_of_the_browser_is_one_lane() {
+    let e = Engine::new(FakePlatform::new("Google Chrome"), Policy::deny(vec![]));
+    let lane = e.lane_key("Google Chrome");
+    for n in ["Chrome", "chrome", "Google Chrome#412", "Chrome#412", "Google Chrome.app"] { assert_eq!(e.lane_key(n), lane, "{n}"); }
+    assert_ne!(e.lane_key("Firefox"), lane);
+}
+
+#[test]
+fn a_session_denied_one_name_of_the_browser_cannot_lease_it_under_the_other() {
+    // gate parity: the lease is judged on every name the browser goes by, on a plain platform too
+    let mut hub = Hub::new(Engine::new(FakePlatform::new("Google Chrome"), Policy::deny(vec![])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let b = hub.open_session("b", Policy::deny(vec!["Google Chrome".to_string()])).unwrap();
+    for app in ["Chrome", "Google Chrome", "Google Chrome#412"] { assert_eq!(hub.lease(&b, app, None).unwrap_err(), ErrorCode::PolicyBlocked, "{app}"); }
+    // and the daemon's own deny rule too
+    let mut hub = Hub::new(Engine::new(FakePlatform::new("Google Chrome"), Policy::deny(vec!["Chrome".to_string()])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    assert_eq!(hub.lease(&a, "Google Chrome", None).unwrap_err(), ErrorCode::PolicyBlocked);
+}
+
+#[test]
+fn an_allow_list_that_names_the_browser_still_lists_its_own_lease() {
+    // the key is `Chrome`; an allow-list (the daemon's or a session's) written with `Google Chrome` must not hide the lease from its holder
+    let mut hub = Hub::new(Engine::new(FakePlatform::new("Google Chrome"), Policy::allow_only(vec!["Google Chrome".to_string()])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let a = hub.open_session("a", Policy::allow_only(vec!["Google Chrome".to_string()])).unwrap();
+    hub.lease(&a, "Google Chrome", None).unwrap();
+    assert_eq!(hub.leases_list_for(Some(&a), None).len(), 1, "the holder sees its lease");
+}
+
+#[test]
+fn a_session_allowed_only_the_extension_name_does_not_see_the_desktops_lease_on_the_browser() {
+    let mut hub = Hub::new(Engine::new(FakePlatform::new("Google Chrome"), Policy::deny(vec![])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    let b = hub.open_session("b", Policy::allow_only(vec!["Chrome".to_string()])).unwrap();
+    hub.lease(&a, "Google Chrome", None).unwrap();
+    assert_eq!(hub.leases_list_for(Some(&a), None).len(), 1, "the holder sees it");
+    assert!(hub.leases_list_for(Some(&b), None).is_empty(), "a session allowed only as Chrome does not see another session's lease on Google Chrome");
+}
+
+#[test]
+fn the_lane_of_a_browser_does_not_depend_on_the_name_the_backend_gives_it() {
+    let e = Engine::new(FakePlatform::new("Google Chrome").with_own_name("google-chrome.desktop"), Policy::deny(vec![]));
+    let lane = e.lane_key("Chrome");
+    for n in ["Google Chrome", "google chrome", "Google Chrome#412", "Chrome.app"] { assert_eq!(e.lane_key(n), lane, "{n}"); }
+}
+
+#[test]
+fn an_allow_list_naming_the_desktop_browser_admits_its_page_operations_but_not_the_other_way_round() {
+    // the page operations name the browser as the extension does (`Chrome`): `--allow "Google Chrome"` must cover them, while an allow of
+    // the extension's name alone must not hand over the desktop window
+    let s = setup("alias-allow-dir", SitePolicy::allow_all());
+    let tabs = |app: &str| Capability::Browser { app: app.into(), op: BrowserOp::Tabs };
+    let hub_allowing = |listed: &str| Hub::new(Engine::new(Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() }, Policy::allow_only(vec![listed.to_string()])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let mut hub = hub_allowing("Google Chrome");
+    let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+    for asked in ["Google Chrome", "Chrome"] { assert!(hub.capability(&sid, &tabs(asked)).is_ok(), "allow Google Chrome, asked as {asked}"); }
+    let mut hub = hub_allowing("Chrome");
+    let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+    assert!(hub.capability(&sid, &tabs("Chrome")).is_ok());
+    assert_eq!(hub.capability(&sid, &tabs("Google Chrome")).unwrap_err(), ErrorCode::PolicyBlocked, "allow Chrome does not admit the desktop's Google Chrome");
+}

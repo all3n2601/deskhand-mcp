@@ -60,7 +60,10 @@ pub trait StepSink: Send {
 /// What a lease is held on: the app, not one process of it. `TextEdit#101` and `TextEdit#202` are instances of `TextEdit`, and
 /// a lease on any of them, or on the bare name, is a lease on all, so a session that holds `TextEdit` cannot be bypassed by a
 /// second session naming one instance (and two sessions cannot split the instances of one app between them).
-fn lease_key(app: &str) -> &str { crate::split_instance(app).0 }
+/// What the leases of `app` are kept under: its name without an instance, and for a browser one name for all of its spellings
+/// (`Chrome`, `Google Chrome`, `chrome`, `Google Chrome#412`), so a lease, a window lease and the person's hold on one are on all of them.
+/// Only a key: what goes to the platform is the name that was asked for.
+fn lease_key(app: &str) -> &str { let base = crate::split_instance(app).0; crate::browser_names(base).first().copied().unwrap_or(base) }
 
 /// The daemon's shared state: one engine, plus sessions, leases and the audit log.
 ///
@@ -481,9 +484,10 @@ impl<P: Platform> Hub<P> {
     pub(super) fn may_see_leases(&mut self, sid: &str, app: &str) -> bool {
         let Ok(s) = self.session(sid) else { return false };
         let policy = s.policy.clone();
-        if !self.engine.permits(&policy, app) { return false; }
+        // the leases are kept under one name for a browser (`lease_key`): what a session may see of them is judged on every name of it
+        if !self.engine.permits_browser(&policy, app) { return false; }
         self.engine.set_actor_policy(Some(policy));
-        let yes = self.engine.may_read(app);
+        let yes = self.engine.may_read_browser(app);
         self.engine.set_actor_policy(None);
         yes
     }

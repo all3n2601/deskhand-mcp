@@ -530,7 +530,7 @@ impl<P: Platform> Hub<P> {
 
     /// Let go of the lease on one window (or, with `None`, of the app: `release`).
     pub fn release_scoped(&mut self, sid: &str, app: &str, window: Option<&str>) -> Result<(), ErrorCode> {
-        let app = lease_key(app);
+        let app = crate::split_instance(app).0; // the name the platform is asked about; the leases' key is made inside
         let Some(window) = window else { return self.release(sid, app) };
         let r = self.release_window_inner(sid, app, window);
         self.log(sid, "lease.release", Some(app), Some(format!("window {}", crate::token(window))), code_of(&r));
@@ -589,14 +589,18 @@ impl<P: Platform> Hub<P> {
         let all = self.leases_list(app);
         let Some(sid) = sid else { return all };
         let mut seen: HashMap<String, bool> = HashMap::new();
-        all.into_iter().filter(|v| *seen.entry(v.app.clone()).or_insert_with(|| self.may_see_leases(sid, &v.app))).collect()
+        // a session that may not read the app still sees its own lease on it (it holds it), without the window titles
+        all.into_iter().filter_map(|mut v| {
+            if *seen.entry(v.app.clone()).or_insert_with(|| self.may_see_leases(sid, &v.app)) { return Some(v); }
+            if v.holder == sid { v.window = None; Some(v) } else { None }
+        }).collect()
     }
 
     /// The person takes `app` (or one of its windows) back: every lease that covers it is dropped and a hold of the person's is put in
     /// its place for `hold_ms` (default five minutes, at most an hour), so that no session can take it again the next instant.
     /// Returns what was dropped. The person's call: the RPC layer reaches it only from a connection that never had a session.
     pub fn take_back(&mut self, app: &str, window: Option<&str>, hold_ms: Option<u64>) -> Result<Vec<LeaseView>, ErrorCode> {
-        let app = lease_key(app);
+        let app = crate::split_instance(app).0; // the name the platform is asked about; the leases' key is made inside
         let hold = hold_ms.unwrap_or(DEFAULT_HOLD_MS).clamp(MIN_LEASE_MS, MAX_HOLD_MS);
         let r = self.take_back_inner(app, window, hold);
         let detail = Some(format!("{}hold {} s", window.map(|w| format!("window {} ", crate::token(w))).unwrap_or_default(), hold / 1000));
@@ -645,7 +649,7 @@ impl<P: Platform> Hub<P> {
 
     /// The person lets go of what `take_back` held: the app's hold and every hold on its windows, or the one window's.
     pub fn give_back(&mut self, app: &str, window: Option<&str>) -> Result<(), ErrorCode> {
-        let app = lease_key(app);
+        let app = crate::split_instance(app).0; // the name the platform is asked about; the leases' key is made inside
         let r = self.give_back_inner(app, window);
         self.log(PERSON, "lease.give_back", Some(app), window.map(|w| format!("window {}", crate::token(w))), code_of(&r));
         r

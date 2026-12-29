@@ -24,7 +24,7 @@ mod xframes;
 pub mod site;
 pub mod upload;
 
-pub use bridge::{bridge_path, BrowserBridge, BrowserStatus, PeerRefusal};
+pub use bridge::{bridge_name, bridge_path, BrowserBridge, BrowserStatus, PeerRefusal};
 pub use peer::{BridgeAuth, token_path};
 pub use liveness::{Health, Timing};
 pub use platform::{BrowserPlatform, Composite};

@@ -91,7 +91,7 @@ mod zoom_quit_tests;
 pub use api::Api;
 pub use batch::BatchSummary;
 pub use approvals::{sanitize_untrusted, ApprovalEvent, ApprovalNotice, ApprovalState, ApprovalView, Approvals, DEFAULT_TTL_MS as DEFAULT_APPROVAL_TTL_MS};
-pub use apps::{ambiguous_detail, check_app_entries, ambiguous_unaddressable_detail, from_processes, note_ambiguous, select_instance, split_instance, take_ambiguous, AppInfo, Proc};
+pub use apps::{ambiguous_detail, browser_family, browser_names, check_app_entries, ambiguous_unaddressable_detail, from_processes, note_ambiguous, select_instance, split_instance, take_ambiguous, AppInfo, Proc};
 pub use fake::FakeQuit;
 pub use zoom::ZoomRect;
 pub use clip::{clip_for_children, off_screen};

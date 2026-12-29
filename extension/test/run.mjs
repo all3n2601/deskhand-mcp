@@ -215,7 +215,7 @@ check("fill with empty text clears the field, verified", r.ok?.after === "" && r
 r = await set("AXTextField", "Mail field", "not an address\nwith a newline");
 check("a value the field sanitises is reported as not verified", r.ok?.verified === false, JSON.stringify(r));
 r = await set("AXTextField", "Seats", "abc");
-check("a number field that rejects the text is not verified", r.ok?.verified === false && r.ok?.after === "", JSON.stringify(r));
+check("a number field that rejects the text is not verified, and keeps what it held", r.ok?.verified === false && r.ok?.after === "3", JSON.stringify(r));
 r = await set("AXTextField", "Seats", "12");
 check("a number field takes a number", r.ok?.verified === true && (await valueOfId("num")) === "12", JSON.stringify(r));
 r = await set("AXTextField", "Reverting field", "changed");

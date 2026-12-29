@@ -108,6 +108,22 @@ Every tool, argument and its annotations are in the [tool reference](tools.md) (
 - **Self-heal** (on for `mcp`) acts on the element the agent meant even if the UI moved, and refuses when it cannot tell.
 - To see what happened, run through the daemon (`deskhand daemon --allow ...`, then `deskhand mcp --daemon`) and read the log with `deskhand audit`.
 
+## One daemon for every agent
+
+The daemon holds the rules, the audit log and the browser bridge, and every MCP server attaches to it with `deskhand mcp --daemon`. If no daemon is running, that command stops with `connection refused`. Add `--start-daemon` and the first server to find none starts it, detached, and the rest attach to it:
+
+```sh
+claude mcp add deskhand -- deskhand mcp --daemon --start-daemon -- --browser-bridge --allow "Google Chrome"
+```
+
+Everything after the `--` is `deskhand daemon`'s own flags, written by you where the client is configured. Things to know:
+
+- **A running daemon is never changed.** If one already answers, the server attaches and says that the flags after `--` did not apply. To change its rules, stop it and start it again.
+- **One starter at a time.** Servers that start together take a lock beside the log, so only one starts the daemon.
+- **It outlives the server that started it.** It has its own session and belongs to every client. Its output goes to `daemon.log` beside the audit log (`~/Library/Application Support/deskhand/` on macOS). Stop it like any process, for example with `pkill -f "deskhand daemon"`.
+- **A daemon that cannot start** is reported at once with what it said, not waited for.
+- It does not start at login. After a reboot the first server starts it again.
+
 ## Replaying a recorded run
 
 `deskhand replay <trace.jsonl>` runs a recorded trace again through the same engine and the same gates: it finds each element again by what it was (never by its recorded id), refuses what your policy refuses, and stops and says why if the app is not what the recording saw. `--dry-run` plans without acting. On your real desktop it needs `--live --allow <app>`: a trace chooses its own apps, so you name the ones it may touch. See [replay.md](replay.md).

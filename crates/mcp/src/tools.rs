@@ -1391,6 +1391,13 @@ pub fn call<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Tool
 }
 
 fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<ToolResult> {
+    // a browser tool named by the desktop's name for the browser (`Google Chrome`) is the extension's (`Chrome`) before anything else: the
+    // ids a page's snapshot gave belong to the app they were read under, and a fill under the other name would not find them
+    let named;
+    let arguments = match crate::browser_tools::NAMES.contains(&name).then(|| crate::browser_tools::extension_app(arguments)).flatten() {
+        Some(v) => { named = v; &named }
+        None => arguments,
+    };
     // names the model read (`e12`, `Button`) are turned back into positions and `AX` roles first, so everything below
     // (and every trace and audit line) sees what it always saw
     let rewritten;

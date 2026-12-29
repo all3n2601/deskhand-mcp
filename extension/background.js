@@ -25,15 +25,16 @@ const letGoOf = (id) => letGoCount.get(id) ?? 0;
 // Commands that change a page or ask for a credential. (Reads of a tab the daemon was never given are allowed, as before; the debugger
 // commands and the tab commands already check `owned`.)
 const WRITES = new Set(["click", "append", "set", "hover", "key", "key_probe", "type", "focus", "scroll", "dropdown", "credentials"]);
-let retry = 1000;
 let watching = false;
+const watched = new Set(); // tabs the page agent was told to watch: `watch: false` must reach each of them, not only the one in front
 
 // ---- R6.6: keepalive, watchdog and reconnect --------------------------------------------------------------------
 // The port to the native host is the only link to the daemon. It goes down when the worker is stopped (the browser
 // closes it) and then nothing reconnects until the worker runs again; and a host or daemon that stops answering
-// leaves it open but useless. So: an alarm wakes the worker every 30 s (the shortest period the browser allows; slower
-// for a person whose daemon never answers, see BACKOFF) and
-// reconnects if the port is gone; while connected the worker pings the daemon and, after MAX_UNANSWERED pings with
+// leaves it open but useless. So: after a lost connection a few quick retries (QUICK_RETRY_MS: 1, 2, 4, 8, 16 s), then an alarm
+// every 30 s (every 60 s for a person whose daemon has not answered for a while, never slower: see BACKOFF) that reconnects if
+// the port is gone; the worker also connects when it starts, when the browser starts and when the extension is installed or
+// updated. While connected the worker pings the daemon and, after MAX_UNANSWERED pings with
 // nothing heard back, tears the port down and connects again. Each message on the port also counts as activity, so
 // a worker in use is not suspended. The watchdog only runs when the daemon's `ready` says it answers pings (an older
 // daemon never would), and the alarm only where the browser has `alarms` (feature-detected). Both manifests declare it: Firefox
@@ -44,13 +45,17 @@ const MAX_UNANSWERED = 3; // 15 to 20 s of silence: the check runs every 5 s, an
 const STABLE_MS = 20000; // a connection must stay up this long before the next outage starts its backoff from 1 s again
 const KEEPALIVE = "deskhand-keepalive";
 const PERIOD_MIN = 0.5; // 30 s: the shortest period Chrome 120 and later allow
+// The retries right after a connection is lost; once they are used up the alarm is the only trigger, until a connection has stayed up
+// for STABLE_MS (a daemon that was restarted is back within the first 31 s of these; a later one is found by the alarm).
+const QUICK_RETRY_MS = [1000, 2000, 4000, 8000, 16000];
 // A person who never runs the daemon should not have the browser start a native host every 30 s for ever: after this many
-// failed attempts in a row without the daemon ever answering, the alarm slows down (5, then 10, then 15 minutes), and it goes
+// failed attempts in a row without the daemon ever answering, the alarm slows down to once a minute, never more, and it goes
 // back to 30 s as soon as a connection succeeds. The alarm's own period is what remembers this across worker restarts.
-const BACKOFF = [[0, PERIOD_MIN], [10, 5], [20, 10], [30, 15]]; // [failed attempts so far, alarm period in minutes]
+const BACKOFF = [[0, PERIOD_MIN], [10, 1]]; // [failed attempts so far, alarm period in minutes]
 const periodFor = (n) => BACKOFF.reduce((m, [from, min]) => (n >= from ? min : m), PERIOD_MIN);
 const failuresFor = (min) => BACKOFF.find(([, m]) => m === min)?.[0];
 let failures = 0;
+let quickUsed = 0; // quick retries used since the last connection that stayed up
 let period = PERIOD_MIN;
 function setPeriod(min) {
   if (min === period || !(api.alarms?.create && api.alarms?.onAlarm)) return;
@@ -86,9 +91,9 @@ function connect() {
     if (!heard) { heard = true; answered(); }
     if (msg?.type === "ready") {
       // Not reset at once: two profiles of one browser replace each other's connection at the daemon, and each would then
-      // reconnect after 1 s and take it back, for ever. The backoff starts over only after the connection has stayed up.
+      // reconnect after 1 s and take it back, for ever. The quick retries start over only after the connection has stayed up.
       if (stableTimer !== null) clearTimeout(stableTimer);
-      stableTimer = setTimeout(() => { stableTimer = null; if (port === p) retry = 1000; }, STABLE_MS);
+      stableTimer = setTimeout(() => { stableTimer = null; if (port === p) quickUsed = 0; }, STABLE_MS);
       daemonPings = typeof msg.ping === "number" && msg.ping >= 1;
       return;
     }
@@ -97,8 +102,11 @@ function connect() {
     return onCommand(msg, p);
   });
   p.onDisconnect.addListener(() => {
-    void api.runtime.lastError; // read it so the browser does not log an unchecked error
-    dropped(p);
+    // read it so the browser does not log an unchecked error (Firefox puts it on the port)
+    const why = String(api.runtime.lastError?.message ?? p.error?.message ?? "");
+    // a host the browser cannot find (no native-messaging manifest) or may not use is not there a few seconds later either: only the
+    // alarm tries again
+    dropped(p, /not found|no such native application|forbidden/i.test(why));
   });
   // `ping: 1`: this extension answers the daemon's pings (R6.6), so the daemon may judge it by them
   try {
@@ -111,7 +119,7 @@ function connect() {
 
 // The port `p` is gone (the host exited, the daemon closed, or the watchdog gave up on it): clean up after the agent
 // and try again later.
-function dropped(p) {
+function dropped(p, hopeless = false) {
   if (port !== p) return; // already handled
   port = null;
   if (!heard) failed(); // it never heard the daemon: the host started and found none, or could not start
@@ -119,13 +127,14 @@ function dropped(p) {
   if (stableTimer !== null) { clearTimeout(stableTimer); stableTimer = null; } // it did not stay up long enough to count
   closeCreated(); // the agent is gone: the tabs it opened go with it, the person's tabs it took over are let go
   for (const id of [...prompts.keys()]) finishPrompt(id, { cancelled: true }); // and nobody is waiting for what the person would type
-  schedule();
+  schedule(hopeless);
 }
 
-function schedule() {
+function schedule(hopeless = false) {
   if (reconnectTimer !== null) return; // one attempt pending at a time
-  reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, retry);
-  retry = Math.min(retry * 2, 30000); // back off while the daemon is not running
+  if (hopeless) quickUsed = QUICK_RETRY_MS.length; // retrying in seconds cannot install a manifest
+  if (quickUsed >= QUICK_RETRY_MS.length) return; // the alarm is the only trigger now (and a browser without alarms: the next start of the worker)
+  reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, QUICK_RETRY_MS[quickUsed++]);
 }
 
 function watchdog() {
@@ -166,14 +175,25 @@ if (api.alarms?.create && api.alarms?.onAlarm) {
           period = PERIOD_MIN;
           return a?.periodInMinutes === PERIOD_MIN ? undefined : api.alarms.create(KEEPALIVE, { periodInMinutes: PERIOD_MIN });
         }
-        // a worker that was stopped and started again picks the back-off up where the alarm left it
+        // a worker that was stopped and started again picks the back-off up where the alarm left it: no daemon has answered for a
+        // while, so each wake makes one attempt (not a run of quick retries, which would start a native host every few seconds
+        // for someone who never runs the daemon)
         period = a.periodInMinutes;
         failures = Math.max(failures, known);
         setPeriod(periodFor(failures));
+        if (known > 0) {
+          quickUsed = QUICK_RETRY_MS.length;
+          if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        }
       })
       .catch(() => {});
   } catch (_) {}
 }
+
+// The browser starting and the extension being installed or updated are reasons to connect now (the worker evaluating, at the bottom, is
+// the third). `connect` does nothing while a port is open, and brings a pending retry forward.
+api.runtime.onStartup?.addListener(() => connect());
+api.runtime.onInstalled?.addListener(() => connect());
 
 // An answer goes back on the port the command came in on, and only while that port is the current one: after a
 // reconnect the daemon numbers its commands from 1 again, so a late answer must not be taken for a new command's.
@@ -187,25 +207,54 @@ async function listTabs() {
   return tabs.map((t) => ({ tab: t.id, title: t.title ?? "", url: t.url ?? "", active: t.id === focusedId, showing: !!t.active, loading: t.status === "loading" }));
 }
 
+// Why a browser call failed, from its message alone (the message is never passed on: it can carry a page's address). `not_found`: the tab
+// or frame is gone (closed, or a frame the page removed). `unsupported`: a page the browser forbids scripting. `unavailable`: a
+// moment that may pass (no page agent in the document yet, the page navigating, a port that closed). Anything else: `fallback`.
+const GONE = /No tab with id|Invalid tab ID|tab was closed|No frame with id|Frame with ID \d+ was removed|frame was removed|Frame not found|No window with id/i;
+const TRANSIENT = /Tabs cannot be edited|Receiving end does not exist|Could not establish connection|context invalidated|message port closed|disconnected/i;
+const failureOf = (e, fallback) => {
+  const m = String(e?.message ?? e ?? "");
+  return GONE.test(m) ? "not_found" : TRANSIENT.test(m) ? "unavailable" : fallback;
+};
+// Reads can be asked again when the page agent was not answering yet; nothing that writes, presses or asks for a credential is (it may
+// have run, and would run twice). A command whose page agent was not there at all (`AGENT_MISSING`) never ran, so any of them may be sent again.
+const READS = new Set(["snapshot", "text", "form", "frames", "at"]);
+const AGENT_MISSING = "agent_missing";
+const INJECT_RETRY_MS = [100, 250]; // a page that is still being replaced by the one it is navigating to: bounded, 350 ms in all
+const afterMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // Run a command in a tab's page agent, injecting it first if needed. Pages the browser
-// forbids scripting (chrome://, the web store, PDF viewer) answer "unsupported". With `frameId` the command runs in
+// forbids scripting (chrome://, the web store, PDF viewer) answer "unsupported"; a tab or frame that is gone, "not_found"; a page agent
+// that did not answer (a document that was replaced between the injection and the command, as right after a tab opens), "unavailable"
+// after a short bounded retry. With `frameId` the command runs in
 // that one frame of the tab (R6.2: a frame of another origin), never in the tab's own document.
 // `stillValid`, when given, is asked once the page agent is in and before the command (the one that carries a person's typed values, for
 // one) is sent: nothing waits between its answer and the call, so a tab let go of during the injection is never written to.
 async function inPage(tabId, cmd, frameId, stillValid) {
   const target = frameId === undefined ? { tabId } : { tabId, frameIds: [frameId] };
-  try {
-    await api.scripting.executeScript({ target, files: ["content.js"] });
-    if (stillValid && !stillValid()) return { err: "not_found" };
-    const [res] = await api.scripting.executeScript({
-      target,
-      func: (c) => globalThis.__deskhand.run(c),
-      args: [cmd],
-    });
-    return res?.result ?? { err: "unavailable" };
-  } catch (_) {
-    return { err: "unsupported" };
+  let last = "unavailable";
+  for (let attempt = 0; attempt <= INJECT_RETRY_MS.length; attempt++) {
+    if (attempt > 0) await afterMs(INJECT_RETRY_MS[attempt - 1]);
+    let retry = false;
+    try {
+      await api.scripting.executeScript({ target, files: ["content.js"] });
+      if (stillValid && !stillValid()) return { err: "not_found" };
+      const [res] = await api.scripting.executeScript({
+        target,
+        func: (c) => (globalThis.__deskhand ? globalThis.__deskhand.run(c) : { err: "agent_missing" }),
+        args: [cmd],
+      });
+      const r = res?.result;
+      if (r === undefined || r === null) { last = "unavailable"; retry = READS.has(cmd?.cmd); } // it may have run: asked again only if that is harmless
+      else if (r.err === AGENT_MISSING) { last = "unavailable"; retry = true; } // it never ran
+      else return r;
+    } catch (e) {
+      last = failureOf(e, "unsupported");
+      retry = last === "unavailable" && READS.has(cmd?.cmd);
+    }
+    if (!retry) break;
   }
+  return { err: last };
 }
 
 // ---- R6.2: frames of another origin ------------------------------------------------------------------------------
@@ -234,7 +283,8 @@ function probeFrame() {
   } catch (_) { return null; }
 }
 async function xframes(msg) {
-  const tab = await api.tabs.get(msg.tab);
+  let tab;
+  try { tab = await api.tabs.get(msg.tab); } catch (_) { return { err: "not_found" }; } // closed
   // the page the daemon judged is the page whose frames are listed
   if (typeof msg.expect_url !== "string" || (tab.url ?? tab.pendingUrl) !== msg.expect_url) return { err: "not_found" };
   try {
@@ -247,8 +297,8 @@ async function xframes(msg) {
       frames.push({ frame: r.frameId, index: v.index, url: v.url, origin: v.origin });
     }
     return { ok: { frames } };
-  } catch (_) {
-    return { err: "unsupported" };
+  } catch (e) {
+    return { err: failureOf(e, "unsupported") };
   }
 }
 
@@ -270,13 +320,31 @@ async function agentWindowId() {
 // Opens go one at a time: two at once (two sessions, no window yet) must not make two windows.
 let openChain = Promise.resolve();
 
+// A tab a window starts with and nobody uses: blank or the browser's new-tab page. Never a pinned one.
+const BLANK_URLS = new Set(["", "about:blank", "about:newtab", "about:home", "chrome://newtab/", "chrome://new-tab-page/", "edge://newtab/"]);
+const isBlankTab = (t) => BLANK_URLS.has(String(t?.url || t?.pendingUrl || "").toLowerCase());
+
+// The tab returned is always the one made here with `tabs.create`: a window opened with the address would report its first tab,
+// and a browser that puts the person's pinned or essential tabs into a new window (Zen) makes that first tab one of theirs.
 function openForAgent(url) {
   const run = openChain.then(async () => {
     const w = await agentWindowId();
     if (w !== null) return api.tabs.create({ url, windowId: w, active: true });
-    const win = await api.windows.create({ url, focused: false });
+    const win = await api.windows.create({ url: "about:blank", focused: false });
     agentWindow = win.id;
-    return win.tabs?.[0] ?? (await api.tabs.query({ windowId: win.id }))[0];
+    let t;
+    try {
+      t = await api.tabs.create({ url, windowId: win.id, active: true });
+    } catch (e) {
+      agentWindow = null;
+      try { await api.windows.remove(win.id); } catch (_) { /* gone already */ }
+      throw e;
+    }
+    // the window's starter tab (the blank one it was opened with) is not wanted; a pinned tab, or any tab with something in it, is the person's
+    try {
+      for (const s of await api.tabs.query({ windowId: win.id })) if (s.id !== t.id && !s.pinned && isBlankTab(s)) api.tabs.remove(s.id).catch(() => {});
+    } catch (_) { /* the starter stays */ }
+    return t;
   });
   openChain = run.catch(() => {});
   return run;
@@ -285,6 +353,7 @@ function openForAgent(url) {
 function closeCreated() {
   for (const id of [...created, ...adopted]) { detach(id); letGo(id); }
   declined.clear();
+  released.clear(); // the daemon that was told nothing of Clean up is gone: a new session starts with nothing let go
   for (const id of created) api.tabs.remove(id).catch(() => {});
   created.clear();
   adopted.clear();
@@ -349,19 +418,21 @@ async function shrink(dataUrl, maxSide) {
 // capture; a picture of anything else is dropped. Needs the host permission <all_urls> the extension already
 // has (captureVisibleTab asks for "activeTab" or <all_urls>): no permission was added for this.
 async function screenshot(msg) {
-  let before = await api.tabs.get(msg.tab);
+  const get = () => api.tabs.get(msg.tab).catch(() => null); // a tab that closed meanwhile is not_found, not a failure of the browser
+  let before = await get();
+  if (!before) return { err: "not_found" };
   if (typeof msg.expect_url === "string" && before.url !== msg.expect_url) return { err: "not_found" };
   if (!before.active) {
     // only a tab the daemon opened, in the window it opened it in: never one of the person's
     if (!created.has(msg.tab) || before.windowId !== agentWindow) return { err: "not_found" };
     await api.tabs.update(msg.tab, { active: true });
     await new Promise((r) => setTimeout(r, 150)); // let the window paint it
-    before = await api.tabs.get(msg.tab);
-    if (!before.active || (typeof msg.expect_url === "string" && before.url !== msg.expect_url)) return { err: "not_found" };
+    before = await get();
+    if (!before || !before.active || (typeof msg.expect_url === "string" && before.url !== msg.expect_url)) return { err: "not_found" };
   }
   const dataUrl = await api.tabs.captureVisibleTab(before.windowId, { format: "png" });
-  const after = await api.tabs.get(msg.tab);
-  if (!after.active || after.url !== before.url) return { err: "not_found" };
+  const after = await get();
+  if (!after || !after.active || after.url !== before.url) return { err: "not_found" };
   const side = Math.min(Math.max(Number(msg.max_side) || 1568, 64), 4096);
   let pic;
   try { pic = await shrink(dataUrl, side); } catch (_) { return { err: "unavailable" }; }
@@ -523,12 +594,19 @@ function attach(tabId) {
     const st = { dialog: null, dialogs: 0, errors: [], dropped: 0, urls: new Map(), waiters: new Set(), worlds: new Map() };
     dbg.set(tabId, st);
     const send = (m, params) => api.debugger.sendCommand({ tabId }, m, params).catch(() => {});
+    // a detach during these (released, closed, reverted, Clean up, the switch turned off) takes `st` out of `dbg` and lets the tab go:
+    // an attach that ran on is not resolved with that dead state
+    const gone = () => dbg.get(tabId) !== st;
     await send("Page.enable");
+    if (gone()) return null;
     await send("Runtime.enable");
+    if (gone()) return null;
     await send("Log.enable");
+    if (gone()) return null;
     await send("Network.enable", { maxTotalBufferSize: 1024, maxResourceBufferSize: 1024 }); // only addresses and statuses are kept
+    if (gone()) return null;
     await send("Emulation.setFocusEmulationEnabled", { enabled: true }); // a tab in the background still takes keys
-    return st;
+    return gone() ? null : st;
   })().finally(() => attaching.delete(tabId));
   attaching.set(tabId, run);
   return run;
@@ -737,8 +815,8 @@ async function pageRun(tabId, cmd) {
   try {
     const [res] = await api.scripting.executeScript({ target: { tabId }, func: (c) => globalThis.__deskhand?.run(c) ?? { err: "not_found" }, args: [cmd] });
     return res?.result ?? { err: "unavailable" };
-  } catch (_) {
-    return { err: "unsupported" };
+  } catch (e) {
+    return { err: failureOf(e, "unsupported") };
   }
 }
 
@@ -1005,6 +1083,7 @@ async function tabCommand(msg) {
     case "open_tab": {
       if (!isWeb(msg.url)) return { err: "invalid_input" };
       const t = await openForAgent(msg.url);
+      if (!t || t.pinned) return { err: "unavailable" }; // never claim a pinned tab (it may be the person's): it would be closed on disconnect
       created.add(t.id);
       const settling = settle(t.id, t.status === "loading"); // started first: the page may finish loading while the debugger attaches
       await attach(t.id); // so a dialog the page opens while it loads is seen (only if the person turned the switch on)
@@ -1016,7 +1095,8 @@ async function tabCommand(msg) {
       return { ok: await landed(msg.tab, await settle(msg.tab, false)) };
     }
     case "select": {
-      const t = await api.tabs.get(msg.tab);
+      let t;
+      try { t = await api.tabs.get(msg.tab); } catch (_) { return { err: "not_found" }; } // closed
       if (typeof msg.expect_url === "string" && t.url !== msg.expect_url) return { err: "not_found" }; // moved since the daemon looked
       // shows the tab in its window (the window is not brought to the front), unless the daemon said to leave it where
       // it is: then the person's view is untouched and the page is driven in the background
@@ -1055,6 +1135,8 @@ async function tabCommand(msg) {
         adopted.delete(msg.tab);
         letGo(msg.tab);
         detach(msg.tab);
+        declined.delete(msg.tab);
+        released.delete(msg.tab);
         await api.tabs.remove(msg.tab);
       } else {
         await api.tabs.update(msg.tab, { url: "about:blank" });
@@ -1172,7 +1254,8 @@ async function credentials(msg, from = port) {
   const kinds = Array.isArray(msg.kinds) ? msg.kinds : [];
   if (!owned(msg.tab)) return { err: "not_found" }; // audit B14: the daemon checks this too; the extension does not rely on that
   const held = letGoOf(msg.tab);
-  const tab = await api.tabs.get(msg.tab);
+  let tab;
+  try { tab = await api.tabs.get(msg.tab); } catch (_) { return { err: "not_found" }; } // closed
   if (!tab.url || tab.url !== msg.expect_url || !isWeb(tab.url)) return { err: "not_found" };
   const url = new URL(tab.url);
   const described = await unlessDialog(msg.tab, () => inPage(msg.tab, { cmd: "cred_describe", els, expect_url: msg.expect_url }));
@@ -1227,7 +1310,10 @@ function credentialsCancel(msg) {
 async function closeOrphanPrompts() {
   try {
     const wins = await api.windows?.getAll?.({ populate: true });
-    for (const w of wins ?? []) if ((w.tabs ?? []).some((t) => String(t.url ?? t.pendingUrl ?? "").startsWith(api.runtime.getURL(PROMPT_PAGE)))) closeWindow(w.id);
+    const page = api.runtime.getURL(PROMPT_PAGE);
+    // a prompt this worker opened since it started (a `credentials` call that got in before the windows were listed) is live, not left over
+    const live = (t) => { const u = String(t.url || t.pendingUrl || ""); return u.startsWith(page) && !prompts.has(u.split("#")[1] ?? ""); };
+    for (const w of wins ?? []) if ((w.tabs ?? []).some(live)) closeWindow(w.id);
   } catch (_) { /* nothing to close */ }
 }
 void closeOrphanPrompts();
@@ -1247,6 +1333,7 @@ async function onCommand(msg, from = port) {
     if (msg.frame !== undefined) {
       if (!FRAME_CMDS.has(cmd) || !Number.isInteger(msg.frame) || msg.frame <= 0 || typeof msg.expect_url !== "string") return reply(id, { err: "unsupported" });
       const r = await unlessDialog(msg.tab, () => inPage(msg.tab, { ...msg, third_party: true }, msg.frame));
+      if (SENDS_INPUT.has(cmd) && r.err === "conflict" && r.opened) return reply(id, { ok: { dialog: true } }); // as for the tab's own document (below)
       return reply(id, r.err ? { err: r.err } : { ok: r.ok });
     }
     if (cmd === "xframes") {
@@ -1255,8 +1342,15 @@ async function onCommand(msg, from = port) {
     }
     if (cmd === "watch") {
       watching = msg.on === true;
-      const active = (await listTabs()).find((t) => t.active);
-      if (active) await inPage(active.tab, { cmd: "watch", on: watching });
+      if (watching) {
+        const active = (await listTabs()).find((t) => t.active);
+        if (active) { watched.add(active.tab); await inPage(active.tab, { cmd: "watch", on: true }); }
+      } else {
+        // every tab that was watched (each one the person switched to since), not only the one in front
+        const was = [...watched];
+        watched.clear();
+        await Promise.all(was.map((tab) => pageRun(tab, { cmd: "watch", on: false }).catch(() => {})));
+      }
       return reply(id, { ok: {} });
     }
     if (["open_tab", "navigate", "select", "close", "release", "revert", "screenshot"].includes(cmd)) {
@@ -1283,8 +1377,9 @@ async function onCommand(msg, from = port) {
       return reply(id, r.err ? { err: r.err } : { ok: r.ok });
     }
     reply(id, { err: "unsupported" });
-  } catch (_) {
-    reply(id, { err: "unavailable" });
+  } catch (e) {
+    // a tab that closed under the command is not a browser that failed; the message is read here and never sent on
+    reply(id, { err: failureOf(e, "unavailable") });
   }
 }
 
@@ -1298,15 +1393,15 @@ api.runtime.onMessage.addListener((m, sender, respond) => {
     return true;
   }
   if (m?.type === "deskhand-event" && sender.tab && watching) {
-    port?.postMessage({ type: "event", tab: sender.tab.id, url: m.url, event: m.event });
+    try { port?.postMessage({ type: "event", tab: sender.tab.id, url: m.url, event: m.event }); } catch (_) { /* the port closed: its onDisconnect follows */ }
   }
 });
 
 // Keep watching the tab the user is on.
 async function rewatch(tabId) {
-  if (watching && tabId !== undefined) await inPage(tabId, { cmd: "watch", on: true });
+  if (watching && tabId !== undefined) { watched.add(tabId); await inPage(tabId, { cmd: "watch", on: true }); }
 }
-api.tabs.onRemoved.addListener((tabId) => { letGo(tabId); released.delete(tabId); created.delete(tabId); adopted.delete(tabId); dbg.delete(tabId); typeBinds.delete(tabId); });
+api.tabs.onRemoved.addListener((tabId) => { letGo(tabId); released.delete(tabId); declined.delete(tabId); watched.delete(tabId); created.delete(tabId); adopted.delete(tabId); dbg.delete(tabId); typeBinds.delete(tabId); });
 api.tabs.onActivated.addListener(({ tabId }) => rewatch(tabId));
 api.tabs.onUpdated.addListener((tabId, info, tab) => { if (info.status === "complete" && tab.active) rewatch(tabId); });
 

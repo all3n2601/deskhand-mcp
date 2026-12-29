@@ -1502,8 +1502,15 @@ impl<P: Platform> Engine<P> {
         let (base, pid) = crate::split_instance(app);
         // and a rule written for one instance by another name of the app (`Microsoft Teams#5` for `MSTeams#5`) holds it too
         let per_instance: Vec<String> = pid.map(|p| aliases.iter().map(|a| format!("{a}#{p}")).collect()).unwrap_or_default();
-        let deny: Vec<String> = std::iter::once(app.to_string()).chain((base != app).then(|| base.to_string())).chain(aliases).chain(per_instance).collect();
-        let allow: Vec<String> = std::iter::once(app.to_string()).chain(self.platform.own_name(app)).collect();
+        // one browser goes by two names (`Chrome` for the extension, `Google Chrome` on the desktop): a deny of either reaches both, whether
+        // or not a platform that knows them as one is in use. An allow stays strict: the name asked for, or the app's own.
+        let family: Vec<String> = crate::browser_family(app).iter().filter(|n| !n.eq_ignore_ascii_case(base)).map(|n| n.to_string()).collect();
+        let deny: Vec<String> = std::iter::once(app.to_string()).chain((base != app).then(|| base.to_string())).chain(aliases).chain(per_instance).chain(family).collect();
+        // an allow-list that names the browser by the desktop's name (`Google Chrome`) admits it by the extension's (`Chrome`): that is
+        // how its page operations name it, and the desktop name is the broader grant (the window, its menus). Never the other way round:
+        // `Chrome` alone does not admit the desktop's `Google Chrome`.
+        let desktop: Vec<String> = match crate::browser_family(app) { [first, .., last] if first.eq_ignore_ascii_case(base) => vec![last.to_string()], _ => vec![] };
+        let allow: Vec<String> = std::iter::once(app.to_string()).chain(self.platform.own_name(app)).chain(desktop).collect();
         (deny, allow)
     }
 
@@ -1512,6 +1519,21 @@ impl<P: Platform> Engine<P> {
         let (deny, allow) = self.policy_names(app);
         let (deny, allow): (Vec<&str>, Vec<&str>) = (deny.iter().map(String::as_str).collect(), allow.iter().map(String::as_str).collect());
         // a bare name reaches whichever instance runs: while a deny is written for one instance of it, the bare name is refused too
+        if crate::split_instance(app).1.is_none() && policy.deny_for_an_instance_of(&deny).is_some() { return false; }
+        policy.allows_names(&deny, &allow)
+    }
+
+    /// Whether `policy` lets a session see what is kept under a browser's one lease key (`lease.list`): no name of the browser may be denied,
+    /// and it must be allowed under the desktop's name (`Google Chrome`: the window titles and the person's take-back are the desktop's,
+    /// and an allow of `Chrome` alone does not admit it). A holder allowed only as `Chrome` sees its own lease through `leases_list_for`,
+    /// without the window titles.
+    pub fn permits_browser(&self, policy: &Policy, app: &str) -> bool {
+        let names: Vec<&str> = std::iter::once(app).chain(crate::browser_family(app).iter().copied().filter(|n| !n.eq_ignore_ascii_case(app))).collect();
+        let mut deny: Vec<String> = vec![];
+        for n in &names { deny.extend(self.policy_names(n).0); }
+        let desktop = crate::browser_family(app).last().copied().unwrap_or(app);
+        let allow = self.policy_names(desktop).1;
+        let (deny, allow): (Vec<&str>, Vec<&str>) = (deny.iter().map(String::as_str).collect(), allow.iter().map(String::as_str).collect());
         if crate::split_instance(app).1.is_none() && policy.deny_for_an_instance_of(&deny).is_some() { return false; }
         policy.allows_names(&deny, &allow)
     }
@@ -1620,6 +1642,15 @@ impl<P: Platform> Engine<P> {
     /// What `check_read` would answer, with nothing counted or said: for a listing that leaves out what the caller may not read.
     pub fn may_read(&self, app: &str) -> bool {
         self.permits(&self.policy, app) && self.capability_verdict(Some(app), Cap::Read).0 != Decision::Deny
+    }
+
+    /// `may_read` for what is kept under a browser's one lease key: judged on every name of the browser (a deny of either holds; an allow
+    /// naming either is enough), with the actor's policy, if one is set, as well as the daemon's.
+    pub fn may_read_browser(&self, app: &str) -> bool {
+        let names: Vec<&str> = std::iter::once(app).chain(crate::browser_family(app).iter().copied().filter(|n| !n.eq_ignore_ascii_case(app))).collect();
+        self.permits_browser(&self.policy, app)
+            && self.actor_policy.as_ref().is_none_or(|p| self.permits_browser(p, app))
+            && names.iter().all(|n| self.capability_verdict(Some(n), Cap::Read).0 != Decision::Deny)
     }
 
     /// Swap in a new policy (R4.1 hot reload): `Some` is a valid file merged with the flags, `None` a file that cannot be used,
@@ -2884,6 +2915,9 @@ impl<P: Platform> Engine<P> {
     /// What names `app`'s lane (F5: one app takes one action at a time): the app's own name where the backend knows it, else the name
     /// asked for, in lower case, so two spellings of one app share a lane.
     pub fn lane_key(&self, app: &str) -> String {
+        // one browser, one lane, whichever of its names an action, a capability or a take-back used (and whatever name, such as
+        // `google-chrome.desktop`, the backend gives it): the asked name decides first, as it does for a lease's key
+        if let Some(n) = crate::browser_family(app).first() { return n.to_lowercase(); }
         self.platform.own_name(app).unwrap_or_else(|| crate::split_instance(app).0.to_string()).to_lowercase()
     }
 

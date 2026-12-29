@@ -54,12 +54,21 @@ impl BrowserPlatform {
     /// Its connection ended a moment ago and no other has replaced it: its extension is most likely reconnecting.
     pub fn reconnecting(&self, app: &str) -> bool { self.bridge.recently_detached(app) }
 
+    /// The browser a tab or page operation (`browser_*`) named: by the extension's own name or by the one `list_apps` shows for the
+    /// same program (`Google Chrome` for `Chrome`; see `bridge::bridge_name`). Desktop operations keep the exact name.
+    fn served_name(app: &str) -> &str { crate::bridge::bridge_name(app).unwrap_or(app) }
+
+    /// Whether a tab or page operation naming `app` has an extension to go to.
+    pub fn serves_browser_ops(&self, app: &str) -> bool { self.bridge.get(Self::served_name(app)).is_some() }
+
     fn conn(&self, app: &str) -> Result<Arc<Conn>, ErrorCode> {
-        if let Some(c) = self.bridge.get(app) { return Ok(c); }
-        if self.bridge.recently_detached(app) {
+        let name = Self::served_name(app);
+        if let Some(c) = self.bridge.get(name) { return Ok(c); }
+        if self.bridge.recently_detached(name) {
             crate::bridge::note_gap(app);
             return Err(ErrorCode::Unavailable);
         }
+        crate::bridge::note_no_browser(app, &self.bridge.names());
         Err(ErrorCode::NotFound)
     }
 }
@@ -239,14 +248,15 @@ impl Platform for BrowserPlatform {
     }
 
     fn lease_ended(&self, app: &str, session: &str) {
-        if let Some(conn) = self.bridge.get(app) { conn.clear_current(session); }
+        if let Some(conn) = self.bridge.get(Self::served_name(app)) { conn.clear_current(session); }
     }
 
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
         match req {
             Capability::Browser { app, op } => {
                 let r = browser_op(&*self.conn(app)?, &self.session(), op)?;
-                if let BrowserOp::CloseTab { tab } = op { self.clocks.lock().unwrap_or_else(|p| p.into_inner()).forget_tab(app, *tab); } // its page version goes with it
+                // page versions are kept under the extension's name, whichever name the call used
+                if let BrowserOp::CloseTab { tab } = op { self.clocks.lock().unwrap_or_else(|p| p.into_inner()).forget_tab(Self::served_name(app), *tab); } // its page version goes with it
                 Ok(r)
             }
             _ => Err(ErrorCode::Unsupported),
@@ -320,7 +330,7 @@ impl deskhand_core::LiveSource for CompositeLive {
     }
     fn unavailable_detail(&self, app: &str) -> Option<String> {
         // only a call that went to the browser leaves a note for it (the bridge writes it as the call fails), and asking forgets it
-        let browser = self.browser.unavailable_detail(app);
+        let browser = self.browser.unavailable_detail(app).map(|d| running_hint(&self.browser, &self.inner.apps().unwrap_or_default(), app, d));
         self.inner.unavailable_detail(app).or(browser)
     }
     fn scope(&self, session: &str) { self.browser.set_session(Some(session)); self.inner.scope(session); }
@@ -340,7 +350,7 @@ impl deskhand_core::LiveSource for CompositeLive {
     fn uses_front(&self, app: &str, action: &Action) -> bool { !self.attached(app) && self.inner.uses_front(app, action) } // a page is not a window: nothing in a tab touches the front
     fn can_capability(&self, req: &Capability) -> bool {
         match req {
-            Capability::Browser { app, .. } => self.attached(app),
+            Capability::Browser { app, .. } => self.browser.serves_browser_ops(app),
             // the gap is `Composite`'s to judge, under the lock
             _ => req.app().is_none_or(|a| !self.in_the_gap(a)) && self.inner.can_capability(req),
         }
@@ -390,6 +400,20 @@ fn route_capability(
     }
 }
 
+/// When a browser operation found no extension attached for a browser, say which of the two it is: the browser is not running (open it),
+/// or it is running and its extension is not connected to this daemon. `running` is the desktop's list of running apps. A name that is
+/// not one of the browsers the bridge serves, a browser that is attached, and one that is only reconnecting keep the bridge's own words.
+fn running_hint(browser: &BrowserPlatform, running: &[String], app: &str, detail: String) -> String {
+    let names = deskhand_core::browser_names(app);
+    let Some(desktop) = names.last() else { return detail };
+    if browser.serves_browser_ops(app) || browser.reconnecting(names[0]) { return detail; }
+    if running.iter().any(|r| names.iter().any(|n| r.eq_ignore_ascii_case(n))) {
+        format!("{detail}. {desktop} is running, so its deskhand extension is not connected to this daemon: check it is installed and enabled on the browser's extensions page, reload it, and run `deskhand browser install` for this browser if you have not")
+    } else {
+        format!("{detail}. {desktop} is not running: open it first (launch_app \"{desktop}\"); the extension connects by itself once it is up")
+    }
+}
+
 /// Routes browser apps to the bridge when a browser is attached, everything else to `inner`.
 /// With no extension attached, "Chrome" falls through to the desktop backend (the OS accessibility
 /// tree of the browser window) rather than disappearing.
@@ -408,6 +432,19 @@ impl<P: Platform> Composite<P> {
 }
 
 impl<P: Platform> Platform for Composite<P> {
+    // The rules (deny, ask, allow, the taint guard) judge an app by the names the platform gives it. `Composite` used to give none, so
+    // with the bridge on, a rule written with one name for an app (a bundle name for its process) no longer held for the other. And one
+    // browser goes by two names, the extension's and the desktop's: a rule on either must hold for both.
+    fn aliases(&self, app: &str) -> Vec<String> {
+        let mut v = self.inner.aliases(app);
+        // by the browser an instance (`Google Chrome#412`) is of: a rule on `Chrome` holds for it too
+        let base = deskhand_core::split_instance(app).0;
+        for n in deskhand_core::browser_family(app) {
+            if !n.eq_ignore_ascii_case(base) && !v.iter().any(|a| a.eq_ignore_ascii_case(n)) { v.push((*n).to_string()); }
+        }
+        v
+    }
+    fn own_name(&self, app: &str) -> Option<String> { self.inner.own_name(app) }
     fn apps(&self) -> Result<Vec<String>, ErrorCode> { self.inner.apps() }
     fn app_infos(&self) -> Result<Vec<deskhand_core::AppInfo>, ErrorCode> { self.inner.app_infos() } // zoom and quit_app
     fn quit_refusal(&self, app: &str, host_pids: &[u32]) -> Option<String> { self.inner.quit_refusal(app, host_pids) }
@@ -466,7 +503,7 @@ impl<P: Platform> Platform for Composite<P> {
     fn unavailable_detail(&self, app: &str) -> Option<String> {
         // Only a call that went to the browser leaves a note for it (the bridge writes it as the call fails); one that went to
         // `inner` leaves none, so asking is harmless, and asking always forgets the note so it cannot outlive its call.
-        let browser = self.browser.unavailable_detail(app);
+        let browser = self.browser.unavailable_detail(app).map(|d| running_hint(&self.browser, &self.inner.apps().unwrap_or_default(), app, d));
         self.inner.unavailable_detail(app).or(browser)
     }
     fn unsupported_detail(&self, action: &Action) -> Option<String> { self.inner.unsupported_detail(action) }

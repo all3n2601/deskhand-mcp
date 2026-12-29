@@ -31,6 +31,17 @@ pub const STALE_DETACHED_MS: u64 = 10 * 60_000;
 /// Bounds the threads spawned per connection (reader, writer, optional probe, handshake timer).
 pub const MAX_BRIDGE_CONNECTIONS: usize = 16;
 
+/// The name the bridge serves a browser under, for a name an agent may use for it.
+///
+/// The extension attaches under a closed set of names (`Chrome`, `Chromium`, `Firefox`, see `parse_hello_line`), but
+/// `list_apps` shows the desktop's name for the same program (`Google Chrome` on macOS), and the tools say to use the
+/// name `list_apps` gave. Tab and page operations (`browser_*`) accept either, so an agent that followed the docs does
+/// not get `not_found` from a browser that is attached. Matching ignores case and a trailing `.app`.
+///
+/// Only browser operations use this. A desktop operation on `Google Chrome` (a menu, a window, activate) stays the desktop
+/// backend's, as before: the page and the window are different things.
+pub fn bridge_name(app: &str) -> Option<&'static str> { deskhand_core::browser_names(app).first().copied() }
+
 /// Parse the browser bridge `hello` line. Returns `(browser_name, supports_ping)`.
 /// Names are a closed set so a host cannot shadow non-browser desktop apps.
 pub fn parse_hello_line(line: &[u8]) -> Option<(&'static str, bool)> {
@@ -103,8 +114,19 @@ thread_local! {
 fn note_unavailable(app: &str, detail: Option<String>) { LAST_UNAVAILABLE.with(|l| *l.borrow_mut() = Some((app.to_string(), detail))); }
 /// A call for `app` was refused because its connection ended a moment ago and the extension is reconnecting.
 pub(crate) fn note_gap(app: &str) {
+    let name = bridge_name(app).unwrap_or(app);
     note_unavailable(app, Some(format!("the deskhand extension in {app} disconnected a moment ago; it reconnects by itself{}, so try again shortly. Nothing was sent. `doctor` shows when it was last heard from",
-        if matches!(app, "Chrome" | "Chromium") { ", usually within 30 s" } else { "" })));
+        if matches!(name, "Chrome" | "Chromium") { ", usually within 30 s" } else { "" })));
+}
+/// A browser operation named an app no extension is attached for. Says which browsers are attached, so the cause is not
+/// guessed: a wrong name looks the same as a missing extension from the code alone (`not_found` either way).
+pub(crate) fn note_no_browser(app: &str, attached: &[String]) {
+    let detail = if attached.is_empty() {
+        format!("no browser extension is attached to this deskhand daemon, so there is no page to work on in {app}: install the deskhand extension in the browser and keep it open (`doctor` says what is attached)")
+    } else {
+        format!("the deskhand extension is not attached for {app} (browsers attached now: {}). Name one of those for browser_* tools; {app} may still be a name `list_apps` shows for another program", attached.join(", "))
+    };
+    note_unavailable(app, Some(detail));
 }
 /// An element action found no such element on its page (R6.10): the id is stale. The engine picks the note up like the other.
 /// A call that already said why it failed (a write refused because the tab is not the session's) keeps its own words.
@@ -120,6 +142,20 @@ pub(crate) fn forget_unavailable() { LAST_UNAVAILABLE.with(|l| *l.borrow_mut() =
 /// `None` when the last call on this thread did not go to the browser `app`, or the bridge has nothing to add.
 pub(crate) fn take_unavailable_detail(app: &str) -> Option<String> {
     LAST_UNAVAILABLE.with(|l| l.borrow_mut().take()).filter(|(a, _)| a == app).and_then(|(_, d)| d)
+}
+
+/// Which link of the chain (the daemon, the bridge socket, the browser's native host, the extension) a call that failed `unavailable`
+/// was lost at, so the answer can name it instead of leaving "the browser did not answer" to be guessed at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// The connection to the native host had already closed: the browser quit, or its host stopped.
+    Closed,
+    /// The extension had stopped answering pings (judged before anything was sent).
+    Silent,
+    /// The line could not be queued for the host (its connection is gone, or it is not reading and the queue is full).
+    NotQueued,
+    /// Sent, and the connection stayed up, but no answer came within the call timeout.
+    NoAnswer,
 }
 
 /// Where a failed call stopped.
@@ -229,18 +265,33 @@ impl Conn {
     /// What to tell an agent whose call failed `unavailable` at `phase`, if the extension stopped answering is why. A
     /// connection that closed, a write that failed or a timeout with the extension answering say nothing: what became of
     /// the command is not known, and nothing is claimed.
-    fn detail_for(&self, phase: Phase) -> Option<String> {
-        let Health::Silent { for_ms } = self.health() else { return None };
-        if !self.alive() { return None; }
-        let when = if matches!(self.name.as_str(), "Chrome" | "Chromium") { "usually within 30 s, " } else { "" };
+    fn detail_for(&self, phase: Phase, cause: Cause) -> Option<String> {
         let sent = match phase {
             Phase::BeforeSend => "Nothing was sent.",
             Phase::AfterSend => "It was already sent and may still complete: check the page state before retrying anything that changes it.",
         };
-        Some(format!(
-            "the deskhand extension in {} has not answered for {}; it reconnects by itself, {when}so try again shortly. {sent} `doctor` shows when it was last heard from",
-            self.name, ago(for_ms)
-        ))
+        let when = if matches!(self.name.as_str(), "Chrome" | "Chromium") { "usually within 30 s, " } else { "" };
+        let name = &self.name;
+        match cause {
+            // `Silent` is also what `health` says of a connection that is up but quiet, whichever way the call failed
+            Cause::Silent => {
+                let Health::Silent { for_ms } = self.health() else { return None };
+                Some(format!("the deskhand extension in {name} has not answered for {}; it reconnects by itself, {when}so try again shortly. {sent} `doctor` shows when it was last heard from", ago(for_ms)))
+            }
+            // a connection that closed with the command in flight: what became of it is not known, so neither "sent" nor "not sent" is claimed
+            Cause::Closed => {
+                let known = match phase {
+                    Phase::BeforeSend => sent,
+                    Phase::AfterSend => "Whether the command ran is not known: check the page state before retrying anything that changes it.",
+                };
+                Some(format!("the connection between the daemon and the deskhand extension in {name} has closed (the browser quit, or its native host stopped); the extension reconnects by itself, {when}so try again shortly. {known}"))
+            }
+            Cause::NotQueued => Some(format!("the daemon could not hand the command to {name}'s native host (its connection is gone, or it stopped reading); the extension reconnects by itself, {when}so try again shortly. {sent}")),
+            Cause::NoAnswer => match self.health() {
+                Health::Silent { for_ms } => Some(format!("the deskhand extension in {name} has not answered for {}; it reconnects by itself, {when}so try again shortly. {sent} `doctor` shows when it was last heard from", ago(for_ms))),
+                _ => Some(format!("the deskhand extension in {name} is connected but did not answer this command within {} s (the tab may be busy, frozen or showing a dialog). {sent}", CALL_TIMEOUT.as_secs())),
+            },
+        }
     }
 
     /// Queue a line for the host. False if it could not be (the connection is gone; or the host is not reading and the
@@ -270,8 +321,8 @@ impl Conn {
     /// Send a command and wait for its answer. `cmd` is an object; the request id is added here.
     pub fn call(&self, cmd: Value) -> Result<Value, ErrorCode> {
         forget_unavailable();
-        self.exchange(cmd).map_err(|(code, phase)| {
-            if code == ErrorCode::Unavailable { note_unavailable(&self.name, self.detail_for(phase)); }
+        self.exchange(cmd).map_err(|(code, phase, cause)| {
+            if code == ErrorCode::Unavailable { note_unavailable(&self.name, cause.and_then(|c| self.detail_for(phase, c))); }
             code
         })
     }
@@ -279,25 +330,25 @@ impl Conn {
     /// `call` for cleanup whose failure nobody hears of: it leaves no note for the engine to pick up.
     pub(crate) fn call_quiet(&self, cmd: Value) { let _ = self.exchange(cmd); }
 
-    fn exchange(&self, mut cmd: Value) -> Result<Value, (ErrorCode, Phase)> {
-        let early = |code| (code, Phase::BeforeSend);
-        if !self.alive() { return Err(early(ErrorCode::Unavailable)); }
+    fn exchange(&self, mut cmd: Value) -> Result<Value, (ErrorCode, Phase, Option<Cause>)> {
+        let early = |code, cause| (code, Phase::BeforeSend, Some(cause));
+        if !self.alive() { return Err(early(ErrorCode::Unavailable, Cause::Closed)); }
         // R6.6: an extension that stopped answering pings is not sent anything: the call would only wait out the timeout
-        if lock(&self.live).silent(self.now()) { return Err(early(ErrorCode::Unavailable)); }
+        if lock(&self.live).silent(self.now()) { return Err(early(ErrorCode::Unavailable, Cause::Silent)); }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         cmd["id"] = json!(id);
         let (tx, rx) = channel();
         lock(&self.pending).insert(id, tx);
         if !self.send_line(format!("{cmd}\n")) {
             lock(&self.pending).remove(&id);
-            return Err(early(ErrorCode::Unavailable));
+            return Err(early(ErrorCode::Unavailable, Cause::NotQueued));
         }
         let r = rx.recv_timeout(CALL_TIMEOUT);
         lock(&self.pending).remove(&id);
         match r {
             Ok(Ok(v)) => Ok(v),
-            Ok(Err(code)) => Err((ErrorCode::from_code(&code).unwrap_or(ErrorCode::Unsupported), Phase::AfterSend)),
-            Err(_) => Err((ErrorCode::Unavailable, Phase::AfterSend)),
+            Ok(Err(code)) => Err((ErrorCode::from_code(&code).unwrap_or(ErrorCode::Unsupported), Phase::AfterSend, None)),
+            Err(_) => Err((ErrorCode::Unavailable, Phase::AfterSend, Some(if self.alive() { Cause::NoAnswer } else { Cause::Closed }))),
         }
     }
 
@@ -894,6 +945,33 @@ impl BrowserBridge {
         if map.get(name).is_some_and(|c| Arc::ptr_eq(c, &conn)) {
             map.remove(name);
             lock(&self.shared.gone).insert(name.to_string(), Gone { heard: conn.last_heard_ms(), detached: self.clock.monotonic_ms() });
+        }
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::bridge_name;
+
+    #[test]
+    fn the_desktop_name_of_a_browser_is_the_name_it_attaches_under() {
+        for n in ["Chrome", "chrome", "Google Chrome", "google chrome", " Google Chrome ", "Google Chrome.app", "Chrome.app"] { assert_eq!(bridge_name(n), Some("Chrome"), "{n:?}"); }
+        assert_eq!(bridge_name("Chromium"), Some("Chromium"));
+        assert_eq!(bridge_name("firefox"), Some("Firefox"));
+    }
+
+    #[test]
+    fn anything_else_is_not_a_browser_the_bridge_serves() {
+        // never a prefix or a lookalike: a name that merely contains a browser's must not reach its extension
+        for n in ["", "TextEdit", "Google Chrome Canary", "Google Chrome Helper", "Chrome Remote Desktop", "Firefox Developer Edition", "Zen", "Safari", "Chrome#123"] { assert_eq!(bridge_name(n), None, "{n:?}"); }
+    }
+
+    #[test]
+    fn the_names_the_extension_attaches_under_are_all_known() {
+        for hello in [("chrome", "Chrome"), ("chromium", "Chromium"), ("firefox", "Firefox")] {
+            let line = format!(r#"{{"type":"hello","browser":"{}"}}"#, hello.0);
+            let (name, _) = super::parse_hello_line(line.as_bytes()).unwrap();
+            assert_eq!(bridge_name(name), Some(hello.1), "{name}");
         }
     }
 }
