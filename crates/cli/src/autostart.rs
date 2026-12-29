@@ -13,6 +13,8 @@
 //!   says what it is and starts nothing, so a daemon that is there but unreachable is not shadowed by a second.
 //! * The daemon is detached (its own session), writes its log to `daemon.log` next to the audit log, and goes on after this server
 //!   exits: it belongs to every session, as a hand-started one does.
+// `--start-daemon` is Unix only: elsewhere `start` just says so, and what only it uses is not built
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use crate::args::Cli;
 use deskhand_rpc::Client;
 use std::path::{Path, PathBuf};
