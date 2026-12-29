@@ -3000,16 +3000,52 @@ fn an_allow_list_stays_strict_it_names_the_browser_by_the_name_that_is_asked() {
 
 #[test]
 fn one_session_holds_the_lease_on_the_browser_whichever_name_it_used() {
+    // one lease key for every spelling of a browser (`lease_key`): the lease, its release and the person's hold are one thing
     let s = setup("alias-lease", SitePolicy::allow_all());
     let mut hub = hub_with(&s, &[]);
     let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
     let b = hub.open_session("b", Policy::deny(vec![])).unwrap();
     hub.lease(&a, "Chrome", None).unwrap();
-    assert_eq!(hub.lease(&b, "Google Chrome", None).unwrap_err(), ErrorCode::Locked, "the other name of a leased browser is leased");
-    hub.lease(&a, "Google Chrome", None).expect("the holder may take its other name");
-    hub.release(&a, "Chrome").unwrap();
-    assert_eq!(hub.lease(&b, "Google Chrome", None).unwrap_err(), ErrorCode::Locked, "a still holds it under the other name");
+    for other in ["Google Chrome", "google chrome", "chrome", "Google Chrome.app"] {
+        assert_eq!(hub.lease(&b, other, None).unwrap_err(), ErrorCode::Locked, "{other}: the other name of a leased browser is leased");
+    }
+    hub.lease(&a, "Google Chrome", None).expect("the holder may take its other name (it is the same lease)");
     hub.release(&a, "Google Chrome").unwrap();
-    hub.lease(&b, "Google Chrome", None).expect("free once the holder let go of both");
-    assert_eq!(hub.lease(&a, "Chrome", None).unwrap_err(), ErrorCode::Locked, "and now it is b's, under either name");
+    hub.lease(&b, "Google Chrome", None).expect("free once the holder let go");
+    for other in ["Chrome", "chrome", "Google Chrome"] {
+        assert_eq!(hub.lease(&a, other, None).unwrap_err(), ErrorCode::Locked, "{other}: and now it is b's, under every name");
+    }
+}
+
+#[test]
+fn the_persons_take_back_and_hold_are_on_the_browser_under_both_names() {
+    let s = setup("alias-take-back", SitePolicy::allow_all());
+    let mut hub = hub_with(&s, &[]);
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    let b = hub.open_session("b", Policy::deny(vec![])).unwrap();
+    hub.lease(&a, "Chrome", None).unwrap();
+    let dropped = hub.take_back("Google Chrome", None, None).expect("the person takes back the browser by the name list_apps shows");
+    assert_eq!(dropped.len(), 1, "a's lease, taken under the other name, is dropped");
+    for app in ["Chrome", "Google Chrome"] {
+        for sid in [&a, &b] { assert_eq!(hub.lease(sid, app, None).unwrap_err(), ErrorCode::Locked, "{app}: the person's hold stops a lease under either name"); }
+    }
+    hub.give_back("Chrome", None).expect("given back under the other name");
+    hub.lease(&b, "Google Chrome", None).expect("free again");
+}
+
+#[test]
+fn a_rule_or_lease_on_one_name_of_the_browser_holds_for_an_instance_of_the_other() {
+    // `Google Chrome#412` is an instance of the browser `Google Chrome` is: the instance suffix must not shed the other name
+    let s = setup("alias-instance", SitePolicy::allow_all());
+    let tabs = |app: &str| Capability::Browser { app: app.into(), op: BrowserOp::Tabs };
+    for (denied, asked) in [("Chrome", "Google Chrome#412"), ("Google Chrome", "Chrome#412"), ("Chrome", "Chrome#412"), ("Google Chrome", "Google Chrome#412")] {
+        let mut hub = hub_with(&s, &[denied]);
+        let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+        assert_eq!(hub.capability(&sid, &tabs(asked)).unwrap_err(), ErrorCode::PolicyBlocked, "deny {denied:?}, asked as {asked:?}");
+    }
+    let mut hub = hub_with(&s, &[]);
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    let b = hub.open_session("b", Policy::deny(vec![])).unwrap();
+    hub.lease(&a, "Chrome", None).unwrap();
+    assert_eq!(hub.lease(&b, "Google Chrome#412", None).unwrap_err(), ErrorCode::Locked, "an instance of the other name is the same browser");
 }

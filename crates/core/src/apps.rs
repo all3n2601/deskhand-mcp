@@ -275,6 +275,10 @@ pub fn browser_names(app: &str) -> &'static [&'static str] {
     }
 }
 
+/// `browser_names` for an instance too: `Google Chrome#412` is the browser `Google Chrome` is (a rule written for one name of it holds for
+/// every instance under the other). `browser_names` itself is exact, because it also decides which name the extension serves.
+pub fn browser_family(app: &str) -> &'static [&'static str] { browser_names(split_instance(app).0) }
+
 #[cfg(test)]
 mod tests {
     use super::*;

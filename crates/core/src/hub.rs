@@ -60,7 +60,10 @@ pub trait StepSink: Send {
 /// What a lease is held on: the app, not one process of it. `TextEdit#101` and `TextEdit#202` are instances of `TextEdit`, and
 /// a lease on any of them, or on the bare name, is a lease on all, so a session that holds `TextEdit` cannot be bypassed by a
 /// second session naming one instance (and two sessions cannot split the instances of one app between them).
-fn lease_key(app: &str) -> &str { crate::split_instance(app).0 }
+/// What the leases of `app` are kept under: its name without an instance, and for a browser one name for all of its spellings
+/// (`Chrome`, `Google Chrome`, `chrome`, `Google Chrome#412`), so a lease, a window lease and the person's hold on one are on all of them.
+/// Only a key: what goes to the platform is the name that was asked for.
+fn lease_key(app: &str) -> &str { let base = crate::split_instance(app).0; crate::browser_names(base).first().copied().unwrap_or(base) }
 
 /// The daemon's shared state: one engine, plus sessions, leases and the audit log.
 ///
@@ -618,17 +621,6 @@ impl<P: Platform> Hub<P> {
                 let (d, owner) = (format!("{} holds the lease on {}", self.holder_of(&l.owner), crate::shown(app)), l.owner.clone());
                 self.refuse_held_by(d, &owner); // R7.6: marks a take-back of the person's
                 return Err(ErrorCode::Locked);
-            }
-        }
-        // one browser goes by two names (`Chrome`, `Google Chrome`): a lease held under the other is a lease on this one
-        for other in crate::browser_names(app).iter().filter(|n| lease_key(n) != lease_key(app)) {
-            self.drop_if_expired(other);
-            if let Some(l) = self.leases.get(lease_key(other)) {
-                if l.owner != sid {
-                    let (d, owner) = (format!("{} holds the lease on {}", self.holder_of(&l.owner), crate::shown(other)), l.owner.clone());
-                    self.refuse_held_by(d, &owner);
-                    return Err(ErrorCode::Locked);
-                }
             }
         }
         self.window_conflict_for_app(sid, app)?; // R7.6: another session's window is a lease on part of the app

@@ -437,8 +437,10 @@ impl<P: Platform> Platform for Composite<P> {
     // browser goes by two names, the extension's and the desktop's: a rule on either must hold for both.
     fn aliases(&self, app: &str) -> Vec<String> {
         let mut v = self.inner.aliases(app);
-        for n in deskhand_core::browser_names(app) {
-            if !n.eq_ignore_ascii_case(app) && !v.iter().any(|a| a.eq_ignore_ascii_case(n)) { v.push((*n).to_string()); }
+        // by the browser an instance (`Google Chrome#412`) is of: a rule on `Chrome` holds for it too
+        let base = deskhand_core::split_instance(app).0;
+        for n in deskhand_core::browser_family(app) {
+            if !n.eq_ignore_ascii_case(base) && !v.iter().any(|a| a.eq_ignore_ascii_case(n)) { v.push((*n).to_string()); }
         }
         v
     }
