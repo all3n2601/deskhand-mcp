@@ -30,6 +30,7 @@
 - [Extension permissions](extension-permissions.md)
 - [Extension privacy policy](extension-privacy.md)
 - [Audit: December 2026](audit-2026-12.md)
+- [Audit: 29 December 2026](audit-2026-12-29.md)
 
 # Benchmarks & Quality
 
