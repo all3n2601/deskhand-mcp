@@ -260,6 +260,21 @@ pub fn render(apps: &[AppInfo]) -> String {
         .join("\n")
 }
 
+/// Every name one browser goes by, for what must treat them as one browser (a policy rule, a lease): the name its extension attaches
+/// under, and the name the desktop lists it as (`Chrome` and `Google Chrome`). Empty for an app that is not one of those browsers.
+/// Case and a trailing `.app` are ignored; a name that merely contains one (`Google Chrome Canary`, `Chrome#412`) is not one of them.
+/// The first is the extension's.
+pub fn browser_names(app: &str) -> &'static [&'static str] {
+    let t = app.trim();
+    let t = t.strip_suffix(".app").unwrap_or(t).trim_end();
+    match t.to_lowercase().as_str() {
+        "chrome" | "google chrome" => &["Chrome", "Google Chrome"],
+        "chromium" => &["Chromium"],
+        "firefox" => &["Firefox"],
+        _ => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -325,7 +325,7 @@ fn a_call_woken_after_it_was_sent_does_not_say_nothing_was_sent() {
 }
 
 #[test]
-fn a_connection_that_closes_under_a_call_claims_nothing_either_way() {
+fn a_connection_that_closes_under_a_call_names_the_link_and_claims_nothing_either_way() {
     let rig = Rig::new("closes");
     let (w, ext) = extension(&rig, true);
     wait_for("attached", WAIT, || rig.bridge.get("Chrome").is_some());
@@ -337,7 +337,11 @@ fn a_connection_that_closes_under_a_call_claims_nothing_either_way() {
     w.shutdown(std::net::Shutdown::Both).unwrap(); // the host goes away with the call in flight
     let (code, why) = call.join().unwrap();
     assert_eq!(code, ErrorCode::Unavailable);
-    assert_eq!(why, None, "what became of the command is not known: neither claim is made");
+    // the answer names the link that closed, and makes neither claim: what became of the command is not known
+    let why = why.expect("the closed link is named");
+    assert!(why.contains("connection between the daemon and the deskhand extension in Chrome has closed"), "{why}");
+    assert!(!why.contains("Nothing was sent") && !why.contains("already sent"), "{why}");
+    assert!(why.contains("not known"), "{why}");
 }
 
 /// A stand-in for the browser's other side of the daemon: stands for a host that does what a stalled one does.

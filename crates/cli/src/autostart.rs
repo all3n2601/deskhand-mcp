@@ -61,11 +61,12 @@ fn start(cli: &Cli, sock: &Path) -> Result<Client, String> {
         Err(e) => return Err(format!("cannot tell whether a daemon is listening on {} ({e}); not starting another", sock.display())),
     }
     let dir = log_dir(sock);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    // made private if it is made here: it is also where the audit log goes, which `FileLog` keeps 0700 (an existing folder is left as it is)
+    std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700).create(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
 
     // one starter at a time (the lock goes with the process, so a crash cannot leave it held)
     let lock_path = dir.join("daemon.start.lock");
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&lock_path)
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&lock_path)
         .map_err(|e| format!("cannot open {}: {e}", lock_path.display()))?;
     let t0 = Instant::now();
     loop {
@@ -80,7 +81,7 @@ fn start(cli: &Cli, sock: &Path) -> Result<Client, String> {
     if let Ok(c) = Client::connect_named(sock, "mcp") { return Ok(c); }
 
     let log_path = dir.join("daemon.log");
-    let log = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&log_path)
+    let log = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&log_path)
         .map_err(|e| format!("cannot open {}: {e}", log_path.display()))?;
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this program to start the daemon with: {e}"))?;
     let mut cmd = Command::new(&exe);

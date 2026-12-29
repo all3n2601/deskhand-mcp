@@ -190,7 +190,9 @@
     return nearCard(el);
   }
   // disabled by itself or by a disabled fieldset around it (`el.disabled` is false for a control inside one), or read-only
-  const locked = (el) => el.readOnly === true || (typeof el.matches === "function" && el.matches(":disabled"));
+  // (or one the page marks aria-disabled or aria-readonly: those are as much its word as the attributes)
+  const locked = (el) => el.readOnly === true || (typeof el.matches === "function" && el.matches(":disabled"))
+    || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-readonly") === "true";
   const isEditable = (el) => el.isContentEditable && el.getAttribute("contenteditable") !== null;
 
   // What markup does not always say: a field that shows dots (CSS masking) or whose label, name, id, placeholder, title or
@@ -303,6 +305,7 @@
     if (secretLike(el)) return undefined;
     if (el.tagName === "INPUT") {
       const t = (el.getAttribute("type") || "text").toLowerCase();
+      if (t === "hidden") return undefined; // never read, whatever role the page gave it (#72)
       if (t === "checkbox" || t === "radio") return String(el.checked);
       if (["button", "submit", "reset", "image"].includes(t)) return undefined;
       if (t === "file") return [...(el.files ?? [])].map((f) => f.name).join(", "); // names only, never a path
@@ -725,7 +728,7 @@
     } catch { /* a type with no caret */ }
   }
 
-  function append(id, text) {
+  async function append(id, text) {
     const el = live(id);
     if (!el) return { err: "not_found" };
     if (secretLike(el)) return { err: "unsupported" }; // secrets go through human-in-the-loop, not the model
@@ -737,6 +740,7 @@
     const read = () => (tag === "INPUT" || tag === "TEXTAREA" ? el.value : el.textContent ?? "");
     const before = read();
     const want = before + text;
+    const kind = tag === "TEXTAREA" ? "textarea" : tag === "INPUT" ? "text" : "rich text";
     if (tag === "INPUT" || tag === "TEXTAREA") {
       // go through the prototype's setter so frameworks that track the value notice the change
       const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")?.set;
@@ -745,9 +749,13 @@
       el.textContent = want;
     }
     el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
+    if (secretLike(el)) return turnedSecret(kind); // a page handler may turn the field into a secret: nothing it holds is told
     el.dispatchEvent(new Event("change", { bubbles: true }));
+    const now = read();
+    await sleep(SETTLE_MS);
+    if (secretLike(el)) return turnedSecret(kind);
     const after = read();
-    return { ok: { before, after, verified: after === want } };
+    return { ok: { before, after, verified: now === want && after === want } };
   }
 
 
@@ -810,8 +818,10 @@
     for (const o of el.options) if (!optionLocked(o)) o.selected = chosen.has(o);
     const want_ix = [...chosen].map((o) => o.index).sort((a, b) => a - b).join();
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    if (secretLike(el)) return turnedSecret("multiple select");
     el.dispatchEvent(new Event("change", { bubbles: true }));
     await sleep(SETTLE_MS);
+    if (secretLike(el)) return turnedSecret("multiple select"); // the page made it a secret meanwhile: nothing it holds is told
     // by position, not by node: a page that re-renders its options still passes if the same ones are chosen
     const enabled = [...el.options].filter((o) => !optionLocked(o));
     const verified = enabled.filter((o) => o.selected).map((o) => o.index).join() === want_ix;
@@ -825,12 +835,20 @@
     const opt = r.opt;
     const label = () => chosenLabels(el)[0] ?? "";
     const before = label();
+    // the position is taken now: a handler may detach the option, and a detached option's `index` is 0
+    const want_ix = opt.index;
+    const want_label = clean(opt.label || opt.textContent);
     opt.selected = true;
-    el.selectedIndex = opt.index;
+    el.selectedIndex = want_ix;
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    if (secretLike(el)) return turnedSecret("select");
     el.dispatchEvent(new Event("change", { bubbles: true }));
     await sleep(SETTLE_MS);
-    return { ok: { before, after: label(), verified: el.selectedIndex === opt.index, kind: "select" } };
+    if (secretLike(el)) return turnedSecret("select"); // the page made it a secret meanwhile: nothing it holds is told
+    // by position, as `selectMany` does (a page that re-renders its options still passes), and by what it says: a detached
+    // option is gone, and another that took its place in the list is not the one chosen
+    const after = label();
+    return { ok: { before, after, verified: el.selectedIndex === want_ix && after === want_label, kind: "select" } };
   }
 
   // A date, time, month or week input takes its ISO value (what `.value` holds whatever the person's locale shows): 2024-01-15,
@@ -888,6 +906,10 @@
     const read = () => (field ? el.value : el.textContent ?? "");
     const before = read();
     if (field) writeValue(el, want); else el.textContent = want;
+    if (tag === "INPUT" && want !== "" && el.value === "") { // the browser would not hold it (text in a number field): leave the field as it was
+      writeValue(el, before);
+      return { ok: { before, after: el.value, verified: false, kind: "text" } };
+    }
     el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertReplacementText", data: want }));
     if (secretLike(el)) return turnedSecret(field ? "text" : "rich text");
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -957,9 +979,13 @@
   function press(k, textKey) {
     if (typeof k.key !== "string" || !k.key) return { err: "invalid_input" };
     const el = activeLeaf() ?? document.body;
-    if (isSecret(el) && textKey) return { err: "unsupported" }; // never put a character into a password field
+    // never put a character into a password field, nor into one that is a secret by its words or masking, nor into one inside a
+    // closed shadow root (what it is cannot be told)
+    const unknown = () => opaqueFocus(el) || secretLike(el);
+    if (textKey && unknown()) return { err: "unsupported" };
     const init = { key: k.key, code: k.code, keyCode: k.key_code, which: k.key_code, ctrlKey: !!k.ctrl, altKey: !!k.alt, shiftKey: !!k.shift, metaKey: !!k.meta,
       bubbles: true, cancelable: true, composed: true, view: window };
+    const hid = unknown();
     const down = new KeyboardEvent("keydown", init);
     el.dispatchEvent(down);
     let prevented = down.defaultPrevented;
@@ -972,7 +998,8 @@
     }
     el.dispatchEvent(new KeyboardEvent("keyup", init));
     const role = roleOf(el);
-    return { ok: { default_prevented: prevented, target: `${role ?? el.tagName.toLowerCase()} ${role ? nameOf(el) : ""}`.trim() } };
+    // a secret's name (a label can hold a code or a number) is not told, judged before the key and again after (a handler may change it)
+    return { ok: { default_prevented: prevented, target: `${role ?? el.tagName.toLowerCase()} ${role && !hid && !unknown() ? nameOf(el) : ""}`.trim() } };
   }
 
   // What a real (trusted) key press would land on, read without sending anything. `mark` remembers the element that has focus, so
@@ -1097,7 +1124,7 @@
 
   // The focused control text may be typed into, or why not. Shared by the synthetic insert and the real keys, so both refuse
   // exactly the same fields.
-  const typeLocked = (el) => locked(el) || el.getAttribute("aria-readonly") === "true" || el.getAttribute("aria-disabled") === "true";
+  const typeLocked = locked;
   function typeTarget(raw) {
     const el = activeLeaf();
     if (!el || el === document.body || el === document.documentElement) return { err: "not_found" }; // nothing has focus
@@ -1114,6 +1141,20 @@
     return { el, field, text, tag };
   }
 
+  // Whether the caret is inside `el`. Read from outside an open shadow root a selection in it is its host, so an editor in one is
+  // asked in its own tree where the browser lets it (`root.getSelection`), and otherwise its host stands for it (the editor has focus).
+  function caretIn(el, sel) {
+    const root = el.getRootNode?.();
+    if (root && root !== el.ownerDocument && typeof root.getSelection === "function") {
+      const own = root.getSelection();
+      if (own?.rangeCount) return el.contains(own.anchorNode);
+    }
+    if (!sel.rangeCount) return false;
+    if (el.contains(sel.anchorNode)) return true;
+    for (let r = root; r && r !== el.ownerDocument; r = r.host?.getRootNode?.()) if (r.host === sel.anchorNode) return true;
+    return false;
+  }
+
   async function typeText(raw) {
     const t = typeTarget(raw);
     if (t.err) return t;
@@ -1127,8 +1168,10 @@
       if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "insertText", data: text }))) {
         // a page that takes over its own edits (an input mask, an editor): we do not write, but it may have
         await sleep(SETTLE_MS);
+        if (secretLike(el)) return turnedSecret("text");
         return { ok: { before, after: el.value, verified: false, cancelled: true, changed: el.value !== before } };
       }
+      if (secretLike(el)) return turnedSecret("text"); // the page's beforeinput handler may have made it one
       writeValue(el, want);
       if (el.value !== want) { // the browser would not hold it (a number or email field given text it cannot take): leave the field as it was
         writeValue(el, before);
@@ -1137,15 +1180,17 @@
       }
       try { if (el.selectionStart !== null) el.setSelectionRange(s + text.length, s + text.length); } catch { /* ignore */ }
       el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
+      if (secretLike(el)) return turnedSecret("text"); // an input handler may make it a password or a masked field: nothing it holds is told
       const now = el.value;
       await sleep(SETTLE_MS);
+      if (secretLike(el)) return turnedSecret("text");
       const after = el.value;
       return { ok: { before, after, verified: now === want && after === want } };
     }
     // a rich text editor: the caret must be inside it. The browser's own edit command tells the page (beforeinput,
     // input); a line break is a soft one (shift+Enter's), never a paragraph, which editors read as Enter (send).
     const sel = getSelection();
-    if (!sel.rangeCount || !el.contains(sel.anchorNode)) {
+    if (!caretIn(el, sel)) {
       const r = document.createRange();
       r.selectNodeContents(el);
       r.collapse(false);
@@ -1153,6 +1198,7 @@
       sel.addRange(r);
     }
     const before = el.textContent ?? "";
+    const html = el.innerHTML; // a line break adds no characters: it is seen in the markup
     const replaced = squash(sel.toString());
     let done = true;
     text.split("\n").forEach((line, i) => {
@@ -1161,10 +1207,11 @@
       if (done && line) done = document.execCommand("insertText", false, line);
     });
     await sleep(SETTLE_MS);
+    if (secretLike(el)) return turnedSecret("rich text"); // the page made it a secret meanwhile: nothing it holds is told
     const after = el.textContent ?? "";
     if (!done) return { ok: { before, after, verified: false, cancelled: after === before, changed: after !== before } };
     const want = squash(before).length - replaced.length + squash(text).length;
-    return { ok: { before, after, verified: squash(text) === "" ? after !== before : squash(after).length === want } };
+    return { ok: { before, after, verified: squash(text) === "" ? after !== before || el.innerHTML !== html : squash(after).length === want } };
   }
 
   // ---- real typing (the debugger switch) -------------------------------------
@@ -1283,7 +1330,7 @@
       if (m) f.validation = cutTo(m, 200);
     }
     if (tag === "INPUT") {
-      const type = el.type || "text";
+      const type = (el.getAttribute("type") || "text").toLowerCase(); // as `set` and `typeTarget` read it
       f.kind = type;
       if (type === "file") { f.unsupported = "file input: not filled"; return f; }
       if (type === "checkbox" || type === "radio") {
@@ -1295,7 +1342,7 @@
         return f;
       }
       if (!TEXT_TYPES.includes(type) && !dateForm(type)) f.unsupported = `input type ${type}: not filled`;
-      f.value = cutTo(el.value, 500);
+      if (type !== "hidden") f.value = cutTo(el.value, 500); // a hidden input's value is never the person's to see, whatever role the page gave it (#72)
       return f;
     }
     if (tag === "TEXTAREA") { f.kind = "textarea"; f.value = cutTo(el.value, 500); return f; }
@@ -2058,12 +2105,16 @@
   }
   const dropTypeahead = (el) => el.tagName === "INPUT" && TEXT_TYPES.includes((el.getAttribute("type") || "").toLowerCase()) && !locked(el)
     && (dropRole(el) === "combobox" || ["list", "both"].includes((el.getAttribute("aria-autocomplete") || "").toLowerCase()) || el.hasAttribute("list"));
-  const dropLocked = (el) => locked(el) || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-readonly") === "true";
+  const dropLocked = locked;
   // a dropdown whose words speak of a secret (a card's expiry, a security question) is one, whatever kind of element it is
   // (and one whose own text is a card number or speaks of a secret, or whose `autocomplete` says so, whatever the element is)
   const CARD_DIGITS = /(\d[ -]?){13,19}/;
   const dropSecret = (el) => {
     if (secretLike(el) || SECRET_WORDS.test(labelWords(el)) || SECRET_AUTOCOMPLETE.test((el.getAttribute("autocomplete") || "").toLowerCase())) return true;
+    // a card's expiry in a control the page built (`cardExpiry` judges only native fields): its own words, or month and year words
+    // beside a card number or security code
+    const words = labelWords(el);
+    if (EXPIRY_WORDS.test(words) || (MONTH_YEAR_WORDS.test(words) && nearCard(el))) return true;
     const own = clean(el.tagName === "INPUT" ? el.value : (el.textContent || "").slice(0, 500));
     return CARD_DIGITS.test(own) || SECRET_WORDS.test(own);
   };

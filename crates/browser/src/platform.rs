@@ -330,7 +330,7 @@ impl deskhand_core::LiveSource for CompositeLive {
     }
     fn unavailable_detail(&self, app: &str) -> Option<String> {
         // only a call that went to the browser leaves a note for it (the bridge writes it as the call fails), and asking forgets it
-        let browser = self.browser.unavailable_detail(app);
+        let browser = self.browser.unavailable_detail(app).map(|d| running_hint(&self.browser, &self.inner.apps().unwrap_or_default(), app, d));
         self.inner.unavailable_detail(app).or(browser)
     }
     fn scope(&self, session: &str) { self.browser.set_session(Some(session)); self.inner.scope(session); }
@@ -400,6 +400,20 @@ fn route_capability(
     }
 }
 
+/// When a browser operation found no extension attached for a browser, say which of the two it is: the browser is not running (open it),
+/// or it is running and its extension is not connected to this daemon. `running` is the desktop's list of running apps. A name that is
+/// not one of the browsers the bridge serves, a browser that is attached, and one that is only reconnecting keep the bridge's own words.
+fn running_hint(browser: &BrowserPlatform, running: &[String], app: &str, detail: String) -> String {
+    let names = deskhand_core::browser_names(app);
+    let Some(desktop) = names.last() else { return detail };
+    if browser.serves_browser_ops(app) || browser.reconnecting(names[0]) { return detail; }
+    if running.iter().any(|r| names.iter().any(|n| r.eq_ignore_ascii_case(n))) {
+        format!("{detail}. {desktop} is running, so its deskhand extension is not connected to this daemon: check it is installed and enabled on the browser's extensions page, reload it, and run `deskhand browser install` for this browser if you have not")
+    } else {
+        format!("{detail}. {desktop} is not running: open it first (launch_app \"{desktop}\"); the extension connects by itself once it is up")
+    }
+}
+
 /// Routes browser apps to the bridge when a browser is attached, everything else to `inner`.
 /// With no extension attached, "Chrome" falls through to the desktop backend (the OS accessibility
 /// tree of the browser window) rather than disappearing.
@@ -418,6 +432,17 @@ impl<P: Platform> Composite<P> {
 }
 
 impl<P: Platform> Platform for Composite<P> {
+    // The rules (deny, ask, allow, the taint guard) judge an app by the names the platform gives it. `Composite` used to give none, so
+    // with the bridge on, a rule written with one name for an app (a bundle name for its process) no longer held for the other. And one
+    // browser goes by two names, the extension's and the desktop's: a rule on either must hold for both.
+    fn aliases(&self, app: &str) -> Vec<String> {
+        let mut v = self.inner.aliases(app);
+        for n in deskhand_core::browser_names(app) {
+            if !n.eq_ignore_ascii_case(app) && !v.iter().any(|a| a.eq_ignore_ascii_case(n)) { v.push((*n).to_string()); }
+        }
+        v
+    }
+    fn own_name(&self, app: &str) -> Option<String> { self.inner.own_name(app) }
     fn apps(&self) -> Result<Vec<String>, ErrorCode> { self.inner.apps() }
     fn app_infos(&self) -> Result<Vec<deskhand_core::AppInfo>, ErrorCode> { self.inner.app_infos() } // zoom and quit_app
     fn quit_refusal(&self, app: &str, host_pids: &[u32]) -> Option<String> { self.inner.quit_refusal(app, host_pids) }
@@ -476,7 +501,7 @@ impl<P: Platform> Platform for Composite<P> {
     fn unavailable_detail(&self, app: &str) -> Option<String> {
         // Only a call that went to the browser leaves a note for it (the bridge writes it as the call fails); one that went to
         // `inner` leaves none, so asking is harmless, and asking always forgets the note so it cannot outlive its call.
-        let browser = self.browser.unavailable_detail(app);
+        let browser = self.browser.unavailable_detail(app).map(|d| running_hint(&self.browser, &self.inner.apps().unwrap_or_default(), app, d));
         self.inner.unavailable_detail(app).or(browser)
     }
     fn unsupported_detail(&self, action: &Action) -> Option<String> { self.inner.unsupported_detail(action) }

@@ -149,3 +149,34 @@ fn a_running_daemon_keeps_its_own_rules_whatever_the_flags_after_the_double_dash
     let _ = d.kill();
     let _ = d.wait();
 }
+
+#[test]
+fn the_folder_it_makes_for_the_log_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let fresh = h.dir.join("made").join("here");
+    let audit = fresh.join("audit.jsonl");
+    let mut c = bin();
+    c.args(["mcp", "--daemon", "--socket"]).arg(&h.sock).args(["--start-daemon", "--", "--fake", "--audit"]).arg(&audit);
+    c.env("DESKHAND_AUDIT", &audit).env("DESKHAND_NO_INDICATOR", "1");
+    let mut m = Mcp::spawn(c);
+    assert_eq!(m.handshake(), Some(60));
+    let (ok, err) = m.finish();
+    assert!(ok, "{err}");
+    assert_eq!(std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o700, "{}", fresh.display());
+    assert_eq!(std::fs::metadata(fresh.join("daemon.log")).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_log_that_is_a_symlink_is_not_followed() {
+    let h = Home::new();
+    let target = h.dir.join("victim.txt");
+    std::fs::write(&target, "keep me").unwrap();
+    std::os::unix::fs::symlink(&target, h.dir.join("daemon.log")).unwrap();
+    let mut m = h.mcp(&[]);
+    assert_eq!(m.handshake(), None, "it refuses rather than write through the link");
+    let (ok, err) = m.finish();
+    assert!(!ok && err.contains("daemon.log"), "{err}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me", "what the link points at is untouched");
+    assert!(!h.sock.exists(), "and no daemon was started");
+}

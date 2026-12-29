@@ -620,6 +620,17 @@ impl<P: Platform> Hub<P> {
                 return Err(ErrorCode::Locked);
             }
         }
+        // one browser goes by two names (`Chrome`, `Google Chrome`): a lease held under the other is a lease on this one
+        for other in crate::browser_names(app).iter().filter(|n| lease_key(n) != lease_key(app)) {
+            self.drop_if_expired(other);
+            if let Some(l) = self.leases.get(lease_key(other)) {
+                if l.owner != sid {
+                    let (d, owner) = (format!("{} holds the lease on {}", self.holder_of(&l.owner), crate::shown(other)), l.owner.clone());
+                    self.refuse_held_by(d, &owner);
+                    return Err(ErrorCode::Locked);
+                }
+            }
+        }
         self.window_conflict_for_app(sid, app)?; // R7.6: another session's window is a lease on part of the app
         self.fold_window_leases(sid, app); // the whole app covers what this session held of its windows
         let expires_ms = self.clock.now_ms() + ttl;

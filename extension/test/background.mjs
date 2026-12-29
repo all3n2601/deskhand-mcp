@@ -54,6 +54,7 @@ function makeBrowser(opts = {}) {
     const t = tabs.get(id);
     t.status = "loading"; t.pendingUrl = url;
     setTimeout(() => {
+      if (!tabs.has(id)) return; // closed meanwhile (an unwanted starter tab)
       fire(id, { status: "loading" });
       if (b.hang.has(url)) return;
       t.url = b.redirects.get(url) ?? url; t.pendingUrl = undefined; t.title = "title of " + t.url; t.status = "complete";
@@ -61,11 +62,11 @@ function makeBrowser(opts = {}) {
     }, 5);
   };
   const chrome = {
-    runtime: { id: "fakeextid", connectNative: () => makePort(), getManifest: () => ({ version: "0.1.0" }), getURL: (p) => "chrome-extension://fakeextid/" + p, lastError: null, onMessage: { addListener: (f) => b.runtimeListeners.push(f) } },
+    runtime: { id: "fakeextid", connectNative: () => makePort(), onStartup: { addListener: (f) => b.startupListeners.push(f) }, onInstalled: { addListener: (f) => b.installedListeners.push(f) }, getManifest: () => ({ version: "0.1.0" }), getURL: (p) => "chrome-extension://fakeextid/" + p, get lastError() { return b.lastErrorMsg ? { message: b.lastErrorMsg } : null; }, onMessage: { addListener: (f) => b.runtimeListeners.push(f) } },
     tabs: {
-      query: async () => [...tabs.values()],
+      query: async (q = {}) => [...tabs.values()].filter((t) => q.windowId === undefined || t.windowId === q.windowId).map((t) => ({ ...t })),
       get: async (id) => { if (b.getDelay) await new Promise((r) => realSetTimeout(r, b.getDelay)); if (!tabs.has(id)) throw new Error("No tab with id: " + id); return { ...tabs.get(id) }; },
-      create: async ({ url, active, windowId }) => { const id = b.add({ url: "", active: !!active, status: "loading", pendingUrl: url, windowId: windowId ?? 1 }); if (active) for (const t of tabs.values()) if (t.windowId === (windowId ?? 1)) t.active = t.id === id; land(id, url); return { ...tabs.get(id) }; },
+      create: async ({ url, active, windowId }) => { if (b.createFails) throw new Error("Tabs cannot be created right now"); const id = b.add({ url: "", active: !!active, status: "loading", pendingUrl: url, windowId: windowId ?? 1, ...(b.createPinned ? { pinned: true } : {}) }); if (active) for (const t of tabs.values()) if (t.windowId === (windowId ?? 1)) t.active = t.id === id; land(id, url); return { ...tabs.get(id) }; },
       update: async (id, props) => {
         if (!tabs.has(id)) throw new Error("No tab with id: " + id);
         if (props.url) land(id, props.url);
@@ -87,6 +88,7 @@ function makeBrowser(opts = {}) {
       getTargets: async () => [...b.attached, ...(b.notMine ?? [])].map((tabId) => ({ type: "page", tabId, attached: true })),
       sendCommand: async ({ tabId }, method, params) => {
         b.dbgLog.push([method, params, tabId]);
+        if (b.sendDelay) await new Promise((r) => b.realTimeout(r, b.sendDelay));
         if (method === "Input.dispatchKeyEvent" && b.keyDelayMs) await new Promise((r) => b.realTimeout(r, b.keyDelayMs)); // a page whose keydown handler takes this long
         if ((method === "Input.dispatchKeyEvent" || method === "Input.insertText") && b.keyFails) throw new Error("Cannot dispatch");
         if (method === "Input.dispatchKeyEvent" && b.keyOpensDialog && params.type !== "keyUp") { b.emit("Page.javascriptDialogOpening", { type: "confirm", message: "Really?" }, tabId); await new Promise((res) => (b.releaseKey = res)); } // not answered until the dialog is
@@ -109,11 +111,15 @@ function makeBrowser(opts = {}) {
     windows: {
       create: async ({ url, focused }) => {
         const id = ++b.lastWindow; log.windows.push({ id, focused, url });
+        // a browser that puts tabs of the person's (pinned, essential, restored) into every new window, ahead of the one asked for (Zen)
+        const first = (b.startTabs ?? []).map((t) => tabs.get(b.add({ status: "complete", title: "", ...t, windowId: id })));
         const tid = b.add({ url: "", active: true, status: "loading", pendingUrl: url, windowId: id }); land(tid, url);
-        return { id, tabs: [{ ...tabs.get(tid) }] };
+        return { id, tabs: [...first, tabs.get(tid)].map((t) => ({ ...t })) };
       },
       get: async (id) => { if (![...tabs.values()].some((t) => t.windowId === id) && id !== 1) throw new Error("No window with id: " + id); return { id }; },
       remove: async (id) => { log.windowsRemoved.push(id); },
+      // every window the fake has tabs in, after the delay (a startup that lists windows while a prompt is being opened)
+      getAll: async () => { if (opts.getAllDelay) await new Promise((r) => realSetTimeout(r, opts.getAllDelay)); const ids = [...new Set([...tabs.values()].map((t) => t.windowId))]; return ids.map((id) => ({ id, tabs: [...tabs.values()].filter((t) => t.windowId === id).map((t) => ({ ...t })) })); },
       onRemoved: { addListener: (f) => b.windowGone.push(f) },
     },
     scripting: { executeScript: async ({ target, func, args }) => {
@@ -127,13 +133,13 @@ function makeBrowser(opts = {}) {
   });
   b.realTimeout = setTimeout;
   b.preAttached = opts.preAttached ?? []; b.notMine = opts.notMine ? new Set(opts.notMine) : undefined;
-  b.runtimeListeners = []; b.tabGone = []; b.tabUpdated = updated; b.windowGone = []; b.switchOn = false; b.storageListeners = []; b.attached = new Set(); b.dbgLog = []; b.eventListeners = []; b.detachListeners = []; b.attachFails = false;
+  b.startupListeners = []; b.installedListeners = []; b.runtimeListeners = []; b.tabGone = []; b.tabUpdated = updated; b.windowGone = []; b.switchOn = false; b.storageListeners = []; b.attached = new Set(); b.dbgLog = []; b.eventListeners = []; b.detachListeners = []; b.attachFails = false;
   b.emit = (method, params, tabId) => b.eventListeners.forEach((f) => f({ tabId: tabId ?? b.eventTab }, method, params));
   b.png = Buffer.from("PNGBYTES").toString("base64");
   // timers run 50x faster so the 8 s load limit is a fraction of a second
   const fast = (f, ms, ...a) => { b.delays.push(ms); return setTimeout(f, Math.max(1, Math.floor((ms ?? 0) / 50)), ...a); };
-  b.alarmCreates = 0;
-  if (opts.alarms) chrome.alarms = { create: async (name, info) => { b.alarmCreates++; b.alarms.set(name, info); }, get: async (name) => b.alarms.get(name), onAlarm: { addListener: (f) => b.alarmListeners.push(f) } };
+  b.alarmCreates = 0; b.alarmPeriods = [];
+  if (opts.alarms) chrome.alarms = { create: async (name, info) => { b.alarmCreates++; b.alarmPeriods.push(info.periodInMinutes); b.alarms.set(name, info); }, get: async (name) => b.alarms.get(name), onAlarm: { addListener: (f) => b.alarmListeners.push(f) } };
   if (opts.alarms && opts.alarmsBefore) b.alarms.set("deskhand-keepalive", opts.alarmsBefore);
   b.hostMissing = !!opts.hostMissing;
   b.fireAlarm = (name) => b.alarmListeners.forEach((f) => f({ name }));
@@ -147,6 +153,7 @@ function makeBrowser(opts = {}) {
     OffscreenCanvas: class { constructor(w, h) { this.w = w; this.h = h; b.canvas = [w, h]; } getContext() { return { drawImage() {} }; } async convertToBlob() { return new Blob([Buffer.from("SMALLER")]); } },
   });
   b.picture = { w: 800, h: 600 };
+  for (const o of opts.orphans ?? []) b.add({ url: o.url, windowId: o.id, status: "complete" }); // windows left by an earlier worker
   for (const id of b.preAttached) b.attached.add(id); // attached before this worker started: it has forgotten them
   vm.runInContext(source, ctx);
   b.ctx = ctx;
@@ -1303,12 +1310,16 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   check("one with a period of nobody's choosing is replaced", c.alarmCreates === 1 && c.alarms.get("deskhand-keepalive").periodInMinutes === 0.5);
 }
 {
-  // a person who never runs the daemon: the alarm slows down after 10 failed attempts in a row, and is back at 30 s once a connection succeeds
+  // a person who never runs the daemon: after 10 failed attempts in a row the alarm goes from 30 s to 60 s, and never slower; it is
+  // back at 30 s once a connection succeeds (the old 5, 10 and 15 minute steps are gone)
   const b = makeBrowser({ alarms: true, hostMissing: true });
-  check("with no daemon the alarm slows to 5 minutes after 10 failed attempts", await until(() => b.alarms.get("deskhand-keepalive")?.periodInMinutes === 5, 15000), JSON.stringify([...b.alarms]));
-  check("and not before: the first ten attempts ran at the plain period", b.ports.length >= 10, String(b.ports.length));
+  await until(() => b.ports.length >= 6, 3000); // the first attempt and the five quick retries
+  for (let i = 0; i < 40; i++) { b.fireAlarm("deskhand-keepalive"); await sleep(3); } // forty alarms with no daemon
+  check("with no daemon the alarm goes from 30 s to 60 s after 10 failed attempts", b.alarms.get("deskhand-keepalive")?.periodInMinutes === 1, JSON.stringify([...b.alarms]));
+  check("and never past 60 s, however many attempts fail", b.ports.length > 30 && Math.max(...b.alarmPeriods) <= 1 && b.alarmPeriods.every((m) => m === 0.5 || m === 1), JSON.stringify(b.alarmPeriods));
+  check("not before: the first ten attempts ran at the plain 30 s", b.alarmPeriods[0] === 0.5 && b.alarmPeriods.indexOf(1) > 0);
   b.hostMissing = false;
-  b.fireAlarm("deskhand-keepalive"); // the slow alarm wakes it; the daemon is there now
+  b.fireAlarm("deskhand-keepalive"); // the next alarm: the daemon is there now
   await until(() => !!b.port() && !b.port().disconnected);
   b.port().deliver({ type: "ready", ping: 1 });
   check("the first answer from the daemon puts the alarm back to 30 s", await until(() => b.alarms.get("deskhand-keepalive")?.periodInMinutes === 0.5), JSON.stringify([...b.alarms]));
@@ -1318,15 +1329,22 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   check("a daemon that answers and goes away is never slowed down", b.alarms.get("deskhand-keepalive").periodInMinutes === 0.5 && b.alarmCreates === creates, String(b.alarmCreates - creates));
 }
 {
-  // a worker restarted by the slow alarm resumes the back-off from the alarm's own period, and does not reset it
-  const b = makeBrowser({ alarms: true, alarmsBefore: { name: "deskhand-keepalive", periodInMinutes: 10 }, hostMissing: true });
-  await sleep(40);
-  check("a restarted worker keeps the back-off it finds (10 min stays, it is not created again at 30 s)", b.alarms.get("deskhand-keepalive").periodInMinutes === 10 && b.alarmCreates === 0, JSON.stringify([...b.alarms]) + b.alarmCreates);
+  // a worker restarted by the alarm resumes from the alarm's own period; it makes one attempt per wake, not a run of quick retries
+  const b = makeBrowser({ alarms: true, alarmsBefore: { name: "deskhand-keepalive", periodInMinutes: 1 }, hostMissing: true });
+  await sleep(120); // longer than the whole quick schedule at 50x (31 s is 620 ms; the first retry alone is 20 ms)
+  check("a restarted worker keeps the 60 s period it finds (it is not created again at 30 s)", b.alarms.get("deskhand-keepalive").periodInMinutes === 1 && b.alarmCreates === 0, JSON.stringify([...b.alarms]) + b.alarmCreates);
+  check("and makes one attempt when it wakes, with no quick retries behind it", b.ports.length === 1, String(b.ports.length));
   b.hostMissing = false;
   b.fireAlarm("deskhand-keepalive");
   await until(() => !!b.port() && !b.port().disconnected);
   b.port().deliver({ type: "ready", ping: 1 });
   check("and goes back to 30 s once the daemon answers", await until(() => b.alarms.get("deskhand-keepalive")?.periodInMinutes === 0.5));
+  // alarms left by the older 5, 10 and 15 minute schedule are not honoured
+  for (const old of [5, 10, 15]) {
+    const c = makeBrowser({ alarms: true, alarmsBefore: { name: "deskhand-keepalive", periodInMinutes: old } });
+    await sleep(20);
+    check(`an alarm an older version left at ${old} minutes is put back to 30 s`, c.alarmCreates === 1 && c.alarms.get("deskhand-keepalive").periodInMinutes === 0.5, JSON.stringify([...c.alarms]));
+  }
 }
 {
   // a port that closed under us does not make the worker throw
@@ -1408,33 +1426,85 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   check("while the new port's own command 1 is answered on it", await until(() => p2.sent.some((m) => m.id === 1 && Array.isArray(m.ok))), JSON.stringify(p2.sent));
 }
 {
-  // backoff: doubles while there is no host, at most 30 s, and starts again from 1 s once connected
-  const b = makeBrowser({ hostMissing: true });
-  await until(() => b.ports.length >= 5, 5000);
+  // quick retries after a lost connection: 1, 2, 4, 8, 16 s, and then the alarm alone
+  const quick = (b) => b.delays.filter((d) => [1000, 2000, 4000, 8000, 16000].includes(d)); // (the 5 s ping and 20 s stable timer are not among them)
+  const b = makeBrowser({ alarms: true, hostMissing: true });
+  await until(() => b.ports.length >= 6, 5000);
+  await sleep(400); // longer than the 16 s retry at 50x, so a sixth would have shown
+  check("reconnect attempts back off 1 s, 2 s, 4 s, 8 s, 16 s", JSON.stringify(quick(b)) === "[1000,2000,4000,8000,16000]", JSON.stringify(quick(b)));
+  check("and then there are no more: the alarm is the only trigger", b.ports.length === 6 && quick(b).length === 5, String(b.ports.length));
+  b.fireAlarm("deskhand-keepalive");
+  await sleep(60);
+  check("an alarm tries once, and a failed one does not start the quick retries again", b.ports.length === 7 && quick(b).length === 5, String(b.ports.length));
+  // a connection that does not stay up does not bring them back (two profiles of one browser replace each other's connection, and
+  // would otherwise take it back from each other every second)
   b.hostMissing = false;
-  const reconnects = () => b.delays.filter((d) => d >= 1000 && d <= 30000 && d !== 5000 && d !== 1500);
-  check("reconnect attempts back off 1 s, 2 s, 4 s, 8 s ...", JSON.stringify(reconnects().slice(0, 4)) === "[1000,2000,4000,8000]", JSON.stringify(reconnects()));
-  await until(() => b.ports.length >= 6 && !b.port().disconnected, 5000);
-  // a connection that is taken from us at once (another profile of this browser connecting, which replaces ours at the daemon)
-  // does not reset the backoff, or two profiles would take it back from each other every second
+  b.fireAlarm("deskhand-keepalive");
+  await until(() => b.ports.length >= 8 && !b.port().disconnected, 3000);
   b.port().deliver({ type: "ready" });
-  let before = reconnects().length;
   b.port().drop();
-  await sleep(5);
-  const next = reconnects()[before];
-  check("a connection that did not stay up does not reset the backoff", next > 1000, JSON.stringify(reconnects()));
-  await until(() => b.ports.length >= 7 && !b.port().disconnected, 5000);
+  await sleep(100);
+  check("a connection that did not stay up does not reset the quick retries", b.ports.length === 8 && quick(b).length === 5, String(b.ports.length));
+  b.fireAlarm("deskhand-keepalive");
+  await until(() => b.ports.length >= 9 && !b.port().disconnected, 3000);
   b.port().deliver({ type: "ready" });
   await sleep(450); // 20 s at 50x speed is 400 ms
-  before = reconnects().length;
+  b.hostMissing = true;
   b.port().drop();
-  await sleep(5);
-  check("one that stayed up for 20 s does: the next attempt is after 1 s again", reconnects()[before] === 1000, JSON.stringify(reconnects()));
-  // the cap
-  const c = makeBrowser({ hostMissing: true });
-  await until(() => c.delays.includes(30000), 8000);
-  check("and the wait never goes past 30 s", c.delays.includes(30000) && !c.delays.some((d) => d > 30000), JSON.stringify(c.delays.filter((d) => d >= 1000)));
-  c.hostMissing = false;
+  check("one that stayed up for 20 s does: the quick retries start again with 1 s", await until(() => quick(b).length >= 6, 3000) && quick(b)[5] === 1000, JSON.stringify(quick(b)));
+  await until(() => quick(b).length >= 10, 5000);
+  await sleep(400);
+  check("and it is the whole schedule again, then nothing more", JSON.stringify(quick(b).slice(5)) === "[1000,2000,4000,8000,16000]", JSON.stringify(quick(b)));
+}
+{
+  // a daemon that is restarted: the browser finds it again within the quick retries, with no alarm
+  const b = makeBrowser();
+  b.port().deliver({ type: "ready", ping: 1 });
+  await sleep(450); // stayed up
+  b.hostMissing = true;
+  b.port().drop();
+  await until(() => b.ports.length >= 3, 2000);
+  b.hostMissing = false; // the daemon is back
+  check("after a restart of the daemon the next quick retry connects", await until(() => b.ports.length >= 4 && !b.port().disconnected, 3000));
+}
+{
+  // a native-messaging manifest that is not installed is not helped by retrying in seconds: only the alarm tries again
+  for (const why of ["Specified native messaging host not found.", "No such native application dev.deskhand.engine", "Access to the specified native messaging host is forbidden."]) {
+    const b = makeBrowser({ alarms: true, hostMissing: true });
+    b.lastErrorMsg = why;
+    b.port().drop(); // (the first port had already been dropped by the fake without a reason: that one counts as an ordinary failure)
+    await sleep(100);
+    const n = b.ports.length;
+    await sleep(500);
+    check(`"${why}" starts no quick retries`, b.ports.length === n && !b.delays.includes(16000) && n <= 3, String(b.ports.length));
+    b.fireAlarm("deskhand-keepalive");
+    check("but the alarm tries again", await until(() => b.ports.length === n + 1));
+  }
+}
+{
+  // connects when the browser starts and when the extension is installed or updated, as well as when the worker evaluates
+  const b = makeBrowser({ alarms: true, hostMissing: true });
+  check("one listener each for startup and install", b.startupListeners.length === 1 && b.installedListeners.length === 1);
+  check("it connects when the worker evaluates", b.ports.length >= 1);
+  await until(() => b.ports.length >= 6, 5000);
+  await sleep(400);
+  const n = b.ports.length;
+  b.startupListeners.forEach((f) => f());
+  await sleep(10);
+  check("runtime.onStartup connects, with the quick retries used up", b.ports.length === n + 1, String(b.ports.length));
+  b.installedListeners.forEach((f) => f({ reason: "update" }));
+  await sleep(10);
+  check("runtime.onInstalled connects too", b.ports.length === n + 2, String(b.ports.length));
+  b.hostMissing = false;
+  b.installedListeners.forEach((f) => f({ reason: "install" }));
+  await until(() => !b.port().disconnected && b.ports.length === n + 3);
+  b.startupListeners.forEach((f) => f());
+  b.installedListeners.forEach((f) => f({ reason: "update" }));
+  await sleep(10);
+  check("while connected neither opens a second port", b.ports.length === n + 3 && hellos(b).length === n + 3, String(b.ports.length));
+  // Firefox has the same events; a browser without them is not an error
+  const f = makeBrowser({ firefox: true });
+  check("Firefox: the same listeners, and it connects", f.startupListeners.length === 1 && f.installedListeners.length === 1 && hellos(f)[0]?.browser === "firefox");
 }
 
 // ---- a credential request overtaken by Clean up, a release or a release and re-select while it is under way (security review) ----
@@ -1541,7 +1611,7 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   check("Clean up from another extension is refused", (await send({ type: "deskhand-cleanup" }, { id: "otherext", url: "chrome-extension://otherext/options.html" })) === "no answer" && b.attached.size > 0);
   const r = await send({ type: "deskhand-cleanup" }, options);
   check("Clean up detaches every tab that is ours, known or not, and counts only those", r?.detached === 2 && b.attached.size === 0 && !b.dbgLog.some((l) => l[0] === "detach" && l[1] === 88), JSON.stringify([r, b.dbgLog.filter((l) => l[0] === "detach")]));
-  check("it lets go of the tabs the daemon had it open or take over, and closes none of them", r?.released === 2 && b.log.removed.length === 0 && b.tabs.has(opened) && b.tabs.has(person), JSON.stringify([r, b.log.removed]));
+  check("it lets go of the tabs the daemon had it open or take over, and closes none of them", r?.released === 2 && !b.log.removed.includes(opened) && !b.log.removed.includes(person) && b.tabs.has(opened) && b.tabs.has(person), JSON.stringify([r, b.log.removed]));
   check("a released tab is no longer reachable by the daemon's commands", (await ask(b, { cmd: "close", tab: opened })).err === "not_found" && b.tabs.has(opened));
   check("the person's other tabs are untouched", b.tabs.get(person).url === "https://p.test/");
   // what the person let go of is not written to or asked for credentials, though the daemon still thinks it holds the tab (audit review)
@@ -1558,6 +1628,248 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   check("Clean up again lets go of the tab that was taken over again, and of nothing else", retaken?.detached === 1 && retaken?.released === 1 && retaken?.prompts === 0, JSON.stringify(retaken));
   const again = await send({ type: "deskhand-cleanup" }, options);
   check("Clean up with nothing left says nothing was left", again?.detached === 0 && again?.released === 0 && again?.prompts === 0, JSON.stringify(again));
+}
+
+
+// ---- GitHub #55: the tab reported is the one the worker made, never a tab the browser put in the new window ----
+{
+  const b = makeBrowser();
+  b.startTabs = [{ url: "https://discord.com/", pinned: true, title: "Discord" }]; // Zen: the person's pinned/essential tab comes first
+  const person = b.add({ url: "https://mine.test/", title: "mine", active: true });
+  const r = await ask(b, { cmd: "open_tab", url: "https://example.test/" });
+  const pinnedId = [...b.tabs.values()].find((t) => t.url === "https://discord.com/")?.id;
+  check("#55: with a pinned tab first in the new window, open_tab reports the tab it opened", r.ok?.url === "https://example.test/" && r.ok.tab !== pinnedId && r.ok.title === "title of https://example.test/", JSON.stringify(r));
+  check("#55: the window is opened blank, and the address goes to a tab made for it", b.log.windows[0].url === "about:blank" && b.log.windows.length === 1 && b.tabs.get(r.ok.tab).windowId === b.log.windows[0].id);
+  check("#55: the pinned tab is neither removed nor taken as the agent's", b.tabs.has(pinnedId) && !b.log.removed.includes(pinnedId) && (await ask(b, { cmd: "close", tab: pinnedId })).err === "not_found" && b.tabs.has(pinnedId));
+  check("#55: the blank starter tab of the window is gone", ![...b.tabs.values()].some((t) => t.windowId === b.log.windows[0].id && t.id !== r.ok.tab && t.id !== pinnedId));
+  b.log.removed.length = 0;
+  b.port().drop();
+  await sleep(20);
+  check("#55: on disconnect only the tab it opened is closed, not the pinned one", b.log.removed.length === 1 && b.log.removed[0] === r.ok.tab && b.tabs.has(pinnedId) && b.tabs.has(person), JSON.stringify(b.log.removed));
+}
+{
+  // a tab that is not pinned but has something in it (a restored one) is not the agent's either, and is left where it is; a blank unpinned
+  // starter is removed, and a pinned blank one is not
+  const b = makeBrowser();
+  b.startTabs = [{ url: "https://restored.test/", pinned: false }, { url: "about:blank", pinned: false }, { url: "about:blank", pinned: true }, { url: "chrome://newtab/", pinned: false }];
+  const r = await ask(b, { cmd: "open_tab", url: "https://example.test/" });
+  const w = b.log.windows[0].id;
+  const left = [...b.tabs.values()].filter((t) => t.windowId === w).map((t) => `${t.url || t.pendingUrl}${t.pinned ? "*" : ""}`).sort();
+  check("#55: a non-pinned restored tab is not reported as the agent's", r.ok?.url === "https://example.test/", JSON.stringify(r));
+  check("#55: unpinned blank tabs are removed, a pinned blank one and a tab with a page in it are not", JSON.stringify(left) === JSON.stringify(["about:blank*", "https://example.test/", "https://restored.test/"]), JSON.stringify(left));
+  b.log.removed.length = 0;
+  b.port().drop();
+  await sleep(20);
+  check("#55: on disconnect only the tab it opened goes", b.log.removed.length === 1 && b.log.removed[0] === r.ok.tab, JSON.stringify(b.log.removed));
+}
+{
+  // defence in depth: a tab that comes back pinned is never claimed
+  const b = makeBrowser();
+  await ask(b, { cmd: "open_tab", url: "https://first.test/" }); // makes the window
+  b.createPinned = true;
+  const r = await ask(b, { cmd: "open_tab", url: "https://second.test/" });
+  const pinned = [...b.tabs.values()].find((t) => t.pinned)?.id;
+  check("#55: open_tab answers unavailable for a pinned tab and does not claim it", r.err === "unavailable" && pinned !== undefined, JSON.stringify(r));
+  b.log.removed.length = 0;
+  b.port().drop();
+  await sleep(20);
+  check("#55: so a disconnect does not close it", !b.log.removed.includes(pinned) && b.tabs.has(pinned));
+  // a window opened, then the tab for it cannot be made: the window is not left behind
+  const c = makeBrowser();
+  c.createFails = true;
+  const f = await ask(c, { cmd: "open_tab", url: "https://x.test/" });
+  check("#55: if the tab cannot be made the new window is closed again and the answer is unavailable", f.err === "unavailable" && c.log.windowsRemoved.includes(c.log.windows[0].id), JSON.stringify([f, c.log.windowsRemoved]));
+  c.createFails = false;
+  const g = await ask(c, { cmd: "open_tab", url: "https://x.test/" });
+  check("#55: and the next open makes a window of its own", g.ok?.tab && c.log.windows.length === 2 && c.tabs.get(g.ok.tab).windowId === c.log.windows[1].id, JSON.stringify(g));
+}
+
+// ---- GitHub #56 and #73.4: an error is told from a bridge that dropped ----
+{
+  const b = makeBrowser();
+  const t = (await ask(b, { cmd: "open_tab", url: "https://p.test/" })).ok.tab;
+  let calls = [];
+  const answers = (list) => { calls = []; let i = 0; b.pageAnswer = async (c) => { calls.push(c.cmd); const a = list[Math.min(i++, list.length - 1)]; if (a instanceof Error) throw a; return typeof a === "function" ? a() : a; }; };
+  const fail = (m) => new Error(m);
+  // the page agent not there yet right after a tab opens (#56): a read is asked again, a bounded number of times
+  answers([{ err: "agent_missing" }, { err: "agent_missing" }, { ok: { fields: [] } }]);
+  let r = await ask(b, { cmd: "form", tab: t });
+  check("#56: a read whose page agent is not in the document yet is asked again and answers", r.ok !== undefined && calls.length === 3, JSON.stringify([r, calls]));
+  answers([{ err: "agent_missing" }]);
+  r = await ask(b, { cmd: "snapshot", tab: t });
+  check("#56: and gives up after two more tries, with unavailable (the page agent was never there: not a script error)", r.err === "unavailable" && calls.length === 3, JSON.stringify([r, calls]));
+  answers([{ err: "agent_missing" }, { ok: {} }]);
+  r = await ask(b, { cmd: "click", tab: t, el: "1" });
+  check("#56: a click whose page agent was not there never ran, so it may be sent again", r.ok !== undefined && calls.length === 2, JSON.stringify([r, calls]));
+  // an answer that did not come back may have run: only reads are repeated
+  answers([undefined, { ok: { text: "x" } }]);
+  r = await ask(b, { cmd: "text", tab: t });
+  check("#56: a read that got no result is asked again", r.ok?.text === "x" && calls.length === 2, JSON.stringify([r, calls]));
+  for (const cmd of ["click", "set", "append", "key", "type", "focus", "scroll", "hover", "dropdown"]) {
+    answers([undefined, { ok: {} }]);
+    r = await ask(b, { cmd, tab: t, el: "1", text: "x", key: "a" });
+    check(`#56: ${cmd} that got no result is not sent twice, and says unavailable`, r.err === "unavailable" && calls.length === 1, JSON.stringify([r, calls]));
+  }
+  answers([fail("Could not establish connection. Receiving end does not exist."), { ok: { text: "y" } }]);
+  r = await ask(b, { cmd: "text", tab: t });
+  check("#56: a read that hit a transient error is asked again", r.ok?.text === "y" && calls.length === 2, JSON.stringify([r, calls]));
+  answers([fail("Could not establish connection. Receiving end does not exist.")]);
+  r = await ask(b, { cmd: "set", tab: t, el: "1", text: "x" });
+  check("#56: a write that hit a transient error is not repeated", r.err === "unavailable" && calls.length === 1, JSON.stringify([r, calls]));
+  // a script that failed for any other reason is not a dropped bridge, and not retried
+  answers([fail("TypeError: x is not a function")]);
+  r = await ask(b, { cmd: "snapshot", tab: t });
+  check("#56: another error of the page is unsupported, as it was, and is not retried", r.err === "unsupported" && calls.length === 1, JSON.stringify([r, calls]));
+  // closed tab, stale frame: not_found
+  for (const [m, name] of [["No tab with id: 5.", "closed tab"], ["Invalid tab ID: 5", "closed tab (Firefox)"], ["The tab was closed.", "tab closed during the call"], ["The frame was removed.", "removed frame"], ["No frame with id 7 in tab 5.", "stale frame id"], ["Frame not found, or missing host permission", "stale frame (Firefox)"]]) {
+    answers([fail(m)]);
+    r = await ask(b, { cmd: "snapshot", tab: t });
+    check(`#56/#73: ${name} is not_found, not unsupported (${m})`, r.err === "not_found" && calls.length === 1, JSON.stringify([r, calls]));
+  }
+  b.onInject = async () => { b.onInject = null; throw fail("No tab with id: 9."); };
+  r = await ask(b, { cmd: "snapshot", tab: t });
+  check("#73: a tab gone while the page agent is injected is not_found", r.err === "not_found", JSON.stringify(r));
+  b.onInject = async () => { b.onInject = null; throw fail('Cannot access contents of url "https://secret.test/?token=SECRET". Extension manifest must request permission to access this host.'); };
+  r = await ask(b, { cmd: "snapshot", tab: t });
+  check("a page the browser will not let it script is unsupported, and nothing of the message is passed on", r.err === "unsupported" && JSON.stringify(r) === '{"id":' + r.id + ',"err":"unsupported"}', JSON.stringify(r));
+  // the same through a frame of another origin
+  answers([fail("No frame with id 7 in tab 5.")]);
+  r = await ask(b, { cmd: "snapshot", tab: t, frame: 7, expect_url: "https://w.test/pay" });
+  check("#73: a frame that is gone is not_found", r.err === "not_found", JSON.stringify(r));
+  // #73.4: a dialog opened by an input to a frame of another origin is the same answer as for the tab's own document
+  answers([{ err: "conflict", opened: true }]);
+  r = await ask(b, { cmd: "set", tab: t, frame: 7, expect_url: "https://w.test/pay", el: "1", text: "x" });
+  check("#73: a set into a frame during which a dialog opened answers dialog, as for the tab's own document", r.ok?.dialog === true && r.err === undefined, JSON.stringify(r));
+  answers([{ err: "conflict" }]);
+  r = await ask(b, { cmd: "set", tab: t, frame: 7, expect_url: "https://w.test/pay", el: "1", text: "x" });
+  check("#73: a conflict that did not open a dialog stays a conflict", r.err === "conflict", JSON.stringify(r));
+  answers([{ err: "conflict", opened: true }]);
+  r = await ask(b, { cmd: "snapshot", tab: t, frame: 7, expect_url: "https://w.test/pay" });
+  check("#73: and a read of a frame is not turned into a success", r.err === "conflict", JSON.stringify(r));
+}
+{
+  // #73.4: tabs.get of a tab that is gone is not_found in xframes, screenshot, select and credentials; and in anything else it is not unavailable
+  const b = makeBrowser();
+  const t = (await ask(b, { cmd: "open_tab", url: "https://g.test/" })).ok.tab;
+  b.tabs.delete(t); // closed under the worker
+  check("#73: xframes of a closed tab is not_found", (await ask(b, { cmd: "xframes", tab: t, expect_url: "https://g.test/" })).err === "not_found");
+  check("#73: screenshot of a closed tab is not_found", (await ask(b, { cmd: "screenshot", tab: t, expect_url: "https://g.test/" })).err === "not_found");
+  check("#73: select of a closed tab is not_found", (await ask(b, { cmd: "select", tab: t })).err === "not_found" && (await ask(b, { cmd: "select", tab: 4242 })).err === "not_found");
+  check("#73: credentials for a closed tab is not_found", (await ask(b, { cmd: "credentials", tab: t, els: ["1"], reason: "x", expect_url: "https://g.test/" })).err === "not_found");
+  check("#73: navigate of a closed tab (the browser throws) is not_found, not unavailable", (await ask(b, { cmd: "navigate", tab: t, url: "https://h.test/" })).err === "not_found");
+  // the tab goes between the two reads of a screenshot
+  const c = makeBrowser();
+  const s1 = c.add({ url: "https://s.test/", active: true });
+  Object.defineProperty(c, "png", { get() { c.tabs.delete(s1); return Buffer.from("X").toString("base64"); } });
+  check("#73: a tab that closes while it is photographed is not_found", (await ask(c, { cmd: "screenshot", tab: s1, expect_url: "https://s.test/" })).err === "not_found");
+}
+
+// ---- GitHub #73.1: attach() must not resolve with a state that detach() took away ----
+{
+  const b = makeBrowser();
+  b.switchOn = true;
+  const t = (await ask(b, { cmd: "open_tab", url: "https://r.test/" })).ok.tab;
+  b.detachListeners.forEach((f) => f({ tabId: t }, "target_closed")); // the browser's own detach (the person closed the bar): forget it so it can be attached again
+  b.attached.delete(t);
+  b.dbgLog.length = 0;
+  b.sendDelay = 30; // each of the five setup commands takes 30 ms
+  const asking = ask(b, { cmd: "page_errors", tab: t }); // attaches
+  await until(() => b.dbgLog.some((l) => l[0] === "Page.enable"));
+  await ask(b, { cmd: "release", tab: t }); // detach() during the setup
+  const r = await asking;
+  check("#73: an attach overtaken by a release does not answer with its dead state", r.err === "unavailable" && !b.attached.has(t), JSON.stringify(r));
+  check("#73: and it stops setting the target up: the commands after the detach are not sent", !b.dbgLog.some((l) => l[0] === "Runtime.enable" || l[0] === "Network.enable"), JSON.stringify(b.dbgLog.map((l) => l[0])));
+  b.sendDelay = 0;
+  // the same for the switch turned off during the setup
+  const c = makeBrowser();
+  c.switchOn = true;
+  const t2 = (await ask(c, { cmd: "open_tab", url: "https://r2.test/" })).ok.tab;
+  c.detachListeners.forEach((f) => f({ tabId: t2 }, "target_closed")); c.attached.delete(t2);
+  c.sendDelay = 30;
+  const asking2 = ask(c, { cmd: "page_errors", tab: t2 });
+  await until(() => c.dbgLog.some((l) => l[0] === "Page.enable"));
+  c.switchOn = false;
+  for (const f of c.storageListeners) f({ debugger: { newValue: false } }, "local");
+  check("#73: an attach overtaken by the switch being turned off does not resolve with its dead state", (await asking2).err !== undefined && !c.attached.has(t2));
+}
+
+// ---- GitHub #73.2: a prompt that is live is not an orphan ----
+{
+  const url = "https://bank.test/login";
+  const b = makeBrowser({ getAllDelay: 150, orphans: [{ id: 900, url: "chrome-extension://fakeextid/prompt.html#left-over" }] });
+  const tab = b.add({ url, title: "Sign in" });
+  b.pageAnswer = async (c) => (c.cmd === "cred_describe" ? { ok: { fields: c.els.map((el) => ({ el, token: "tok" + el, type: "text", label: "User" })) } } : { ok: {} });
+  await ask(b, { cmd: "select", tab, show: false });
+  const r = await ask(b, { cmd: "credentials", tab, els: ["3"], reason: "to sign you in", timeout_ms: 60000, expect_url: url }); // opens a prompt before the windows are listed
+  const live = b.log.windows.find((w) => w.url?.includes("prompt.html"));
+  check("#73: the prompt opened before startup listed the windows", r.ok?.ticket && live, JSON.stringify(r));
+  await sleep(250);
+  check("#73: the window list found a left-over prompt of an earlier worker and closed it", b.log.windowsRemoved.includes(900), JSON.stringify(b.log.windowsRemoved));
+  check("#73: and did not close the live prompt", !b.log.windowsRemoved.includes(live.id), JSON.stringify(b.log.windowsRemoved));
+  check("#73: the request is still pending", (await ask(b, { cmd: "credentials_status", ticket: r.ok.ticket })).ok?.outcome === "pending");
+}
+
+// ---- GitHub #73.5: watch off reaches every watched tab; a closed port does not throw; what was let go is forgotten ----
+{
+  const b = makeBrowser();
+  const a = b.add({ url: "https://a.test/", active: true });
+  const c = b.add({ url: "https://c.test/", active: true });
+  const seen = [];
+  b.pageAnswer = async (cmd) => { seen.push({ tab: b.scripted.at(-1).tabId, cmd }); return { ok: {} }; };
+  await ask(b, { cmd: "watch", on: true }); // the tab in front: a
+  b.fire(c, { status: "complete" }); // the person goes on to c (rewatch)
+  await sleep(20);
+  check("watch on reaches the tab in front and each tab the person goes to", seen.some((x) => x.tab === a && x.cmd.on === true) && seen.some((x) => x.tab === c && x.cmd.on === true), JSON.stringify(seen));
+  seen.length = 0;
+  await ask(b, { cmd: "watch", on: false });
+  check("#73: watch off is sent to every tab that was watched, not only the one in front", seen.filter((x) => x.cmd.on === false).map((x) => x.tab).sort().join() === [a, c].sort().join(), JSON.stringify(seen));
+  check("#73: and it does not put the page agent into a tab to turn watching off (no injection)", !b.scripted.some((x) => x.files));
+  seen.length = 0;
+  await ask(b, { cmd: "watch", on: false });
+  check("#73: a second watch off has nothing to tell", seen.length === 0);
+  // a tab that closed is forgotten
+  await ask(b, { cmd: "watch", on: true });
+  b.fire(c, { status: "complete" });
+  await sleep(20);
+  b.tabGone.forEach((f) => f(c));
+  seen.length = 0;
+  await ask(b, { cmd: "watch", on: false });
+  check("#73: a watched tab that was closed is not written to", seen.every((x) => x.tab !== c) && seen.some((x) => x.tab === a), JSON.stringify(seen));
+  // a page event while the port has closed under the worker
+  await ask(b, { cmd: "watch", on: true });
+  b.port().disconnected = true; // closed, its onDisconnect not yet run
+  let threw = false;
+  try { for (const f of b.runtimeListeners) f({ type: "deskhand-event", url: "https://a.test/", event: {} }, { tab: { id: a } }, () => {}); } catch (_) { threw = true; }
+  check("#73: a page event on a port that has closed does not throw", !threw);
+}
+{
+  // released is forgotten when the daemon goes away (a new session starts with nothing let go)
+  const b = makeBrowser();
+  const options = { id: "fakeextid", url: "chrome-extension://fakeextid/options.html" };
+  const send = (m, sender) => new Promise((res) => { for (const f of b.runtimeListeners) f(m, sender, res); setTimeout(() => res("no answer"), 100); });
+  b.pageAnswer = async () => ({ ok: {} });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://rel.test/" })).ok.tab;
+  await send({ type: "deskhand-cleanup" }, options);
+  check("#73: a tab let go by Clean up is refused for writes", (await ask(b, { cmd: "click", tab: t, el: "1" })).err === "not_found");
+  b.port().drop();
+  await until(() => b.ports.length === 2);
+  check("#73: after the daemon went away and came back it no longer is: the mark does not outlive the session", (await ask(b, { cmd: "click", tab: t, el: "1" })).err !== "not_found");
+}
+{
+  // declined (the person closed the debugging bar) is forgotten with the tab: by revert with close, and by the tab going away
+  for (const how of ["revert", "removed"]) {
+    const b = makeBrowser();
+    b.switchOn = true;
+    const t = (await ask(b, { cmd: "open_tab", url: "https://d.test/" })).ok.tab;
+    b.detachListeners.forEach((f) => f({ tabId: t }, "canceled_by_user")); // declined
+    b.attached.delete(t);
+    check(`#73 (${how}): while declined the tab is not attached again`, (await ask(b, { cmd: "page_errors", tab: t })).err === "unavailable" && !b.attached.has(t));
+    const url = b.tabs.get(t).url;
+    if (how === "revert") await ask(b, { cmd: "revert", tab: t, close: true }); else { b.tabs.delete(t); b.tabGone.forEach((f) => f(t)); }
+    b.tabs.set(t, { id: t, windowId: 1, index: 0, active: false, status: "complete", title: "", url }); // (the fake reuses the id, which a browser does not)
+    await ask(b, { cmd: "select", tab: t });
+    check(`#73 (${how}): a tab that comes back is attached to, not held back by the old decline`, b.attached.has(t));
+  }
 }
 
 console.log(failed === 0 ? "\nall checks passed" : `\n${failed} check(s) failed`);
