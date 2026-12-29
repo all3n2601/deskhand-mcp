@@ -368,6 +368,18 @@ fn tab_answer(r: CapResult, what: &str) -> ToolResult {
     }
 }
 
+/// `arguments` with `app` as the extension names the browser, when the caller used the name `list_apps` shows (`Google Chrome` for `Chrome`).
+/// A page's elements are the extension's, and an element id from `browser_form_snapshot` is meant for the same app the next
+/// `browser_fill` names: under the desktop's name that call was the desktop backend's, which has no such element (`not_found`
+/// on a page that had just been read). `None` when `app` is absent, is not a browser the extension serves, or is already its name.
+pub(crate) fn extension_app(arguments: &Value) -> Option<Value> {
+    let app = arguments.get("app")?.as_str()?;
+    let name = deskhand_core::browser_names(app).first().copied().filter(|n| *n != app)?;
+    let mut v = arguments.clone();
+    v["app"] = Value::String(name.to_string());
+    Some(v)
+}
+
 pub(crate) fn call<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<ToolResult> {
     Some(match name {
         "browser_tabs" => {
@@ -744,4 +756,25 @@ pub(crate) fn field_line(f: &FormField) -> String {
     if let Some(u) = &f.unsupported { s.push_str(&format!(" [not filled: {u}]")); }
     else if f.kind == "custom select" { s.push_str(" [a dropdown the page built: browser_select_option chooses in it by label]"); }
     s
+}
+
+#[cfg(test)]
+mod extension_app_tests {
+    use super::extension_app;
+    use serde_json::json;
+
+    #[test]
+    fn the_desktop_name_of_a_browser_becomes_the_extensions() {
+        for (given, named) in [("Google Chrome", "Chrome"), ("google chrome", "Chrome"), ("Google Chrome.app", "Chrome"), ("chromium", "Chromium"), ("firefox", "Firefox")] {
+            let v = extension_app(&json!({"app": given, "id": "e1"})).unwrap_or_else(|| panic!("{given}"));
+            assert_eq!(v["app"], named, "{given}");
+            assert_eq!(v["id"], "e1", "the rest is untouched");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_the_extensions_or_not_a_browser_is_left_alone() {
+        for app in ["Chrome", "Firefox", "Chromium", "TextEdit", "Zen", "Google Chrome#412", "Google Chrome Canary"] { assert!(extension_app(&json!({"app": app})).is_none(), "{app}"); }
+        assert!(extension_app(&json!({"id": "e1"})).is_none());
+    }
 }

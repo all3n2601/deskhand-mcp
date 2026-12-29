@@ -3072,3 +3072,47 @@ fn every_name_of_the_browser_is_one_lane() {
     for n in ["Chrome", "chrome", "Google Chrome#412", "Chrome#412", "Google Chrome.app"] { assert_eq!(e.lane_key(n), lane, "{n}"); }
     assert_ne!(e.lane_key("Firefox"), lane);
 }
+
+#[test]
+fn a_session_denied_one_name_of_the_browser_cannot_lease_it_under_the_other() {
+    // gate parity: the lease is judged on every name the browser goes by, on a plain platform too
+    let mut hub = Hub::new(Engine::new(FakePlatform::new("Google Chrome"), Policy::deny(vec![])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let b = hub.open_session("b", Policy::deny(vec!["Google Chrome".to_string()])).unwrap();
+    for app in ["Chrome", "Google Chrome", "Google Chrome#412"] { assert_eq!(hub.lease(&b, app, None).unwrap_err(), ErrorCode::PolicyBlocked, "{app}"); }
+    // and the daemon's own deny rule too
+    let mut hub = Hub::new(Engine::new(FakePlatform::new("Google Chrome"), Policy::deny(vec!["Chrome".to_string()])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    assert_eq!(hub.lease(&a, "Google Chrome", None).unwrap_err(), ErrorCode::PolicyBlocked);
+}
+
+#[test]
+fn an_allow_list_that_names_the_browser_still_lists_its_own_lease() {
+    // the key is `Chrome`; an allow-list (the daemon's or a session's) written with `Google Chrome` must not hide the lease from its holder
+    let mut hub = Hub::new(Engine::new(FakePlatform::new("Google Chrome"), Policy::allow_only(vec!["Google Chrome".to_string()])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let a = hub.open_session("a", Policy::allow_only(vec!["Google Chrome".to_string()])).unwrap();
+    hub.lease(&a, "Google Chrome", None).unwrap();
+    assert_eq!(hub.leases_list_for(Some(&a), None).len(), 1, "the holder sees its lease");
+}
+
+#[test]
+fn the_lane_of_a_browser_does_not_depend_on_the_name_the_backend_gives_it() {
+    let e = Engine::new(FakePlatform::new("Google Chrome").with_own_name("google-chrome.desktop"), Policy::deny(vec![]));
+    let lane = e.lane_key("Chrome");
+    for n in ["Google Chrome", "google chrome", "Google Chrome#412", "Chrome.app"] { assert_eq!(e.lane_key(n), lane, "{n}"); }
+}
+
+#[test]
+fn an_allow_list_naming_the_desktop_browser_admits_its_page_operations_but_not_the_other_way_round() {
+    // the page operations name the browser as the extension does (`Chrome`): `--allow "Google Chrome"` must cover them, while an allow of
+    // the extension's name alone must not hand over the desktop window
+    let s = setup("alias-allow-dir", SitePolicy::allow_all());
+    let tabs = |app: &str| Capability::Browser { app: app.into(), op: BrowserOp::Tabs };
+    let hub_allowing = |listed: &str| Hub::new(Engine::new(Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() }, Policy::allow_only(vec![listed.to_string()])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let mut hub = hub_allowing("Google Chrome");
+    let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+    for asked in ["Google Chrome", "Chrome"] { assert!(hub.capability(&sid, &tabs(asked)).is_ok(), "allow Google Chrome, asked as {asked}"); }
+    let mut hub = hub_allowing("Chrome");
+    let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+    assert!(hub.capability(&sid, &tabs("Chrome")).is_ok());
+    assert_eq!(hub.capability(&sid, &tabs("Google Chrome")).unwrap_err(), ErrorCode::PolicyBlocked, "allow Chrome does not admit the desktop's Google Chrome");
+}
