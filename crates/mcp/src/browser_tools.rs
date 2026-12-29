@@ -82,7 +82,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "browser_select_option",
             "title": "Choose an option",
-            "description": "Choose an option of a `<select>` by visible label (or value) and read it back. A missing, ambiguous or disabled option is refused. A multiple select takes `options`, a list: exactly those end up chosen. A dropdown the page built (combobox, button with a list) is pressed open, typed into if it filters, and the option with that label (exact, else a unique start or part) pressed, each step gated as its own action. A chosen value is drawn as a node of its own, so the names of the controls after it change: read browser_form_snapshot again before the next choice.",
+            "description": "Choose an option of a `<select>` by visible label (or value) and read it back. A missing, ambiguous or disabled option is refused. A multiple select takes `options`, a list: exactly those end up chosen. A dropdown the page built (combobox, button with a list) is pressed open, typed into if it filters, and the option with that label (exact, else a unique start or part) pressed, each step gated as its own action.",
             "inputSchema": {"type": "object", "properties": {"app": app, "id": id, "option": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 100}}, "required": ["app", "id"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
         },

@@ -184,15 +184,21 @@ fn failed(mut r: ToolResult, step: &str, done: &[String]) -> ToolResult {
     r
 }
 
+/// What stops a choice in the control `s` describes, before anything is pressed.
+fn refused(s: &DropdownState, tok: &str) -> Option<ToolResult> {
+    if s.secret { return Some(ToolResult::err(format!("error: unsupported: {tok} is a secret field (a password, a code, a card detail): nothing is chosen in it. Ask the person, or use browser_request_credentials"))); }
+    if s.locked { return Some(ToolResult::err(format!("error: unsupported: {tok} is disabled or read-only: nothing was pressed"))); }
+    if s.submits { return Some(ToolResult::err(format!("error: unsupported: pressing {tok} would submit its form, so it was not pressed. Nothing was done"))); }
+    None
+}
+
 /// Choose `want` in the dropdown `id` (a position), which `first` (a fresh `BrowserOp::Dropdown` read) says is one the page built.
 pub(crate) fn select<B: Backend>(b: &mut B, app: &str, id: &str, want: &str, first: DropdownState, why: fn(ErrorCode, Option<&str>) -> String) -> ToolResult {
     let name = b.refs().name(app, id);
     // the control's position can move when its list shows (a list the page puts before it): each read says where it is now
     let mut id = id.to_string();
     let tok = token(&name);
-    if first.secret { return ToolResult::err(format!("error: unsupported: {tok} is a secret field (a password, a code, a card detail): nothing is chosen in it. Ask the person, or use browser_request_credentials")); }
-    if first.locked { return ToolResult::err(format!("error: unsupported: {tok} is disabled or read-only: nothing was pressed")); }
-    if first.submits { return ToolResult::err(format!("error: unsupported: pressing {tok} would submit its form, so it was not pressed. Nothing was done")); }
+    if let Some(e) = refused(&first, &tok) { return e; }
     if want.trim().is_empty() { return ToolResult::err("error: invalid_input: `option` is the visible label of the option to choose".into()); }
     let before = first.value.clone().unwrap_or_default();
     let type_in = |id: &str| Action::SetValue(ElementId(id.to_string()), want.to_string());
@@ -205,8 +211,14 @@ pub(crate) fn select<B: Backend>(b: &mut B, app: &str, id: &str, want: &str, fir
         return ToolResult::err(format!("error: invalid_input: choosing in {tok} takes several actions (press it, maybe type the label or press Down, press the option, Escape) and a rule asks a person to approve one of them, so nothing was done. Make the steps one at a time: press {tok}, then read_tree (the open list's options are MenuItems) and press the option"));
     }
     let anchor = anchor_of(b, app, &id);
+    // the outline just read gave the page agent its ids again, so `id` now names what that read shows: the control is judged once more as
+    // it stands there (a page that moved between the first read and this one could have put another element at that position), and
+    // the first press is aimed at the element that was judged
     let mut done: Vec<String> = vec![];
-    let mut state = first;
+    let mut state = match read_again(b, app, &mut id, anchor.as_ref(), 0, false, why) { Ok(s) => s, Err(e) => return failed(e, "reading the control", &done) };
+    if state.kind != "custom" { return ToolResult::err(format!("error: invalid_input: {tok} is no longer a dropdown the page built (the page changed since it was read): nothing was pressed. Read browser_form_snapshot again")); }
+    if let Some(e) = refused(&state, &tok) { return e; }
+    let open = Action::Click(ElementId(id.clone())); // where the control is now
     if state.options.is_empty() {
         let r = run_action_plain(b, app, open.clone(), why);
         if r.is_error { return failed(r, "pressing the dropdown", &done); }
