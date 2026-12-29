@@ -31,6 +31,26 @@ pub const STALE_DETACHED_MS: u64 = 10 * 60_000;
 /// Bounds the threads spawned per connection (reader, writer, optional probe, handshake timer).
 pub const MAX_BRIDGE_CONNECTIONS: usize = 16;
 
+/// The name the bridge serves a browser under, for a name an agent may use for it.
+///
+/// The extension attaches under a closed set of names (`Chrome`, `Chromium`, `Firefox`, see `parse_hello_line`), but
+/// `list_apps` shows the desktop's name for the same program (`Google Chrome` on macOS), and the tools say to use the
+/// name `list_apps` gave. Tab and page operations (`browser_*`) accept either, so an agent that followed the docs does
+/// not get `not_found` from a browser that is attached. Matching ignores case and a trailing `.app`.
+///
+/// Only browser operations use this. A desktop operation on `Google Chrome` (a menu, a window, activate) stays the desktop
+/// backend's, as before: the page and the window are different things.
+pub fn bridge_name(app: &str) -> Option<&'static str> {
+    let t = app.trim();
+    let t = t.strip_suffix(".app").unwrap_or(t).trim_end();
+    match t.to_lowercase().as_str() {
+        "chrome" | "google chrome" => Some("Chrome"),
+        "chromium" => Some("Chromium"),
+        "firefox" => Some("Firefox"),
+        _ => None,
+    }
+}
+
 /// Parse the browser bridge `hello` line. Returns `(browser_name, supports_ping)`.
 /// Names are a closed set so a host cannot shadow non-browser desktop apps.
 pub fn parse_hello_line(line: &[u8]) -> Option<(&'static str, bool)> {
@@ -103,8 +123,19 @@ thread_local! {
 fn note_unavailable(app: &str, detail: Option<String>) { LAST_UNAVAILABLE.with(|l| *l.borrow_mut() = Some((app.to_string(), detail))); }
 /// A call for `app` was refused because its connection ended a moment ago and the extension is reconnecting.
 pub(crate) fn note_gap(app: &str) {
+    let name = bridge_name(app).unwrap_or(app);
     note_unavailable(app, Some(format!("the deskhand extension in {app} disconnected a moment ago; it reconnects by itself{}, so try again shortly. Nothing was sent. `doctor` shows when it was last heard from",
-        if matches!(app, "Chrome" | "Chromium") { ", usually within 30 s" } else { "" })));
+        if matches!(name, "Chrome" | "Chromium") { ", usually within 30 s" } else { "" })));
+}
+/// A browser operation named an app no extension is attached for. Says which browsers are attached, so the cause is not
+/// guessed: a wrong name looks the same as a missing extension from the code alone (`not_found` either way).
+pub(crate) fn note_no_browser(app: &str, attached: &[String]) {
+    let detail = if attached.is_empty() {
+        format!("no browser extension is attached to this deskhand daemon, so there is no page to work on in {app}: install the deskhand extension in the browser and keep it open (`doctor` says what is attached)")
+    } else {
+        format!("the deskhand extension is not attached for {app} (browsers attached now: {}). Name one of those for browser_* tools; {app} may still be a name `list_apps` shows for another program", attached.join(", "))
+    };
+    note_unavailable(app, Some(detail));
 }
 /// An element action found no such element on its page (R6.10): the id is stale. The engine picks the note up like the other.
 /// A call that already said why it failed (a write refused because the tab is not the session's) keeps its own words.
@@ -894,6 +925,33 @@ impl BrowserBridge {
         if map.get(name).is_some_and(|c| Arc::ptr_eq(c, &conn)) {
             map.remove(name);
             lock(&self.shared.gone).insert(name.to_string(), Gone { heard: conn.last_heard_ms(), detached: self.clock.monotonic_ms() });
+        }
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::bridge_name;
+
+    #[test]
+    fn the_desktop_name_of_a_browser_is_the_name_it_attaches_under() {
+        for n in ["Chrome", "chrome", "Google Chrome", "google chrome", " Google Chrome ", "Google Chrome.app", "Chrome.app"] { assert_eq!(bridge_name(n), Some("Chrome"), "{n:?}"); }
+        assert_eq!(bridge_name("Chromium"), Some("Chromium"));
+        assert_eq!(bridge_name("firefox"), Some("Firefox"));
+    }
+
+    #[test]
+    fn anything_else_is_not_a_browser_the_bridge_serves() {
+        // never a prefix or a lookalike: a name that merely contains a browser's must not reach its extension
+        for n in ["", "TextEdit", "Google Chrome Canary", "Google Chrome Helper", "Chrome Remote Desktop", "Firefox Developer Edition", "Zen", "Safari", "Chrome#123"] { assert_eq!(bridge_name(n), None, "{n:?}"); }
+    }
+
+    #[test]
+    fn the_names_the_extension_attaches_under_are_all_known() {
+        for hello in [("chrome", "Chrome"), ("chromium", "Chromium"), ("firefox", "Firefox")] {
+            let line = format!(r#"{{"type":"hello","browser":"{}"}}"#, hello.0);
+            let (name, _) = super::parse_hello_line(line.as_bytes()).unwrap();
+            assert_eq!(bridge_name(name), Some(hello.1), "{name}");
         }
     }
 }

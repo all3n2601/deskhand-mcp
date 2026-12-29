@@ -54,12 +54,21 @@ impl BrowserPlatform {
     /// Its connection ended a moment ago and no other has replaced it: its extension is most likely reconnecting.
     pub fn reconnecting(&self, app: &str) -> bool { self.bridge.recently_detached(app) }
 
+    /// The browser a tab or page operation (`browser_*`) named: by the extension's own name or by the one `list_apps` shows for the
+    /// same program (`Google Chrome` for `Chrome`; see `bridge::bridge_name`). Desktop operations keep the exact name.
+    fn served_name(app: &str) -> &str { crate::bridge::bridge_name(app).unwrap_or(app) }
+
+    /// Whether a tab or page operation naming `app` has an extension to go to.
+    pub fn serves_browser_ops(&self, app: &str) -> bool { self.bridge.get(Self::served_name(app)).is_some() }
+
     fn conn(&self, app: &str) -> Result<Arc<Conn>, ErrorCode> {
-        if let Some(c) = self.bridge.get(app) { return Ok(c); }
-        if self.bridge.recently_detached(app) {
+        let name = Self::served_name(app);
+        if let Some(c) = self.bridge.get(name) { return Ok(c); }
+        if self.bridge.recently_detached(name) {
             crate::bridge::note_gap(app);
             return Err(ErrorCode::Unavailable);
         }
+        crate::bridge::note_no_browser(app, &self.bridge.names());
         Err(ErrorCode::NotFound)
     }
 }
@@ -239,14 +248,15 @@ impl Platform for BrowserPlatform {
     }
 
     fn lease_ended(&self, app: &str, session: &str) {
-        if let Some(conn) = self.bridge.get(app) { conn.clear_current(session); }
+        if let Some(conn) = self.bridge.get(Self::served_name(app)) { conn.clear_current(session); }
     }
 
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
         match req {
             Capability::Browser { app, op } => {
                 let r = browser_op(&*self.conn(app)?, &self.session(), op)?;
-                if let BrowserOp::CloseTab { tab } = op { self.clocks.lock().unwrap_or_else(|p| p.into_inner()).forget_tab(app, *tab); } // its page version goes with it
+                // page versions are kept under the extension's name, whichever name the call used
+                if let BrowserOp::CloseTab { tab } = op { self.clocks.lock().unwrap_or_else(|p| p.into_inner()).forget_tab(Self::served_name(app), *tab); } // its page version goes with it
                 Ok(r)
             }
             _ => Err(ErrorCode::Unsupported),
@@ -340,7 +350,7 @@ impl deskhand_core::LiveSource for CompositeLive {
     fn uses_front(&self, app: &str, action: &Action) -> bool { !self.attached(app) && self.inner.uses_front(app, action) } // a page is not a window: nothing in a tab touches the front
     fn can_capability(&self, req: &Capability) -> bool {
         match req {
-            Capability::Browser { app, .. } => self.attached(app),
+            Capability::Browser { app, .. } => self.browser.serves_browser_ops(app),
             // the gap is `Composite`'s to judge, under the lock
             _ => req.app().is_none_or(|a| !self.in_the_gap(a)) && self.inner.can_capability(req),
         }

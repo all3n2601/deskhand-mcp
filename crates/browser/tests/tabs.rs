@@ -2866,3 +2866,79 @@ fn the_mark_is_in_the_text_a_model_reads_whatever_tool_shows_it() {
     let below: Vec<&str> = lines[at + 1..].iter().copied().take_while(|l| indent(l) > indent(lines[at])).collect();
     assert!(!below.is_empty() && below.iter().all(|l| l.contains("third-party widgets.test")), "every line of the widget names whose it is:\n{rendered}");
 }
+
+// ---------------------------------------------------------------- the name `list_apps` shows for a browser
+
+/// `list_apps` shows the desktop's name for a browser (`Google Chrome`); the extension attaches as `Chrome`. The tools say to use the
+/// name `list_apps` gave, so a tab operation under either name must reach the same extension.
+fn cap_as(p: &BrowserPlatform, app: &str, op: BrowserOp) -> Result<CapResult, ErrorCode> { p.capability(&Capability::Browser { app: app.into(), op }) }
+
+#[test]
+fn tab_operations_reach_the_extension_under_the_name_list_apps_shows() {
+    let s = setup("alias", SitePolicy::allow_all());
+    for (i, app) in ["Google Chrome", "google chrome", "Chrome", "chrome", "Google Chrome.app"].iter().enumerate() {
+        let t = tab_of(cap_as(&s.p, app, BrowserOp::OpenTab { url: format!("https://x.test/{i}") }));
+        assert_eq!(t.owner, Some(TabOwner::Created), "{app}");
+        assert_eq!(s.br.cmds("open_tab").len(), i + 1, "{app}: the command reached the one extension");
+    }
+    // one session, one browser: a tab opened under one name is the agent's under the other
+    let tabs = match cap_as(&s.p, "Chrome", BrowserOp::Tabs).unwrap() { CapResult::Tabs { tabs } => tabs, o => panic!("{o:?}") };
+    assert_eq!(tabs.iter().filter(|t| t.owner == Some(TabOwner::Created)).count(), 5);
+    let last = tab_of(cap_as(&s.p, "Google Chrome", BrowserOp::Navigate { url: "https://x.test/nav".into(), tab: None }));
+    assert_eq!(last.url.as_deref(), Some("https://x.test/nav"));
+}
+
+#[test]
+fn the_site_rules_judge_a_tab_operation_the_same_under_either_name() {
+    let s = setup("alias-sites", allow(&["a.test"]));
+    assert_eq!(cap_as(&s.p, "Google Chrome", BrowserOp::OpenTab { url: "https://evil.test/".into() }).unwrap_err(), ErrorCode::PolicyBlocked);
+    assert!(s.br.cmds("open_tab").is_empty(), "refused before anything was sent");
+    assert!(cap_as(&s.p, "Google Chrome", BrowserOp::OpenTab { url: "https://a.test/".into() }).is_ok());
+}
+
+#[test]
+fn a_name_that_is_not_a_browser_the_bridge_serves_is_not_found_and_says_which_are_attached() {
+    let s = setup("alias-no", SitePolicy::allow_all());
+    for app in ["TextEdit", "Safari", "Google Chrome Canary"] {
+        assert_eq!(cap_as(&s.p, app, BrowserOp::Tabs).unwrap_err(), ErrorCode::NotFound, "{app}");
+        let why = s.p.unavailable_detail(app).unwrap_or_else(|| panic!("{app}: no explanation"));
+        assert!(why.contains(app) && why.contains("attached now: Chrome"), "{why}");
+        assert_eq!(s.p.unavailable_detail(app), None, "the note is read once");
+    }
+    assert!(s.br.cmds("open_tab").is_empty());
+}
+
+#[test]
+fn with_no_extension_attached_the_answer_says_so_instead_of_blaming_the_name() {
+    let rig = Rig::new("alias-none", SitePolicy::allow_all());
+    let p = rig.platform();
+    assert_eq!(cap_as(&p, "Google Chrome", BrowserOp::Tabs).unwrap_err(), ErrorCode::NotFound);
+    let why = p.unavailable_detail("Google Chrome").unwrap();
+    assert!(why.contains("no browser extension is attached"), "{why}");
+}
+
+#[test]
+fn through_the_hub_a_lease_and_tab_operations_work_under_the_name_list_apps_shows() {
+    // the real flow of an agent: list_apps says "Google Chrome", it leases that, then opens a tab in it
+    let s = setup("alias-hub", SitePolicy::allow_all());
+    let platform = Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() };
+    let log = MemoryLog::new();
+    let mut hub = Hub::new(Engine::new(platform, Policy::deny(vec![])), Box::new(SystemClock), Box::new(log.clone()));
+    let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+    let req = |op| Capability::Browser { app: "Google Chrome".into(), op };
+    hub.lease(&sid, "Google Chrome", None).unwrap();
+    let tab = match hub.capability(&sid, &req(BrowserOp::OpenTab { url: "https://x.test/".into() })).expect("not_found here was the bug") { CapResult::Tab(t) => t, o => panic!("{o:?}") };
+    assert_eq!(tab.owner, Some(TabOwner::Created));
+    assert_eq!(s.br.cmds("open_tab").len(), 1);
+    assert!(hub.capability(&sid, &req(BrowserOp::CloseTab { tab: tab.id })).is_ok());
+}
+
+#[test]
+fn a_desktop_operation_on_the_browsers_desktop_name_is_still_the_desktops() {
+    // the alias is for tab and page operations only: the window and menus of `Google Chrome` are not the extension's page, and the
+    // extension answers `unsupported` to an activate or a quit
+    let s = setup("alias-desk", SitePolicy::allow_all());
+    let c = Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() };
+    assert_ne!(c.act("Google Chrome", &Action::Activate).err(), Some(ErrorCode::Unsupported), "an activate is the desktop's, not the extension's");
+    assert!(s.br.cmds("open_tab").is_empty());
+}
