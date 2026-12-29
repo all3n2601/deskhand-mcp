@@ -217,6 +217,22 @@ See [recipes](docs/recipes.md), [replay](docs/replay.md), [eval](docs/eval.md), 
 
 "Checked headless" means a scripted run against a test page, not a real signed-in browser; that has not been done.
 
+## How it compares
+
+A short version; the full tables, with where deskhand is ahead and where it is behind, and a source for every row, are in **[docs/comparison.md](docs/comparison.md)** (read 29 December 2026).
+
+| | deskhand | [Munim](https://github.com/munimtechnologies/munim-computer-use) | [Cua Driver](https://github.com/trycua/cua) | [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) | [Playwright MCP](https://github.com/microsoft/playwright-mcp) |
+| --- | --- | --- | --- | --- | --- |
+| Platforms | macOS signed; Linux, Windows from source | macOS, Windows, Linux | macOS, Windows, Linux | Windows | browser only |
+| Reads through | accessibility tree | accessibility tree, OCR, screenshots | accessibility tree, screenshots | UI Automation tree | accessibility snapshots |
+| Rules per app and site | yes, hot-reloaded file | yes | allow-list manifest | tool lists, control policies | origin lists (not a boundary) |
+| Human approval | yes | yes | no built-in dialog | consent countdown | no |
+| Secrets the model never sees | yes | yes (you type it) | not found in docs | not found in docs | a secrets file (not a boundary) |
+| Verifiable audit log | hash-chained, exportable | call recording | activity events | none by default | session save |
+| Background pointer input | no (app must be in front by default) | yes on macOS | where supported | partly | not applicable |
+
+deskhand is the smaller and the more controllable one; the others are further along in reach and maturity. Read the page before choosing.
+
 ## Numbers
 
 One machine (Apple silicon, macOS 27). Munim Computer Use 0.20.1 was measured on 21 December 2026; deskhand's figures were re-taken on 22 December 2026. Method, raw files and what was not measured are in [docs/benchmark.md](docs/benchmark.md).

@@ -183,3 +183,13 @@ A fourth workflow, run by hand after a release exists: Actions > Publish the Chr
 **Not run:** this workflow and its script have only been tested against a fake API (`scripts/test/chrome-web-store.test.mjs`); nothing has been sent to Google.
 
 **Not carried over from the old pipeline:** the signed "Deskhand Zen Capture" add-on (`deskhand-zen@all3n2601.github.io`) and its `zen-updates.json`. The engine's Firefox extension is a different add-on with a different id (`deskhand-bridge@deskhand.dev`); anyone who installed the old Zen add-on stops receiving updates from this repository's releases.
+
+## Hardening the release pipeline
+
+The signing and publishing secrets (Apple certificate and notary key, Linux GPG key, Windows certificate, AMO keys) are repository secrets, and `publish-mcp.yml` publishes to npm and the MCP registry with an OIDC token. Anyone who can push a `v*` tag, or dispatch a modified copy of a workflow from a branch, can run a job that reads them. Only `publish-chrome-store.yml` and `docs-deploy.yml` sit behind a GitHub environment today ([audit of 29 December 2026](audit-2026-12-29.md), M2). This is repository settings, not code, so it has to be done by an owner:
+
+1. **Settings > Environments**: create `release` (signing and publishing jobs) and `registry` (the npm and MCP registry publish). Require a reviewer other than the person who pushed, and limit deployment to `main` and `v*` tags.
+2. **Move the secrets** from repository scope to those environments (**Environment secrets**), then add `environment: release` (or `registry`) to the jobs in `release.yml`, `prepare-release.yml` and `publish-mcp.yml` that use them. Do both together: a job that names an environment cannot see repository-level secrets you removed, and one that does not name it cannot see the environment's.
+3. **Settings > Rules > Rulesets**: protect `v*` tags (restrict creation and deletion to maintainers; block force pushes).
+4. **Settings > Actions > General**: set the default `GITHUB_TOKEN` permission to read-only, and require approval for workflows from outside collaborators.
+5. After the first release under the new setup, check in the run's log that the secrets are only present in the approved jobs.

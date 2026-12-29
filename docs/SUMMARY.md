@@ -6,6 +6,7 @@
 
 - [Quick start](quickstart.md)
 - [Migrating from deskhand-mcp](migrating-from-deskhand-mcp.md)
+- [Compared with other tools](comparison.md)
 - [Comparing with Munim](vs-munim.md)
 
 # Reference
