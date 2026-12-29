@@ -32,7 +32,7 @@ if (!bin || typeof WebSocket === "undefined") {
 }
 
 const profile = mkdtempSync(join(tmpdir(), "dh-chromium-"));
-const child = spawn(bin, ["--headless", "--no-sandbox", "--disable-gpu", "--window-size=1280,1024", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const child = spawn(bin, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable", "--window-size=1280,1024", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 const cleanup = () => { child.kill(); try { rmSync(profile, { recursive: true, force: true }); } catch {} };
 process.on("exit", cleanup);
 
@@ -129,7 +129,8 @@ for (const [id, why] of [["tx", "a text box"], ["ro", "a read-only password"], [
   if (id === "hid") await evaluate(`document.getElementById("hid").style.display = "block"; document.getElementById("hid").focus(); document.getElementById("hid").style.display = "none"; true`);
   else await focus(id);
   r = await fill(["*.myworkdayjobs.com"]);
-  check(`refused: ${why}`, r.err === "unsupported" && (await val(id)) === "", B(r));
+  // a field hidden after it took focus loses the focus on the next frame: either refusal (nothing typed) is the right answer
+  check(`refused: ${why}`, (r.err === "unsupported" || (id === "hid" && r.err === "not_found")) && (await val(id)) === "", B(r));
 }
 await clean();
 r = await fill(["*.myworkdayjobs.com"]);
@@ -166,9 +167,11 @@ check("a page that wipes what was typed has not taken it, and the answer says so
 // ---- the page agent judges the address itself ----
 for (const [url, why] of [["http://hpe.wd5.myworkdayjobs.com/x", "http, not https"], ["https://hpe.wd5.myworkdayjobs.com:8443/x", "a port that is not the default"], ["https://evil.example/hpe.wd5.myworkdayjobs.com", "the name in the path"], ["https://hpe.wd5.myworkdayjobs.com.evil.example/", "a lookalike host"]]) {
   await visit(url);
+  // the page really is at that address (a browser that upgrades http to https would make this check pass for the wrong reason)
+  const landed = await evaluate("location.href");
   await clean(); await focus("pw");
   r = await fill(["*.myworkdayjobs.com", "hpe.wd5.myworkdayjobs.com"]);
-  check(`refused on ${why}`, r.err === "permission_denied" && (await val("pw")) === "", `${url} ${B(r)}`);
+  check(`refused on ${why}`, landed === url && r.err === "permission_denied" && (await val("pw")) === "", `${url} landed on ${landed} ${B(r)}`);
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : "\nall checks passed");
