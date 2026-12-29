@@ -343,6 +343,11 @@ pub struct Cli {
     pub otel_insecure_remote: bool,
     /// `daemon`: OTLP export interval in seconds (default 10).
     pub otel_interval_secs: Option<u64>,
+    /// `mcp --daemon`: when no daemon answers, start one (`deskhand daemon <daemon_args>`), detached, and attach to it.
+    pub start_daemon: bool,
+    /// What follows a literal `--` on the command line: the flags of the daemon `--start-daemon` starts. They are the person's, written
+    /// where the MCP client is configured; a daemon that is already running keeps the rules it was started with.
+    pub daemon_args: Vec<String>,
     // ---- end r7.8 observability ----
 }
 
@@ -412,7 +417,7 @@ USAGE:
   deskhand plugin call <plugin> <tool> [json-args] --daemon
   deskhand browser install --browser chrome|chromium|firefox|zen [--extension-id ID] [--dir D] [--host-dir D]
   deskhand browser uninstall --browser chrome|chromium|firefox|zen [--dir D]
-  deskhand mcp [--daemon | --socket <path>] [--allow a,b] [--deny a,b] [--clipboard read|write|both]
+  deskhand mcp [--daemon | --socket <path>] [--start-daemon [-- <deskhand daemon flags>]] [--allow a,b] [--deny a,b] [--clipboard read|write|both]
                [--risky deny] [--max-actions-per-minute N] [--max-read-bytes-per-minute N] [--max-focus-steals N]
                [--taint-guard off|warn|enforce [--taint-trust a,b] [--taint-untrusted a,b]]
                [--shadow-risky deny] [--shadow-taint enforce] [--shadow-allow a,b] [--shadow-deny a,b]
@@ -631,7 +636,13 @@ fn list(v: &str) -> Vec<String> {
 /// How an error about a watched policy file begins: `main` prints it alone, without the usage text (the command line was fine).
 pub const POLICY_FILE_REFUSED: &str = "the policy file cannot be used: ";
 
-pub fn parse(args: &[String]) -> Result<Cli, String> {
+pub fn parse(all_args: &[String]) -> Result<Cli, String> {
+    // everything after a literal `--` is for the daemon `--start-daemon` starts, not for this command
+    let (args, daemon_args): (&[String], Vec<String>) = match all_args.iter().position(|a| a == "--") {
+        Some(i) => (&all_args[..i], all_args[i + 1..].to_vec()),
+        None => (all_args, vec![]),
+    };
+    let mut start_daemon = false;
     let mut json = false;
     let mut metrics = false;
     let mut fix = false;
@@ -872,6 +883,7 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
             "--follow" => follow = true,
             "--verify" => verify = true,
             "--daemon" => daemon = true,
+            "--start-daemon" => start_daemon = true,
             "--fake" => fake = true,
             "--socket" => socket = Some(it.next().ok_or("--socket needs a value")?.clone()),
             "--role" => role = Some(it.next().ok_or("--role needs a value")?.clone()),
@@ -1300,7 +1312,22 @@ pub fn parse(args: &[String]) -> Result<Cli, String> {
     if evalopts.real_apps && evalopts.llm {
         return Err("--real-apps and --llm are two suites: run them one at a time".into());
     }
-    let cli = Cli { command, evalopts, json, metrics, allow, deny, socket, daemon, fake, audit, audit_max_bytes, audit_keep, record, follow, verify, kinds, count, for_secs, duration_secs, schedule_dir, trigger_dir, traces, browser_bridge, browser, extension_ids, dir, bridge, bridge_hosts, host_dir, allow_sites, deny_sites, upload_dirs, allow_all_sites, allow_private_network, plugins, grants, self_heal, no_self_heal, focus_settle_ms, restore_focus, no_restore_focus, no_indicator, clipboard, risky, budgets, foreground: foreground.unwrap_or_default(), full, taint, shadow, shadow_report, secrets_file, secret_binds, ask, approval_ttl_ms, approver_prompt, approver_auth, approver_notify, elicit_approvals, export_format, from_seq, to_seq, since, until, proof, allow_broken, force, policy_file, policy_flags, capabilities, policy_version, policy_hash, no_policy_reload, yes, params, trust_project_recipes, allow_quit, allow_risky, return_state, recipe_dirs, recipe_name, recipe_app, keep_ids, out, include_text, dry_run, stop_on_diverge, speed, html, live, allow_coordinates, once, interval_secs, otel_endpoint, otel_insecure_remote, otel_interval_secs };
+    let cli = Cli { command, evalopts, json, metrics, allow, deny, socket, daemon, fake, audit, audit_max_bytes, audit_keep, record, follow, verify, kinds, count, for_secs, duration_secs, schedule_dir, trigger_dir, traces, browser_bridge, browser, extension_ids, dir, bridge, bridge_hosts, host_dir, allow_sites, deny_sites, upload_dirs, allow_all_sites, allow_private_network, plugins, grants, self_heal, no_self_heal, focus_settle_ms, restore_focus, no_restore_focus, no_indicator, clipboard, risky, budgets, foreground: foreground.unwrap_or_default(), full, taint, shadow, shadow_report, secrets_file, secret_binds, ask, approval_ttl_ms, approver_prompt, approver_auth, approver_notify, elicit_approvals, export_format, from_seq, to_seq, since, until, proof, allow_broken, force, policy_file, policy_flags, capabilities, policy_version, policy_hash, no_policy_reload, yes, params, trust_project_recipes, allow_quit, allow_risky, return_state, recipe_dirs, recipe_name, recipe_app, keep_ids, out, include_text, dry_run, stop_on_diverge, speed, html, live, allow_coordinates, once, interval_secs, otel_endpoint, otel_insecure_remote, otel_interval_secs, start_daemon, daemon_args };
+    if cli.start_daemon && !(cli.command == Command::Mcp && cli.remote()) {
+        return Err("--start-daemon belongs to `deskhand mcp --daemon` (or --socket): it starts the daemon that command attaches to".into());
+    }
+    if !cli.daemon_args.is_empty() {
+        if !cli.start_daemon { return Err("flags after `--` are for the daemon `--start-daemon` starts: add --start-daemon, or start `deskhand daemon` yourself".into()); }
+        // they must be a daemon's flags, and the same socket as the one this command attaches to
+        let mut as_daemon = vec!["daemon".to_string()];
+        as_daemon.extend(cli.daemon_args.iter().cloned());
+        match parse(&as_daemon) {
+            Ok(d) if d.command == Command::Daemon && d.socket.is_none() && !d.daemon && !d.start_daemon => {}
+            Ok(d) if d.socket.is_some() => return Err("put --socket before the `--`: the daemon that is started listens where this command attaches".into()),
+            Ok(_) => return Err("after `--` only `deskhand daemon` flags are allowed".into()),
+            Err(e) => return Err(format!("the flags after `--` are not a valid `deskhand daemon` command line: {e}")),
+        }
+    }
     if cli.remote() && (cli.allow.is_some() || !cli.deny.is_empty() || !cli.ask.is_empty() || cli.policy_file.is_some() || cli.approval_ttl_ms.is_some()) && cli.command != Command::Daemon {
         return Err("policy is set by the daemon: pass --allow/--deny/--ask/--policy-file to `deskhand daemon`".into());
     }
@@ -2103,5 +2130,39 @@ mod tests {
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
+    }
+
+    // ---- --start-daemon ----
+    #[test]
+    fn start_daemon_takes_the_daemons_flags_after_a_double_dash() {
+        let c = p("mcp --daemon --start-daemon -- --browser-bridge --allow Chrome").unwrap();
+        assert!(c.start_daemon && c.daemon);
+        assert_eq!(c.daemon_args, ["--browser-bridge", "--allow", "Chrome"]);
+        // the daemon's rules are written where the person configures the client, and are the daemon's: a client flag would not be
+        assert!(p("mcp --daemon --start-daemon -- --risky deny --foreground ask --secret-bind d=Chrome").is_ok());
+        assert!(p("mcp --daemon --allow Chrome").unwrap_err().contains("daemon"), "unchanged: a client cannot set policy");
+        // an argument with spaces stays one argument
+        let a: Vec<String> = ["mcp", "--daemon", "--start-daemon", "--", "--allow", "Google Chrome,Zen"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(parse(&a).unwrap().daemon_args, ["--allow", "Google Chrome,Zen"]);
+        // with nothing after the `--` it starts a daemon with no flags
+        assert!(p("mcp --daemon --start-daemon").unwrap().daemon_args.is_empty());
+    }
+
+    #[test]
+    fn start_daemon_is_for_an_mcp_that_attaches() {
+        for line in ["mcp --start-daemon", "daemon --start-daemon", "tree TextEdit --daemon --start-daemon"] {
+            assert!(p(line).unwrap_err().contains("--start-daemon"), "{line}");
+        }
+        assert!(p("mcp --socket /tmp/x.sock --start-daemon").is_ok(), "an explicit socket attaches too");
+    }
+
+    #[test]
+    fn flags_after_the_double_dash_need_start_daemon_and_must_be_a_daemons() {
+        assert!(p("mcp --daemon -- --fake").unwrap_err().contains("--start-daemon"));
+        assert!(p("mcp --daemon --start-daemon -- --no-such-flag").unwrap_err().contains("valid `deskhand daemon`"));
+        // the daemon listens where this command attaches: a second socket would never be found
+        assert!(p("mcp --daemon --start-daemon -- --socket /tmp/other.sock").unwrap_err().contains("before the `--`"));
+        assert!(p("mcp --daemon --start-daemon -- --daemon").unwrap_err().contains("only `deskhand daemon` flags"));
+        assert!(p("mcp --daemon --start-daemon -- --start-daemon").is_err(), "a daemon does not start a daemon");
     }
 }

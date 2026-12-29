@@ -1,5 +1,6 @@
 mod approvals;
 mod auditcmd;
+mod autostart;
 mod leasecmd;
 mod policycmd;
 mod args;
@@ -535,7 +536,7 @@ fn main() -> ExitCode {
         let stdout = std::io::stdout().lock();
         let r = if cli.remote() {
             let sock = socket_path(&cli);
-            match Client::connect_named(&sock, "mcp") {
+            match autostart::connect_or_start(&cli, &sock) {
                 Ok(mut c) => {
                     let mode = if cli.elicit_approvals {
                         match c.session_id() {
@@ -547,7 +548,7 @@ fn main() -> ExitCode {
                     };
                     serve_stdio_eliciting(&mut c, std::io::stdin(), stdout, mode).map_err(|e| e.to_string())
                 }
-                Err(code) => Err(deskhand_rpc::unreachable_message(code, &sock)),
+                Err(e) => Err(e),
             }
         } else {
             // in-process elicitation decides on the record or not at all: `parse` refuses it without --audit
