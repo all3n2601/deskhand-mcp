@@ -1539,6 +1539,31 @@
     return { ok: out };
   }
 
+  // A secret the daemon holds, typed into the password field that has focus. The daemon judged the address before sending it; this
+  // judges it again from the page's own `location`, in the same step as the write, so a page that moved in between gets nothing.
+  // Only here: the tab's own document (never a frame), `https` on the default port, a host one of `sites` names, and a focused
+  // <input type=password> that is in plain view and not read-only. The value is written the way a person's typing leaves it (replacing
+  // what the field held), and the answer says whether the page kept it, never what it holds.
+  const SITE_PATTERN = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+  const siteListed = (sites, host) => sites.some((p) => (p.startsWith("*.") ? host.length > p.length - 2 && host.endsWith(p.slice(1)) : host === p));
+  async function secretFill(value, sites) {
+    if (window !== window.top) return { err: "unsupported" };
+    if (typeof value !== "string" || value === "" || value.length > 1000) return { err: "invalid_input" };
+    if (!Array.isArray(sites) || sites.length === 0 || sites.length > 50 || !sites.every((p) => typeof p === "string" && p.length <= 253 && SITE_PATTERN.test(p) && !/^[\d.]+$/.test(p.replace(/^\*\./, "")))) return { err: "invalid_input" };
+    if (location.protocol !== "https:" || location.port !== "" || !siteListed(sites, location.hostname)) return { err: "permission_denied" };
+    const el = activeLeaf();
+    if (!el || el === document.body || el === document.documentElement) return { err: "not_found" }; // nothing has focus
+    if (opaqueFocus(el) || el.ownerDocument !== document) return { err: "unsupported" };
+    if (el.tagName !== "INPUT" || (el.getAttribute("type") || "").toLowerCase() !== "password") return { err: "unsupported" };
+    if (locked(el) || isHidden(el) || el.getClientRects().length === 0) return { err: "unsupported" };
+    typed.add(el); // from here the field counts as holding a secret: no read of the page returns what it holds
+    writeValue(el, value);
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertReplacementText" }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    await sleep(SETTLE_MS);
+    return { ok: { kept: el.isConnected && el.value === value } };
+  }
+
   // ---- CAPTCHA / bot-wall detection (R6.11, read-only: never solve or interact) ----
   const MAX_CHALLENGES = 20;
   const GENERIC_CHALLENGE_PROMPT = /^(please\s+)?(verify(\s+that)?\s+you\s+are(\s+a)?\s+human|prove\s+you\s+are(\s+a)?\s+human|i['’]?m\s+not\s+a\s+robot|i\s+am\s+not\s+a\s+robot|human\s+verification|are\s+you(\s+a)?\s+(robot|human)\??|security\s+check\s*[:!\-]|complete(\s+the)?\s+(security\s+check|captcha)|enter(\s+the)?\s+captcha(\s+code)?|press\s+(&|and)\s+hold\b|slide\s+to\s+verify|captcha(\s+(code|text|answer))?\s*[:*]?)$/i;
@@ -2421,6 +2446,7 @@
       case "real_read": return realRead(cmd);
       case "file_mark": return fileMark(String(cmd.el), Number(cmd.count), cmd.token);
       case "file_done": return fileDone();
+      case "secret": return secretFill(cmd.text, cmd.sites);
       case "cred_describe": return credDescribe(cmd.els);
       case "cred_fill": return credFill(cmd.entries);
       case "watch": return watch(cmd.on === true);

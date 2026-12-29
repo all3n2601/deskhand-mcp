@@ -27,7 +27,7 @@ fn engine_without_sign<P: deskhand_core::Platform>(platform: P, cli: &Cli) -> En
         .with_taint(cli.taint.clone())
         .with_shadow(cli.shadow.clone())
         // ---- r4.5 secrets: the keychain is the source only when no file was given, and only on macOS
-        .with_secrets(deskhand_core::Secrets::configured(cli.secrets_file.as_deref(), cli.secret_binds.clone(), cfg!(target_os = "macos")))
+        .with_secrets(deskhand_core::Secrets::configured(cli.secrets_file.as_deref(), cli.secret_binds.clone(), cfg!(target_os = "macos")).with_sites(cli.secret_site_binds.clone()))
         .with_policy_note(cli.policy_note()) // R4.1: what `doctor` says about the policy file
         .with_protected_files(cli.policy_file.as_deref()) // R4.1: the agent may not open the file its rules come from
         // nor deskhand's other own files: the secrets file, the audit log (its rotated files and lock too) and the recording folder

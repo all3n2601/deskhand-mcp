@@ -2720,6 +2720,8 @@ impl<P: Platform> Engine<P> {
         let secret = self.loaded_secret(app, name)?;
         let n = secret.char_count();
         let result = self.platform.type_secret(app, &secret);
+        // a browser says in words why a secret was not typed into a page (not bound to its site, not a password field)
+        if result.is_err() && self.last_detail.is_none() { self.last_detail = self.platform.unavailable_detail(app); }
         let sealed = result.map(|o| seal_outcome(app, name, n, o, &secret));
         drop(secret);
         sealed

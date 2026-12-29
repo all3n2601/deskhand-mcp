@@ -306,6 +306,8 @@ impl HubActJob {
         // R4.9: a backend may keep why a call failed per thread: ask here, on the thread that made the call, and carry the answer
         let detail = match &result {
             Err(ErrorCode::Unavailable | ErrorCode::NotFound) => src.unavailable_detail(app),
+            // a browser says in words why a secret was not typed into a page (not bound to its site, not a password field)
+            Err(ErrorCode::PolicyBlocked | ErrorCode::Unsupported | ErrorCode::VerifyFailed) if matches!(action, Action::TypeSecret { .. }) => src.unavailable_detail(app),
             _ => None,
         };
         ActRan { result, ms: t0.elapsed().as_millis() as u64, unlocked: true, detail, bring }

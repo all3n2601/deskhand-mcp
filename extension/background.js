@@ -24,7 +24,7 @@ const letGo = (id) => letGoCount.set(id, (letGoCount.get(id) ?? 0) + 1);
 const letGoOf = (id) => letGoCount.get(id) ?? 0;
 // Commands that change a page or ask for a credential. (Reads of a tab the daemon was never given are allowed, as before; the debugger
 // commands and the tab commands already check `owned`.)
-const WRITES = new Set(["click", "append", "set", "hover", "key", "key_probe", "type", "focus", "scroll", "dropdown", "credentials"]);
+const WRITES = new Set(["click", "append", "set", "hover", "key", "key_probe", "type", "secret", "focus", "scroll", "dropdown", "credentials"]);
 let watching = false;
 const watched = new Set(); // tabs the page agent was told to watch: `watch: false` must reach each of them, not only the one in front
 
@@ -1318,7 +1318,7 @@ async function closeOrphanPrompts() {
 }
 void closeOrphanPrompts();
 
-const SENDS_INPUT = new Set(["click", "key", "type", "set", "append"]);
+const SENDS_INPUT = new Set(["click", "key", "type", "secret", "set", "append"]);
 
 async function onCommand(msg, from = port) {
   if (msg.type === "ready") return;
@@ -1369,7 +1369,7 @@ async function onCommand(msg, from = port) {
       const r = await unlessDialog(msg.tab, () => inPage(msg.tab, msg));
       return reply(id, r.err ? { err: r.err } : { ok: r.ok });
     }
-    if (["snapshot", "text", "form", "frames", "at", "wait_selector", "click", "append", "set", "hover", "key", "key_probe", "type", "focus", "scroll"].includes(cmd)) {
+    if (["snapshot", "text", "form", "frames", "at", "wait_selector", "click", "append", "set", "hover", "key", "key_probe", "type", "secret", "focus", "scroll"].includes(cmd)) {
       const r = await unlessDialog(msg.tab, () => inPage(msg.tab, msg));
       // a click, key, text, value or append during which a dialog (alert, confirm, prompt) opened: most likely its own handler's, so it took effect,
       // the page is held behind the dialog, and nothing could be read back. Not a refusal; the answer says so, and that it is not known (below)

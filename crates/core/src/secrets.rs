@@ -16,19 +16,28 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// A secret value. `Debug` and `Display` print `<secret>`. `Drop` overwrites the bytes.
 pub struct Secret {
     bytes: Vec<u8>,
+    /// The web sites it may be typed into (`--secret-bind-site`): not secret, and empty for a secret bound to none. Only a browser page
+    /// reads it; a desktop app is judged by the app binding alone.
+    sites: Vec<String>,
 }
 
 impl Secret {
-    pub fn new(s: &str) -> Self { Self { bytes: s.as_bytes().to_vec() } }
+    pub fn new(s: &str) -> Self { Self { bytes: s.as_bytes().to_vec(), sites: vec![] } }
 
-    fn from_string(s: String) -> Self { Self { bytes: s.into_bytes() } }
+    fn from_string(s: String) -> Self { Self { bytes: s.into_bytes(), sites: vec![] } }
+
+    /// The same value, allowed into these web sites (patterns as `valid_site_pattern` takes them).
+    pub fn with_sites(mut self, sites: Vec<String>) -> Self { self.sites = sites; self }
+
+    /// The web sites this secret may be typed into: exact hosts and `*.suffix` patterns. Not secret.
+    pub fn sites(&self) -> &[String] { &self.sites }
 
     pub fn char_count(&self) -> usize { self.as_str().chars().count() }
 
     /// The value, for the platform that types it. Do not put this in a log, an error or an outcome.
     pub fn as_str(&self) -> &str { std::str::from_utf8(&self.bytes).unwrap_or("") }
 
-    pub(crate) fn duplicate(&self) -> Self { Self { bytes: self.bytes.clone() } }
+    pub(crate) fn duplicate(&self) -> Self { Self { bytes: self.bytes.clone(), sites: self.sites.clone() } }
 
     pub(crate) fn appears_in(&self, hay: &str) -> bool {
         let s = self.as_str();
@@ -78,6 +87,34 @@ fn wipe_bytes(bytes: &mut [u8]) {
 pub fn valid_secret_name(name: &str) -> bool {
     let b = name.as_bytes();
     (1..=64).contains(&b.len()) && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+/// A web site a secret may be bound to (`--secret-bind-site`): a host name (`login.example.com`) or every host under a domain
+/// (`*.example.com`, which is not `example.com` itself). Lower-case ASCII (an international name is written in its `xn--` form), at
+/// least two labels after the `*.`, no port, no path, no IP address, never a bare `*` or a wildcard anywhere else.
+pub fn valid_site_pattern(p: &str) -> bool {
+    let host = p.strip_prefix("*.").unwrap_or(p);
+    let labels: Vec<&str> = host.split('.').collect();
+    p.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|l| (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+        && !labels.last().is_some_and(|t| t.bytes().all(|b| b.is_ascii_digit())) // `10.0.0.1` and `1.2.3.4` are addresses, not sites
+}
+
+/// Whether `host` (lower-case, as `secret_site_host` gives it) is one of the `patterns`.
+pub fn site_allows(patterns: &[String], host: &str) -> bool {
+    patterns.iter().any(|p| match p.strip_prefix("*.") {
+        Some(base) => host.len() > base.len() + 1 && host.ends_with(base) && host.as_bytes()[host.len() - base.len() - 1] == b'.',
+        None => host == p,
+    })
+}
+
+/// The host of an address a secret may go to: `https` only, on the default port, with no user name, and a name (not an address) for a host.
+pub fn secret_site_host(url: &str) -> Option<String> {
+    let authority = url.strip_prefix("https://")?.split(['/', '\\', '?', '#']).next()?;
+    if authority.contains(['@', ':', '[']) { return None; }
+    let host = crate::sites::host_of(url)?;
+    valid_site_pattern(&host).then_some(host)
 }
 
 /// The argv of `security find-generic-password`, without the program name. `None` when `name` is not a
@@ -142,6 +179,8 @@ pub fn vault_mode_ok(mode: u32, owner: u32, current: u32) -> bool {
 /// Where values come from. Bindings are separate: a dry run reads them and not the values.
 pub struct Secrets {
     bindings: HashMap<String, Vec<String>>,
+    /// Per secret, the web sites a browser page may receive it at (`--secret-bind-site`); a secret with none is never typed into a page.
+    sites: HashMap<String, Vec<String>>,
     memory: HashMap<String, Secret>,
     file: Option<PathBuf>,
     keychain: bool,
@@ -150,7 +189,7 @@ pub struct Secrets {
 }
 
 impl Secrets {
-    pub fn none() -> Self { Self { bindings: HashMap::new(), memory: HashMap::new(), file: None, keychain: false, loads: AtomicU32::new(0) } }
+    pub fn none() -> Self { Self { bindings: HashMap::new(), sites: HashMap::new(), memory: HashMap::new(), file: None, keychain: false, loads: AtomicU32::new(0) } }
 
     /// Test and injected values. No file, no keychain.
     pub fn memory(bindings: Vec<(String, Vec<String>)>, values: Vec<(String, String)>) -> Self {
@@ -170,6 +209,12 @@ impl Secrets {
         s
     }
 
+    /// The web sites each named secret may be typed into (patterns `valid_site_pattern` accepts; others are dropped).
+    pub fn with_sites(mut self, sites: Vec<(String, Vec<String>)>) -> Self {
+        for (n, list) in sites { self.sites.insert(n, list.into_iter().filter(|p| valid_site_pattern(p)).collect()); }
+        self
+    }
+
     pub fn loads(&self) -> u32 { self.loads.load(Ordering::Relaxed) }
 
     pub(crate) fn bound_apps(&self, name: &str) -> Option<&[String]> {
@@ -177,6 +222,10 @@ impl Secrets {
     }
 
     pub(crate) fn load(&self, name: &str) -> Result<Secret, ErrorCode> {
+        self.load_value(name).map(|s| s.with_sites(self.sites.get(name).cloned().unwrap_or_default()))
+    }
+
+    fn load_value(&self, name: &str) -> Result<Secret, ErrorCode> {
         if let Some(s) = self.memory.get(name) {
             self.loads.fetch_add(1, Ordering::Relaxed);
             return Ok(s.duplicate());
@@ -357,7 +406,7 @@ fn read_keychain(name: &str) -> Result<Secret, ErrorCode> {
         wipe_bytes(&mut stdout);
         return Err(ErrorCode::InvalidInput);
     }
-    Ok(Secret { bytes: stdout })
+    Ok(Secret { bytes: stdout, sites: vec![] })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -365,6 +414,41 @@ fn read_keychain(_name: &str) -> Result<Secret, ErrorCode> { Err(ErrorCode::Unsu
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn site_patterns_are_names_never_addresses_or_wildcards_in_the_wrong_place() {
+        for ok in ["example.com", "login.example.com", "*.myworkdayjobs.com", "a-b.c-d.example.org", "xn--bcher-kva.example"] { assert!(valid_site_pattern(ok), "{ok}"); }
+        for bad in ["", "*", "*.com", "com", "*.*.example.com", "a.*.example.com", "Example.com", "example.com:443", "example.com/path", "https://example.com", "1.2.3.4", "*.1.2", "-a.example.com", "a-.example.com", "a..example.com", ".example.com", "example.com.", "exa mple.com", "[::1]"] { assert!(!valid_site_pattern(bad), "{bad:?}"); }
+    }
+
+    #[test]
+    fn a_wildcard_site_is_every_host_under_the_domain_and_not_the_domain_or_a_lookalike() {
+        let w = vec!["*.myworkdayjobs.com".to_string()];
+        assert!(site_allows(&w, "hpe.wd5.myworkdayjobs.com") && site_allows(&w, "a.myworkdayjobs.com"));
+        for no in ["myworkdayjobs.com", "evilmyworkdayjobs.com", "myworkdayjobs.com.evil.example", "x.myworkdayjobs.com.evil.example", ".myworkdayjobs.com", ""] { assert!(!site_allows(&w, no), "{no:?}"); }
+        let exact = vec!["login.example.com".to_string()];
+        assert!(site_allows(&exact, "login.example.com") && !site_allows(&exact, "a.login.example.com") && !site_allows(&exact, "example.com"));
+        assert!(!site_allows(&[], "login.example.com"));
+    }
+
+    #[test]
+    fn only_a_plain_https_address_names_a_site_a_secret_may_go_to() {
+        assert_eq!(secret_site_host("https://Login.Example.com/a?b#c").as_deref(), Some("login.example.com"));
+        assert_eq!(secret_site_host("https://login.example.com").as_deref(), Some("login.example.com"));
+        // a backslash ends the host as a browser reads it: this address is evil.example's, whatever follows
+        assert_eq!(secret_site_host("https://evil.example\\@login.example.com/").as_deref(), Some("evil.example"));
+        for no in ["http://login.example.com/", "https://login.example.com:8443/", "https://login.example.com:443/", "https://user@login.example.com/", "https://login.example.com@evil.example/", "https://[::1]/", "https://127.0.0.1/", "https://localhost/", "ftp://login.example.com/", "login.example.com", "HTTPS://login.example.com/", "https://login.example.com./x/\u{0}"] {
+            assert!(secret_site_host(no).is_none(), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_loaded_secret_carries_the_sites_it_is_bound_to_and_nothing_else_does() {
+        let s = Secrets::memory(vec![("v".into(), vec!["Chrome".into()]), ("w".into(), vec!["Chrome".into()])], vec![("v".into(), "x".into()), ("w".into(), "y".into())])
+            .with_sites(vec![("v".into(), vec!["*.example.com".into(), "not a site".into()])]);
+        assert_eq!(s.load("v").unwrap().sites(), ["*.example.com".to_string()]);
+        assert!(s.load("w").unwrap().sites().is_empty());
+    }
     use super::*;
     use crate::{Engine, ErrorCode, FakePlatform, Hub, ManualClock, MemoryLog, PlanVerdict, Platform, Policy};
 

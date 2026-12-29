@@ -174,7 +174,7 @@ impl Browser {
         let err = |c: &str| json!({"id": id, "err": c});
         let landed = |t: &FakeTab| json!({"id": id, "ok": {"tab": t.id, "url": t.url, "title": t.title, "loading": false}});
         match v["cmd"].as_str().unwrap_or("") {
-            "click" | "key" | "type" | "set" | "append" if *self.input_opens_dialog.lock().unwrap() => json!({"id": id, "ok": {"dialog": true}}),
+            "click" | "key" | "type" | "secret" | "set" | "append" if *self.input_opens_dialog.lock().unwrap() => json!({"id": id, "ok": {"dialog": true}}),
             "tabs" => json!({"id": id, "ok": self.tabs.lock().unwrap().iter().map(|t| json!({"tab": t.id, "title": t.title, "url": t.url, "active": t.active, "showing": t.active})).collect::<Vec<_>>()}),
             "snapshot" => match self.tabs.lock().unwrap().iter().find(|t| t.id == tab) {
                 Some(t) => {
@@ -289,6 +289,9 @@ impl Browser {
             "set" => self.set_reply.lock().unwrap().clone().map(|r| json!({"id": id, "ok": r})).unwrap_or_else(|| {
                 json!({"id": id, "ok": {"before": "old", "after": v["value"], "verified": true, "kind": "text"}})
             }),
+            "secret" if self.set_err.lock().unwrap().is_some() => err(&self.set_err.lock().unwrap().clone().unwrap()),
+            // the page agent answers only whether the page kept the value, never what it holds
+            "secret" => self.set_reply.lock().unwrap().clone().map(|r| json!({"id": id, "ok": r})).unwrap_or_else(|| json!({"id": id, "ok": {"kept": true}})),
             "type" if self.set_err.lock().unwrap().is_some() => err(&self.set_err.lock().unwrap().clone().unwrap()),
             "type" => self.set_reply.lock().unwrap().clone().map(|r| json!({"id": id, "ok": r})).unwrap_or_else(|| {
                 json!({"id": id, "ok": {"before": "Ad", "after": format!("Ad{}", v["text"].as_str().unwrap_or("")), "verified": true}})
@@ -3125,4 +3128,99 @@ fn an_allow_list_naming_the_desktop_browser_admits_its_page_operations_but_not_t
     let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
     assert!(hub.capability(&sid, &tabs("Chrome")).is_ok());
     assert_eq!(hub.capability(&sid, &tabs("Google Chrome")).unwrap_err(), ErrorCode::PolicyBlocked, "allow Chrome does not admit the desktop's Google Chrome");
+}
+
+// ---------------------------------------------------------------- a stored secret typed into a web password field
+
+const PW: &str = "Correct-Horse-9!";
+fn secret_for(sites: &[&str]) -> deskhand_core::Secret { deskhand_core::Secret::new(PW).with_sites(sites.iter().map(|s| s.to_string()).collect()) }
+fn typed_secrets(s: &Setup) -> Vec<Value> { s.br.cmds("secret") }
+
+#[test]
+fn a_secret_bound_to_the_pages_site_is_typed_into_the_sessions_own_tab_and_nothing_comes_back() {
+    let s = setup("secret-ok", SitePolicy::allow_all());
+    open(&s.p, "https://hpe.wd5.myworkdayjobs.com/en-US/apply").unwrap();
+    let tab = s.br.tabs.lock().unwrap().last().unwrap().id;
+    for sites in [&["*.myworkdayjobs.com"][..], &["hpe.wd5.myworkdayjobs.com"][..]] {
+        let o = s.p.type_secret("Chrome", &secret_for(sites)).unwrap();
+        assert_eq!((o.summary.as_str(), o.verified), ("not read back", false), "{sites:?}");
+        assert!(!format!("{o:?}").contains(PW), "the outcome holds the value");
+    }
+    let sent = typed_secrets(&s);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["tab"], tab);
+    assert_eq!(sent[0]["expect_url"], "https://hpe.wd5.myworkdayjobs.com/en-US/apply", "the page agent holds the page to the address that was judged");
+    assert_eq!(sent[0]["sites"], json!(["*.myworkdayjobs.com"]), "and judges the host itself against the same sites");
+}
+
+#[test]
+fn a_secret_is_not_typed_where_its_binding_does_not_reach_and_nothing_is_sent() {
+    let s = setup("secret-refused", SitePolicy::allow_all());
+    for (url, sites, why) in [
+        ("https://evil.example/hpe.wd5.myworkdayjobs.com", &["*.myworkdayjobs.com"][..], "another host with the name in the path"),
+        ("https://hpe.wd5.myworkdayjobs.com.evil.example/", &["*.myworkdayjobs.com"][..], "a lookalike host"),
+        ("https://myworkdayjobs.com/", &["*.myworkdayjobs.com"][..], "the bare domain a wildcard does not name"),
+        ("http://hpe.wd5.myworkdayjobs.com/", &["*.myworkdayjobs.com"][..], "http"),
+        ("https://hpe.wd5.myworkdayjobs.com:8443/", &["*.myworkdayjobs.com"][..], "a port that is not the default"),
+        ("https://hpe.wd5.myworkdayjobs.com/", &[][..], "a secret bound to no site"),
+    ] {
+        open(&s.p, url).unwrap();
+        assert_eq!(s.p.type_secret("Chrome", &secret_for(sites)).unwrap_err(), ErrorCode::PolicyBlocked, "{why}");
+        let detail = s.p.unavailable_detail("Chrome").unwrap_or_default();
+        assert!(detail.contains("Nothing was typed") && !detail.contains(PW), "{why}: {detail}");
+    }
+    assert!(typed_secrets(&s).is_empty(), "no command reached the page for any of them");
+}
+
+#[test]
+fn a_secret_is_never_typed_into_a_tab_the_session_did_not_choose_or_take() {
+    let s = setup("secret-tab", SitePolicy::allow_all());
+    // the person's active tab, never chosen by the session: refused before anything is judged about the field
+    assert_eq!(s.p.type_secret("Chrome", &secret_for(&["a.test"])).unwrap_err(), ErrorCode::NotFound);
+    assert!(s.p.unavailable_detail("Chrome").unwrap_or_default().contains("browser_open_tab"));
+    // chosen but not taken (shown/read only): a write to it needs the take
+    cap(&s.p, BrowserOp::SelectTab { tab: s.mine, show: false }).unwrap();
+    assert!(s.p.type_secret("Chrome", &secret_for(&["a.test"])).is_ok(), "taken with select_tab, a.test is bound: typed");
+    assert_eq!(typed_secrets(&s).len(), 1);
+}
+
+#[test]
+fn a_page_that_did_not_keep_the_value_is_verify_failed_and_a_refusal_from_the_page_agent_is_passed_on() {
+    let s = setup("secret-kept", SitePolicy::allow_all());
+    open(&s.p, "https://hpe.wd5.myworkdayjobs.com/").unwrap();
+    *s.br.set_reply.lock().unwrap() = Some(json!({"kept": false}));
+    assert_eq!(s.p.type_secret("Chrome", &secret_for(&["*.myworkdayjobs.com"])).unwrap_err(), ErrorCode::VerifyFailed);
+    *s.br.set_reply.lock().unwrap() = None;
+    for code in ["unsupported", "permission_denied", "not_found"] {
+        *s.br.set_err.lock().unwrap() = Some(code.into());
+        let want = ErrorCode::from_code(code).unwrap();
+        assert_eq!(s.p.type_secret("Chrome", &secret_for(&["*.myworkdayjobs.com"])).unwrap_err(), want, "{code}");
+    }
+}
+
+#[test]
+fn through_the_engine_the_app_binding_and_the_site_binding_both_have_to_allow_it_and_the_value_stays_out_of_every_answer() {
+    let s = setup("secret-engine", SitePolicy::allow_all());
+    let platform = Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() };
+    let secrets = deskhand_core::Secrets::memory(vec![("default".into(), vec!["Google Chrome".into()])], vec![("default".into(), PW.into()), ("nosite".into(), PW.into())])
+        .with_sites(vec![("default".into(), vec!["*.myworkdayjobs.com".into()])]);
+    let mut hub = Hub::new(Engine::new(platform, Policy::deny(vec![])).with_secrets(secrets), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+    hub.lease(&sid, "Google Chrome", None).unwrap();
+    // the session has to have the tab: open it as this session does
+    let opened = hub.capability(&sid, &Capability::Browser { app: "Chrome".into(), op: BrowserOp::OpenTab { url: "https://hpe.wd5.myworkdayjobs.com/apply".into() } }).unwrap();
+    assert!(matches!(opened, CapResult::Tab(_)));
+    let ok = hub.act(&sid, "Google Chrome", &Action::TypeSecret { name: "default".into() }).unwrap();
+    assert_eq!(ok.summary, "typed secret default (16 characters) into Google Chrome; not read back");
+    assert!(!format!("{ok:?}").contains(PW));
+    // bound to the app but to no site: never into a page, and the error says what to pass
+    let secrets_nosite = deskhand_core::Secrets::memory(vec![("nosite".into(), vec!["Google Chrome".into()])], vec![("nosite".into(), PW.into())]);
+    let platform = Composite { inner: FakePlatform::new("Google Chrome"), browser: s.rig.platform() };
+    let mut hub = Hub::new(Engine::new(platform, Policy::deny(vec![])).with_secrets(secrets_nosite), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let sid = hub.open_session("agent", Policy::deny(vec![])).unwrap();
+    hub.lease(&sid, "Google Chrome", None).unwrap();
+    hub.capability(&sid, &Capability::Browser { app: "Chrome".into(), op: BrowserOp::OpenTab { url: "https://hpe.wd5.myworkdayjobs.com/apply".into() } }).unwrap();
+    let before = typed_secrets(&s).len();
+    assert_eq!(hub.act(&sid, "Google Chrome", &Action::TypeSecret { name: "nosite".into() }).unwrap_err(), ErrorCode::PolicyBlocked);
+    assert_eq!(typed_secrets(&s).len(), before, "nothing was sent for it");
 }
