@@ -589,7 +589,11 @@ impl<P: Platform> Hub<P> {
         let all = self.leases_list(app);
         let Some(sid) = sid else { return all };
         let mut seen: HashMap<String, bool> = HashMap::new();
-        all.into_iter().filter(|v| *seen.entry(v.app.clone()).or_insert_with(|| self.may_see_leases(sid, &v.app))).collect()
+        // a session that may not read the app still sees its own lease on it (it holds it), without the window titles
+        all.into_iter().filter_map(|mut v| {
+            if *seen.entry(v.app.clone()).or_insert_with(|| self.may_see_leases(sid, &v.app)) { return Some(v); }
+            if v.holder == sid { v.window = None; Some(v) } else { None }
+        }).collect()
     }
 
     /// The person takes `app` (or one of its windows) back: every lease that covers it is dropped and a hold of the person's is put in

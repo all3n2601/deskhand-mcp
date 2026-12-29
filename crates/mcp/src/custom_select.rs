@@ -17,10 +17,6 @@ use crate::backend::Backend;
 use crate::tools::{run_action_plain, ToolResult};
 use deskhand_core::{quote, token, Action, BrowserOp, CapResult, Capability, DropdownOption, DropdownState, ElementId, ErrorCode, PlanVerdict};
 
-/// The roles a dropdown's control can have in `read_tree`: a combobox or a select, a button that opens a list, a typeahead's box, a
-/// listbox. Anything else is refused before the page is asked.
-pub(crate) const ROLES: [&str; 4] = ["AXPopUpButton", "AXButton", "AXTextField", "AXList"];
-
 /// How long to wait for a list to show after a step, in milliseconds.
 const LIST_WAIT_MS: u32 = 1500;
 /// The most labels a refusal lists.

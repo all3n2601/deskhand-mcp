@@ -82,7 +82,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "browser_select_option",
             "title": "Choose an option",
-            "description": "Choose an option of a `<select>` by visible label (or value) and read it back. A missing, ambiguous or disabled option is refused. A multiple select takes `options`, a list: exactly those end up chosen. A dropdown the page built (combobox, button with a list) is pressed open, typed into if it filters, and the option with that label (exact, else a unique start or part) pressed, each step gated as its own action.",
+            "description": "Choose an option of a `<select>` by visible label (or value) and read it back. A missing, ambiguous or disabled option is refused. A multiple select takes `options`, a list: exactly those end up chosen. A dropdown the page built (combobox, button with a list) is pressed open, typed into if it filters, and the option with that label (exact, else a unique start or part) pressed, each step gated as its own action. A chosen value is drawn as a node of its own, so the names of the controls after it change: read browser_form_snapshot again before the next choice.",
             "inputSchema": {"type": "object", "properties": {"app": app, "id": id, "option": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 100}}, "required": ["app", "id"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
         },
@@ -511,16 +511,16 @@ pub(crate) fn call<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Opti
                 (None, Some(list)) => serde_json::to_string(&list).unwrap_or_default(),
                 _ => return Some(ToolResult::err("error: invalid_input: give `option` (one name) or `options` (names, for a multiple select), not both and not neither".into())),
             };
-            // the page agent would also set a text field to whatever it is given, so say what this tool is for
-            let role = match b.tree_view(&a.app, false) {
-                Ok(t) => match t.find_by_id(&a.id) {
-                    Some(n) => n.role.clone(),
-                    None => return Some(ToolResult::err(why(ErrorCode::NotFound, Some(&a.app)))),
-                },
-                Err(c) => return Some(ToolResult::err(why(c, Some(&a.app)))),
+            // the page agent would also set a text field to whatever it is given, so say what this tool is for. The page's own answer about
+            // the control (what the page agent says it is, as the ids of its last read name it) comes first; the tree is only asked
+            // where the page agent cannot say, because a tree read of its own can disagree with those ids once the page has moved
+            let not_a_select = |role: &str| ToolResult::err(format!("error: invalid_input: {} is {}, not a select or a dropdown; use browser_fill for fields and checkboxes", token(&a.id), token(role)));
+            let role_of = |b: &mut B| -> Result<String, ToolResult> {
+                match b.tree_view(&a.app, false) {
+                    Ok(t) => t.find_by_id(&a.id).map(|n| n.role.clone()).ok_or_else(|| ToolResult::err(why(ErrorCode::NotFound, Some(&a.app)))),
+                    Err(c) => Err(ToolResult::err(why(c, Some(&a.app)))),
+                }
             };
-            let not_a_select = || ToolResult::err(format!("error: invalid_input: {} is {}, not a select or a dropdown; use browser_fill for fields and checkboxes", token(&a.id), token(&role)));
-            if !crate::custom_select::ROLES.contains(&role.as_str()) { return Some(not_a_select()); }
             // R6.7: a dropdown the page built (a combobox, a ul/li list behind a button) is chosen in by pressing, as a person would
             match request_code(b, &a.app, BrowserOp::Dropdown { id: a.id.clone(), wait_ms: 0, done: false, pin: None }) {
                 Ok(CapResult::Text { text }) => match serde_json::from_str::<deskhand_core::DropdownState>(&text) {
@@ -529,17 +529,16 @@ pub(crate) fn call<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Opti
                         return Some(crate::custom_select::select(b, &a.app, &a.id, &value, s, why));
                     }
                     Ok(s) if s.kind == "select" => {}
-                    Ok(_) if role == "AXPopUpButton" => {} // what the page agent cannot place: chosen as a select, as before
-                    Ok(_) => return Some(not_a_select()),
+                    Ok(_) => match role_of(b) { Ok(r) if r == "AXPopUpButton" => {} // what the page agent cannot place: chosen as a select, as before
+                        Ok(r) => return Some(not_a_select(&r)), Err(e) => return Some(e) },
                     Err(_) => return Some(ToolResult::err("error: unsupported: unexpected answer".into())),
                 },
                 // an extension from before dropdowns: a select is chosen as before, anything else is not one
-                Err(ErrorCode::Unsupported) if role == "AXPopUpButton" => {}
-                Err(ErrorCode::Unsupported) => return Some(not_a_select()),
+                Err(ErrorCode::Unsupported) => match role_of(b) { Ok(r) if r == "AXPopUpButton" => {} Ok(r) => return Some(not_a_select(&r)), Err(e) => return Some(e) },
+                Err(ErrorCode::NotFound) => return Some(ToolResult::err(format!("{}. If an earlier choice on this page was made since you read it, the controls after it have new names: read browser_form_snapshot again and use the names it gives", refusal(b, &a.app, ErrorCode::NotFound).text.trim_end_matches('.')))),
                 Err(c) => return Some(refusal(b, &a.app, c)),
                 Ok(_) => return Some(ToolResult::err("error: unsupported: unexpected answer".into())),
             }
-            if role != "AXPopUpButton" { return Some(not_a_select()); }
             run_action_plain(b, &a.app, Action::SetValue(ElementId(a.id), value), why)
         }
         "browser_hover" => {

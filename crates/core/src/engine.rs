@@ -1524,12 +1524,15 @@ impl<P: Platform> Engine<P> {
     }
 
     /// Whether `policy` lets a session see what is kept under a browser's one lease key (`lease.list`): no name of the browser may be denied,
-    /// and it must be allowed under at least one of them (the key is one name of the two, so an allow-list that names the other would
-    /// otherwise hide a lease from the session that holds it).
+    /// and it must be allowed under the desktop's name (`Google Chrome`: the window titles and the person's take-back are the desktop's,
+    /// and an allow of `Chrome` alone does not admit it). A holder allowed only as `Chrome` sees its own lease through `leases_list_for`,
+    /// without the window titles.
     pub fn permits_browser(&self, policy: &Policy, app: &str) -> bool {
         let names: Vec<&str> = std::iter::once(app).chain(crate::browser_family(app).iter().copied().filter(|n| !n.eq_ignore_ascii_case(app))).collect();
-        let (mut deny, mut allow): (Vec<String>, Vec<String>) = (vec![], vec![]);
-        for n in &names { let (d, a) = self.policy_names(n); deny.extend(d); allow.extend(a); }
+        let mut deny: Vec<String> = vec![];
+        for n in &names { deny.extend(self.policy_names(n).0); }
+        let desktop = crate::browser_family(app).last().copied().unwrap_or(app);
+        let allow = self.policy_names(desktop).1;
         let (deny, allow): (Vec<&str>, Vec<&str>) = (deny.iter().map(String::as_str).collect(), allow.iter().map(String::as_str).collect());
         if crate::split_instance(app).1.is_none() && policy.deny_for_an_instance_of(&deny).is_some() { return false; }
         policy.allows_names(&deny, &allow)

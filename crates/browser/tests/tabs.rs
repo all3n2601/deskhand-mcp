@@ -3095,6 +3095,16 @@ fn an_allow_list_that_names_the_browser_still_lists_its_own_lease() {
 }
 
 #[test]
+fn a_session_allowed_only_the_extension_name_does_not_see_the_desktops_lease_on_the_browser() {
+    let mut hub = Hub::new(Engine::new(FakePlatform::new("Google Chrome"), Policy::deny(vec![])), Box::new(SystemClock), Box::new(MemoryLog::new()));
+    let a = hub.open_session("a", Policy::deny(vec![])).unwrap();
+    let b = hub.open_session("b", Policy::allow_only(vec!["Chrome".to_string()])).unwrap();
+    hub.lease(&a, "Google Chrome", None).unwrap();
+    assert_eq!(hub.leases_list_for(Some(&a), None).len(), 1, "the holder sees it");
+    assert!(hub.leases_list_for(Some(&b), None).is_empty(), "a session allowed only as Chrome does not see another session's lease on Google Chrome");
+}
+
+#[test]
 fn the_lane_of_a_browser_does_not_depend_on_the_name_the_backend_gives_it() {
     let e = Engine::new(FakePlatform::new("Google Chrome").with_own_name("google-chrome.desktop"), Policy::deny(vec![]));
     let lane = e.lane_key("Chrome");
