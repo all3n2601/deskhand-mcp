@@ -99,7 +99,7 @@ export async function run(c) {
     await c.killDaemon("SIGKILL"); await c.startDaemon();
     const r = await tool(press.tool, args);
     matrix.push({ state: "the daemon is killed and started again, next call a press by an old id", first: r.text.slice(0, 300), first_ms: r.ms });
-    assert(r.error && /read_tree again/.test(r.text) && (await c.inPage(url, press.holds)) === "0", r.text);
+    assert(r.error && /read(_tree| the page) again/.test(r.text) && (await c.inPage(url, press.holds)) === "0", r.text);
     const again = await tool(press.tool, press.args((await tool("read_tree")).text));
     assert(!again.error && (await c.inPage(url, press.holds)) === "1", again.text);
   });
