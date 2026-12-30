@@ -103,7 +103,7 @@ pub use delta::{diff, Gone, Moved, TreeDelta};
 pub use diag::{append_note, attach_visible_rows_notes, empty_tree_note, is_empty_or_near_empty, looks_like_chromium_app, EmptyTreeCause, DIALOG_SCOPED_NOTE, VISIBLE_ROWS_NOTE};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use condition::{Cmp, Condition, Spec, Verdict, View};
-pub use engine::{ActCall, ActJob, ActRan, ActStart, CapJob, CapRan, CapStart, DecideReads, Prefetch, Activity, ActivityHook, BroughtForward, Engine, PointerKind, ReadTicket};
+pub use engine::{ActCall, ActJob, ActRan, ActStart, CapJob, CapRan, CapStart, DecideReads, reaim, Prefetch, Activity, ActivityHook, BroughtForward, Engine, PointerKind, ReadTicket};
 pub use lanes::{LaneGuard, Lanes, FRONT_LANE};
 pub use pixels::{PixelAnswer, PixelSource};
 pub use lockhold::{hold, hold_noting_wait, HubHold, LockHold, LockHolds, HOLD_BOUNDS_US};
@@ -129,7 +129,7 @@ pub use pointer::{Anchor, AnchorError, Button, Fraction, Pointer, PointerArgs, S
 pub use policy::{AskRules, Explanation, ForegroundRule, Policy, PolicyFile, SiteAsk, ASK_KINDS, MAX_POLICY_BYTES, POLICY_VERSION};
 pub use caps::{caps_of_action, caps_of_capability, caps_of_kind, Cap, CapRules, CapSet, CapSource, CapVerdict, Decision, CAPS};
 pub use policy_reload::{file_name as policy_file_name, policy_hash, read_once as read_policy_once, secret_sites_summary, Effective, PolicyFlags, PolicyReloader, Reload, ReloadOutcome};
-pub use refs::{is_ref, RefError, RefTable};
+pub use refs::{is_ref, Aim, RefError, RefTable};
 pub use risky::{risky_at_point, risky_label, risky_node, risky_title, PointRisk, RiskyHit, RiskyMode};
 pub use stop::{StopDetector, BOUNCE as STOP_BOUNCE, MAX_TAP as STOP_MAX_TAP, WINDOW as STOP_WINDOW};
 // ---- r4.5 secrets ----
@@ -140,7 +140,7 @@ pub use protect::{Protected, ProtectedKind};
 pub use sensitive::sensitive_path;
 pub use window::{apply as apply_window, check as check_window, close_risk, failure_detail as window_failure_detail, resolve as resolve_window, CloseRisk, Resolution, WindowArgs, WindowInfo, WindowOp, WindowSystem};
 // ---- end wave3/windows ----
-pub use views::{Base, TreeRead, TreeReadWire, KEPT_VIEWS};
+pub use views::{Base, Views, TreeRead, TreeReadWire, KEPT_VIEWS};
 pub use settle::{Recv, SettleConfig, SettleEnd, SettleReport, Settler, DEFAULT_CAP_MS, DEFAULT_QUIET_MS, EVENT_BUFFER, MAX_QUIET_MS};
 pub use tree::{child_id, long_role, name_looks_secret, short_role, Bounds, Fmt, one_line, parse_path, quote, quote_title, shown, snippet, token, Node, INTERACTIVE_ROLES, MAX_TITLE_CHARS};
 // ---- taint guard and shadow policy (wave 2) ----

@@ -2538,7 +2538,7 @@ fn reads_of_the_persons_active_tab_stay_open_without_adoption() {
     assert!(waited(&s, "#go", 0).is_ok(), "wait_for_selector");
     // a dropdown read goes to the extension (which has no dropdown here): reached, not refused by the daemon
     let before = s.br.cmds("dropdown").len();
-    let _ = cap(&s.p, BrowserOp::Dropdown { id: "0.0".into(), wait_ms: 0, done: false, pin: None });
+    let _ = cap(&s.p, BrowserOp::Dropdown { id: "0.0".into(), wait_ms: 0, done: false, pin: None, key: None });
     assert_eq!(s.br.cmds("dropdown").len(), before + 1, "a dropdown read is a read");
 }
 
@@ -2860,7 +2860,7 @@ fn nothing_but_a_read_or_a_fill_is_ever_sent_into_a_frame_of_another_site() {
         ("focus", act(&s.p, Action::Perform(id("0.2.1"), Verb::Focus)).map(|_| ())),
         ("scroll", act(&s.p, Action::Perform(id("0.2.1"), Verb::ScrollToVisible)).map(|_| ())),
         ("hover", act(&s.p, Action::Pointer(Pointer::Hover { at: Spot::Element(id("0.2.1")) })).map(|_| ())),
-        ("dropdown", cap(&s.p, BrowserOp::Dropdown { id: "0.2.1".into(), wait_ms: 0, done: false, pin: None }).map(|_| ())),
+        ("dropdown", cap(&s.p, BrowserOp::Dropdown { id: "0.2.1".into(), wait_ms: 0, done: false, pin: None, key: None }).map(|_| ())),
         ("credentials", cap(&s.p, BrowserOp::RequestCredentials { fields: vec![deskhand_core::CredentialField { id: "0.2.1".into(), kind: None }], reason: None, timeout_s: None }).map(|_| ())),
     ] {
         assert_eq!(r, Err(ErrorCode::Unsupported), "{what}");

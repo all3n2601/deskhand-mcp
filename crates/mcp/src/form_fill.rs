@@ -1,7 +1,7 @@
 //! `browser_fill` with `entries`: fill a whole form in one call and answer with only what did not take (R6.9).
 //!
-//! A batch is a plan first. The page's fields are read once (`browser_form_snapshot`'s read, without re-reading the
-//! outline, so the engine's self-heal still compares against what the agent last saw) and every entry is judged
+//! A batch is a plan first. The page's fields are read once (`browser_form_snapshot`'s read), each entry is looked for in it (the element
+//! the agent read, wherever the page has put it since, by the rule self-heal uses; one that is gone is not attempted) and is judged
 //! against it: an id that is not a field of the current tab, a field named twice, or a value of the wrong shape (a
 //! list for a text field, text for a checkbox) refuses the whole call and nothing changes. A secret, a read-only
 //! field and one the fill does not write are set aside up front as not attempted, with the reason; a value meant for
@@ -58,6 +58,8 @@ struct BatchArgs { app: String, entries: Vec<Entry>, return_state: Option<bool>,
     /// `wait_for_selector` and `wait_timeout_ms` are checked by `selector_wait::parse` from the call itself; here they only have to be allowed.
     #[serde(rename = "wait_for_selector")] _wait_for_selector: Option<Value>, #[serde(rename = "wait_timeout_ms")] _wait_timeout_ms: Option<Value> }
 
+const GONE: &str = "the element you read there is gone or can no longer be told from others like it: not written. Read browser_form_snapshot again";
+
 /// One field the plan will fill.
 struct Fill {
     /// Where the entry is in the call (the answer lists in that order).
@@ -95,9 +97,16 @@ pub(crate) fn run<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
     let app = a.app.as_str();
     let return_state = a.return_state == Some(true);
     let wait = match selector_wait::parse(arguments) { Ok(w) => w, Err(e) => return e };
-    let before = match form_view(b, app, false) { Ok(v) => v, Err(e) => return e };
     // the names the model knows the fields by; something that is not a position at all is shown as given, not named
-    let names: Vec<String> = a.entries.iter().map(|e| if parse_path(&e.id).is_some() { b.refs().name(app, &e.id) } else { token(&e.id) }).collect();
+    let names: Vec<String> = a.entries.iter().map(|e| if parse_path(&e.id).is_some() { b.refs().called(app, &e.id) } else { token(&e.id) }).collect();
+    let then = b.refs().latest_tree(app);
+    let before = match form_view(b, app) { Ok(v) => v, Err(e) => return e };
+    // where each entry's element is in the page as it is now: `None` for one that is gone or cannot be told from others
+    let page = b.refs().latest_tree(app);
+    let at_now: Vec<Option<String>> = a.entries.iter().map(|e| match (&then, &page) {
+        (Some(t), Some(p)) if t.find_by_id(&e.id).is_some() => deskhand_core::reaim(t, &e.id, p),
+        _ => Some(e.id.clone()),
+    }).collect();
 
     // ---- the plan: every entry judged against the page as it is now, before anything changes ----
     let mut problems = vec![];
@@ -107,7 +116,8 @@ pub(crate) fn run<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
     let mut groups: Vec<(Option<String>, String)> = vec![]; // radio groups an entry chooses in: (form, name)
     for (at, e) in a.entries.iter().enumerate() {
         let name = &names[at];
-        let Some(f) = field(&before, &e.id) else {
+        let Some(id) = &at_now[at] else { misses.push(miss(at, GONE, false)); continue };
+        let Some(f) = field(&before, id) else {
             problems.push(if before.truncated {
                 format!("{name} is not among the fields listed for the current tab (the page has more than are listed: fill that one with browser_fill alone)")
             } else {
@@ -153,7 +163,7 @@ pub(crate) fn run<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
                 misses.push(miss(f.at, "the page changed since you read it, and this id now names another element than the field it was judged as: not written. Read browser_form_snapshot again and fill it by the id it gives", false));
             }
             Ok(p) if p.verdict == PlanVerdict::Refused && p.code.as_deref() == Some(ErrorCode::NotFound.as_str()) => {
-                misses.push(miss(f.at, "the element you read there is gone or can no longer be told from others like it: not written. Read browser_form_snapshot again", false));
+                misses.push(miss(f.at, GONE, false));
             }
             Ok(_) => run_list.push(f),
             // nothing can be said about approval or aim, so nothing is written
@@ -202,7 +212,7 @@ pub(crate) fn run<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
     // below, and `return_state`'s list, are of the page that is there then. Not after a stop: the steps after it will not be taken.
     let ready = match (&wait, stop.is_none()) { (Some(w), true) => Some(selector_wait::wait(b, app, w).line(w, true)), _ => None };
     // ---- the one read after the run: what the fields hold now (and return_state's list) ----
-    let now = form_view(b, app, return_state);
+    let now = form_view(b, app);
     let same_page = matches!(&now, Ok(v) if v.url == before.url);
     // a field read back when it was filled, but that the page has since changed or removed, was not kept
     let mut kept: Vec<usize> = vec![];
@@ -210,7 +220,7 @@ pub(crate) fn run<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
         let f = &fills[i];
         let planned = field(&before, &f.target);
         match (&now, planned) {
-            (Ok(v), Some(p)) if same_page => match holds(v, p, f) {
+            (Ok(v), Some(p)) if same_page => match holds(locate(v, &before, &f.target, &f.pos), p, f) {
                 Some(false) => misses.push(miss(f.at, "read back when it was filled, but the page has changed it since (a later fill or the page's own script)", true)),
                 _ => kept.push(i),
             },
@@ -220,7 +230,7 @@ pub(crate) fn run<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
     let ok = kept.len() == total;
     // what the stop means for the field it stopped at, in one voice: nothing written, or perhaps written
     let stop_text = stop.as_ref().map(|(i, c, detail)| {
-        let gone = matches!(&now, Ok(v) if field(v, &fills[*i].pos).is_none());
+        let gone = matches!(&now, Ok(v) if locate(v, &before, &fills[*i].target, &fills[*i].pos).is_none());
         stop_words(&now, &before, *c, detail, &names[fills[*i].at], app, gone)
     });
 
@@ -240,17 +250,16 @@ pub(crate) fn run<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
     misses.sort_by_key(|m| m.at);
     for m in misses.iter().take(MAX_LISTED) {
         let e = &a.entries[m.at];
-        let f = field(&before, &e.id);
+        let f = at_now[m.at].as_ref().and_then(|id| field(&before, id));
         let label = f.map_or(String::new(), |f| if f.name.is_empty() { String::new() } else { format!(" {}", quote(&head(&f.name, 60))) });
         if m.tried {
             let fill = fills.iter().find(|x| x.at == m.at);
-            let pos = fill.map_or(e.id.as_str(), |x| x.pos.as_str());
+            let there = now.as_ref().ok().filter(|_| same_page).and_then(|v| fill.and_then(|x| locate(v, &before, &x.target, &x.pos)));
             let planned = fill.and_then(|x| field(&before, &x.target));
-            let found = match &now { Ok(v) if same_page => found(v, pos, planned), Ok(_) => "(the page moved)".to_string(), Err(_) => "(not read)".to_string() };
+            let found = match &now { Ok(_) if same_page => found(there, planned), Ok(_) => "(the page moved)".to_string(), Err(_) => "(not read)".to_string() };
             // never a value meant for a secret: one that was, or is now, or that the page refused (it may be one)
             // (a refusal is shown only when the read after the run has the same field there, and not as a secret: the fill
             // refuses what looks like one, and the list judges it the same way)
-            let there = now.as_ref().ok().filter(|_| same_page).and_then(|v| field(v, pos));
             let secret = f.is_some_and(|f| f.secret) || there.is_some_and(|x| x.secret) || (m.refused && !matches!((there, planned), (Some(x), Some(p)) if same_field(x, p)));
             let wanted = if secret { "(not shown)".to_string() } else { shown_value(&e.value) };
             text.push_str(&format!("\n{}{label} wanted {wanted} found {found}: {}", names[m.at], m.reason));
@@ -271,13 +280,14 @@ pub(crate) fn run<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
         text.push_str(&format!("\nstopped at {}: {words}\n{kept_line}\nnot tried: {}", names[fills[*i].at], list(untried)));
     }
     if let Some(line) = &ready { text.push_str(&format!("\n{line}")); }
+    let kept_all = ok && same_page; // (`now` is given away below)
     if return_state {
-        match &now {
-            Ok(v) => { text.push_str("\n\n"); text.push_str(&v.render()); }
+        match now {
+            Ok(v) => { let v = v.named(b, app); text.push_str("\n\n"); text.push_str(&v.render()); }
             Err(e) => text.push_str(&format!("\n\n(no fresh read: {})", e.text)),
         }
     }
-    if ok && same_page { ToolResult::ok(text) } else { ToolResult::err(text) }
+    if kept_all { ToolResult::ok(text) } else { ToolResult::err(text) }
 }
 
 /// Why the run stopped, and what that means for the field it stopped at. One instruction, never two that disagree: a
@@ -313,6 +323,25 @@ fn stop_words(now: &Result<FormView, ToolResult>, before: &FormView, c: ErrorCod
 
 /// The field of the list at this position, if the page has one there.
 fn field<'a>(v: &'a FormView, id: &str) -> Option<&'a FormField> { v.fields.iter().map(|(_, f)| f).find(|f| f.id == id) }
+
+/// The field that was at `target` in the list the batch was planned on, as it is in a later list: the element itself; else, when the page
+/// made it again, the one with its id in the page's markup; else the one at its place among those just like it, when there are as many as
+/// before. `pos` is where to look when the extension does not say which element a field is.
+fn locate<'a>(now: &'a FormView, before: &FormView, target: &str, pos: &str) -> Option<&'a FormField> {
+    let Some(key) = field(before, target).and_then(|p| p.key.as_deref()) else { return field(now, pos) };
+    let planned = field(before, target)?;
+    let all = || now.fields.iter().map(|(_, f)| f);
+    if let Some(f) = all().find(|f| f.key.as_deref() == Some(key)) { return Some(f); }
+    let of_markup = |f: &FormField| f.key.as_deref().and_then(|k| k.split_once('#')).map(|(_, id)| id.to_string());
+    if let Some(id) = key.split_once('#').map(|(_, id)| id) {
+        let hits: Vec<&FormField> = all().filter(|f| same_field(f, planned) && of_markup(f).as_deref() == Some(id)).collect();
+        if let [one] = hits.as_slice() { return Some(one); }
+    }
+    let was: Vec<&FormField> = before.fields.iter().map(|(_, f)| f).filter(|f| same_field(f, planned)).collect();
+    let is: Vec<&FormField> = all().filter(|f| same_field(f, planned)).collect();
+    if was.len() != is.len() { return None; }
+    is.get(was.iter().position(|f| f.id == planned.id)?).copied()
+}
 
 fn kind_of<'a>(v: &'a FormView, id: &str) -> &'a str { field(v, id).map_or("", |f| f.kind.as_str()) }
 
@@ -389,8 +418,8 @@ fn value_for(f: &FormField, v: &Value, page: &FormView) -> Result<Result<(String
 
 /// Whether the field filled by `fill` holds now what was written: `Some(false)` when it does not, or is gone; `None` when
 /// the list cannot tell (it moved out of sight of the list, or a long value is cut in it).
-fn holds(now: &FormView, planned: &FormField, fill: &Fill) -> Option<bool> {
-    let Some(f) = field(now, &fill.pos) else { return Some(false) };
+fn holds(now: Option<&FormField>, planned: &FormField, fill: &Fill) -> Option<bool> {
+    let Some(f) = now else { return Some(false) };
     if !same_field(f, planned) || f.secret { return None; }
     let want = &fill.value;
     let pick = |o: &deskhand_core::FormOption, w: &str| squash(&o.label) == squash(w) || squash(&o.value) == squash(w) || o.label.trim().eq_ignore_ascii_case(w.trim());
@@ -419,8 +448,8 @@ fn holds(now: &FormView, planned: &FormField, fill: &Fill) -> Option<bool> {
 
 /// What a field holds now, for the answer. A secret's value is never shown (the list has none to show); a position that
 /// now holds another field says so rather than show that field's value as this one's.
-fn found(v: &FormView, pos: &str, planned: Option<&FormField>) -> String {
-    match field(v, pos) {
+fn found(now: Option<&FormField>, planned: Option<&FormField>) -> String {
+    match now {
         None => "(gone)".into(),
         Some(f) if f.secret => "(not shown)".into(),
         Some(f) if planned.is_some_and(|p| !same_field(f, p)) => "(another field is there now: read browser_form_snapshot again)".into(),

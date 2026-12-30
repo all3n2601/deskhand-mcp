@@ -963,3 +963,10 @@ The four runs above were each done twice: once on `da3ba96` and once on the fina
 - `deskhand browser install --browser firefox` always writes the registry value on Windows, even with `--dir` (there is no flag to skip it), which is why the test parks the key at once and arms it later.
 
 Cleanup done: the downloaded installers and extracted copies stay in the scratch folder (outside the repos) for later runs; nothing was installed; no scheduled task, service or file association was made.
+
+## A long form from one read, 30 Dec 2026 (macOS, headless Chrome for Testing 160.0.8195.19, throwaway profile)
+
+- Command: `cargo build -p deskhand-cli && node extension/test/e2e/run.mjs --only long-form`. The page (`extension/test/e2e/fixtures/long-form.html`) is made up and has the habits of the forms that failed: searchable dropdowns that open as the mouse button goes down and wait for a focus event, status lines written above the control, lists fetched after a pause, two dropdowns called "Country", a phone picker that shows "+ 1", a multi-select with remove buttons, curly apostrophes, two "Attach" buttons over hidden file inputs, and a form that is drawn again at every choice.
+- One `browser_form_snapshot` and one `read_tree`, then 11 dropdowns, 3 texts and 2 files by the names they gave: 0 errors in a background tab (`document.visibilityState` is `hidden` throughout the dropdowns) and 0 in a visible one, every field holding exactly what was asked for and nothing submitted. The same scenario on 0.13.6 (commit 6a313be): 14 of 16 calls failed in the background tab and 13 in the visible one.
+- The same by hand against the real `react-select` 5 with React 18, in a page kept outside the repository, in a background tab: 9 of 9 dropdowns from one read (an async one after its ambiguous label was refused once, by design).
+- Not run: a real Greenhouse or Workday page, the owner's Chrome, Firefox or Zen, Linux and Windows (the CI job `browser-e2e` runs every scenario on Linux and macOS; it had not run on this change when this was written).
