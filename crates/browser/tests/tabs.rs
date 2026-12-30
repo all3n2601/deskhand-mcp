@@ -3323,3 +3323,18 @@ fn the_lease_is_fifteen_minutes_unless_the_daemon_is_told_otherwise() {
     // (the environment is not touched here: other tests read it)
     if std::env::var_os("DESKHAND_TAB_LEASE_SECS").is_none() { assert_eq!(tab_lease_secs(), 900); }
 }
+
+#[test]
+fn a_missing_page_element_under_the_desktop_name_of_an_attached_browser_says_where_the_page_is() {
+    let s = setup("composite-alias", SitePolicy::allow_all());
+    let c = Composite { inner: FakePlatform::new("TextEdit"), browser: s.rig.platform() };
+    // `Google Chrome` is the window's name, `Chrome` the extension's: the page is only under the second
+    let why = c.unavailable_detail("Google Chrome").expect("a hint");
+    assert!(why.contains("app \"Chrome\"") && why.contains("own window"), "{why}");
+    // under the extension's own name, or for an app that is no browser, there is nothing to add
+    assert_eq!(c.unavailable_detail("Chrome"), None);
+    assert_eq!(c.unavailable_detail("TextEdit"), None);
+    // no extension attached: the desktop name is all there is
+    let none = Composite { inner: FakePlatform::new("TextEdit"), browser: Rig::new("composite-alias-none", SitePolicy::allow_all()).platform() };
+    assert!(none.unavailable_detail("Google Chrome").is_none());
+}
