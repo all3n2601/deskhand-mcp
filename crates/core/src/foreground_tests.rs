@@ -376,5 +376,5 @@ fn the_risky_gate_judges_the_point_the_backend_presses() {
         e.act("Mail", &Action::Pointer(Pointer::Click { at: Spot::Element(crate::ElementId("0.0.0".into())), button: Button::Left, count: 1 })).map(|_| ())
     };
     assert_eq!(run(true), Err(ErrorCode::RiskyBlocked), "the press lands on Send");
-    assert_eq!(run(false), Ok(()), "a backend that presses the middle of the frame does not press Send");
+    assert_eq!(run(false), Err(ErrorCode::RiskyBlocked), "a platform that wraps one may not have passed the answer on: judged at both places");
 }

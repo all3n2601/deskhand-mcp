@@ -1013,15 +1013,21 @@ impl<P: Platform> Engine<P> {
                 if fresh.is_none() { *reads += 1; *fresh = Some(self.platform_tree(app)?); }
                 Ok(())
             };
-            let point = match &aim {
-                Aim::Point(x, y) => Some((*x, *y)),
+            let points: Vec<(i32, i32)> = match &aim {
+                Aim::Point(x, y) => vec![(*x, *y)],
                 Aim::PointerEl(id) => {
                     if let Err(e) = read_fresh(&mut fresh, &mut reads) { return (Err(e), reads); }
-                    fresh.as_ref().and_then(|t| if self.platform.presses_visible_part() { t.visible_center(id) } else { t.find_by_id(id).and_then(|n| n.bounds).map(|b| b.center()) })
+                    let t = fresh.as_ref().expect("just read");
+                    let shows = t.visible_center(id);
+                    if self.platform.presses_visible_part() { shows.into_iter().collect() } else {
+                        // a platform that wraps another may not pass its answer on, so `false` is not proof: both places must be clear
+                        let whole = t.find_by_id(id).and_then(|n| n.bounds).map(|b| b.center());
+                        whole.into_iter().chain(shows.filter(|s| whole.is_some_and(|w| w != *s))).collect()
+                    }
                 }
-                Aim::Id(_) | Aim::Anchor(_) => None,
+                Aim::Id(_) | Aim::Anchor(_) => vec![],
             };
-            let Some((x, y)) = point else {
+            if points.is_empty() {
                 // a pointer end that names an element is pressed at its centre: with no element in the read, or
                 // no position for it, there is no point to judge, so the press is refused rather than let through
                 if let Aim::PointerEl(id) = &aim {
@@ -1030,11 +1036,11 @@ impl<P: Platform> Engine<P> {
                 continue;
             };
             if let Err(e) = read_fresh(&mut fresh, &mut reads) { return (Err(e), reads); }
-            match crate::risky_at_point(fresh.as_ref().expect("just read"), x, y) {
+            for (x, y) in points { match crate::risky_at_point(fresh.as_ref().expect("just read"), x, y) {
                 crate::PointRisk::Clear => {}
                 crate::PointRisk::Risky(h) => return (Ok(Some(RiskyReason { what: format!("a press at ({x}, {y}) lands on a control: {}", h.explain()), refusal: "The action was refused", quotes_label: true, hit: Some(h) })), reads),
                 crate::PointRisk::Unplaced(why) => return (Ok(Some(RiskyReason { what: format!("{why}, so deskhand cannot tell what a press at ({x}, {y}) would hit (with the gate on, a coordinate click or drag is refused unless the app's reported positions show what is there)"), refusal: "The action was refused", quotes_label: false, hit: None })), reads),
-            }
+            } }
         }
         (Ok(None), reads)
     }
