@@ -1,0 +1,33 @@
+name: Chrome Web Store after a release
+
+# Publishing a GitHub release sends the same version of the extension to the Chrome Web Store: this starts
+# publish-chrome-store.yml from main in `publish` mode. That workflow holds the secrets, in the protected environment
+# `chrome-web-store`, and waits there for its reviewer. Nothing here can read them. A separate run is needed because a
+# release event runs on the tag, and the environment lets only main in.
+#
+# Off until the repository variable CHROME_STORE_ON_RELEASE is `true`: set it once the environment and its five
+# secrets exist (docs/releasing.md).
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  start:
+    if: vars.CHROME_STORE_ON_RELEASE == 'true' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the Web Store workflow for this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a tag like v0.13.0"
+            exit 1
+          fi
+          gh workflow run publish-chrome-store.yml --repo "$GITHUB_REPOSITORY" --ref main -f version="${TAG#v}" -f mode=publish

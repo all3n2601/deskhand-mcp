@@ -19,8 +19,7 @@ name: Publish the Chrome extension to the Chrome Web Store
 # environment required reviewers and a deployment branch rule of `main`, so that nobody can dispatch this from another
 # branch and read the secrets. docs/releasing.md has the setup. The workflow never prints a secret.
 #
-# The store's extension id is not the pinned one in manifest.chrome.json, so `deskhand browser install --browser chrome
-# --extension-id <store id>` must name it for the native host to accept the store copy.
+# The store's extension id is not the pinned one in manifest.chrome.json; `deskhand browser install` allows both
 on:
   workflow_dispatch:
     inputs:

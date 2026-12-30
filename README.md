@@ -167,7 +167,7 @@ A small extension lets a local deskhand daemon read and operate pages in your br
 | Browser | Extension |
 | --- | --- |
 | Firefox and Zen | The Mozilla-signed `deskhand-firefox-<version>.xpi` on the [latest release](https://github.com/all3n2601/deskhand-mcp/releases/latest) |
-| Chrome | Submitted to the Chrome Web Store and in review. Until it is listed, build it and load it unpacked |
+| Chrome | [Deskhand Browser Bridge](https://chromewebstore.google.com/detail/deskhand-browser-bridge/cmapicgiebjcmapmakocilhhgmehhncp) on the Chrome Web Store |
 
 The extension needs the native host, `deskhand-browser-host`. Releases after 0.13.2 install it with the npm launcher, next to `deskhand`, so this is all it takes:
 

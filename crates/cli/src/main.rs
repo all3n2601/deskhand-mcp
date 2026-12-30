@@ -470,13 +470,15 @@ fn run_browser(cli: &Cli, install: bool) -> Result<(), String> {
     };
     // Copy it out of the build tree: a stable path, and one the OS does not guard from the browser.
     let host = binstall::copy_host(&built, &host_dir)?;
-    let ids = if cli.extension_ids.is_empty() { vec![browser.default_extension_id().to_string()] } else { cli.extension_ids.clone() };
+    let ids = if cli.extension_ids.is_empty() { browser.default_extension_ids().iter().map(|s| s.to_string()).collect() } else { cli.extension_ids.clone() };
     let file = binstall::install(browser, &host, &ids, &dir)?;
     println!("wrote {}", file.display());
     println!("host: {} (copied from {}; re-run install after rebuilding)", host.display(), built.display());
     println!("allowed extension(s): {}", ids.join(", "));
-    println!("next: load the extension (extension/build.sh {}), then run `deskhand daemon --browser-bridge`",
-        if matches!(browser, Browser::Firefox) { "firefox" } else { "chrome" });
+    println!("next: add the extension ({}), then run `deskhand daemon --browser-bridge`", match browser {
+        Browser::Firefox => "the signed .xpi of the latest release, or extension/build.sh firefox".to_string(),
+        _ => format!("https://chromewebstore.google.com/detail/{}, or extension/build.sh chrome", binstall::CHROME_STORE_EXTENSION_ID),
+    });
     Ok(())
 }
 

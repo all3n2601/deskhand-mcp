@@ -15,7 +15,7 @@ It reads apps through the accessibility tree, not screenshots, so the agent pres
 | **Tools** | 60, one list, about 51 KB ([reference](tools.md)) |
 | **Start to `initialize`** | about 5 ms; a 7 MB binary |
 | **Platforms** | macOS (Accessibility), Linux (AT-SPI), Windows (UI Automation) |
-| **Browsers** | Chrome (Web Store listing in review), Firefox and Zen (Mozilla-signed add-on on each release), through a small extension |
+| **Browsers** | Chrome (from the Web Store), Firefox and Zen (Mozilla-signed add-on on each release), through a small extension |
 | **Clients** | any MCP client over stdio; Python and TypeScript SDKs for the daemon |
 | **Licence** | Apache-2.0 |
 

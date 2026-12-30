@@ -9,6 +9,10 @@ pub const HOST_NAME: &str = "dev.deskhand.engine";
 /// The Chrome extension id, fixed by the public `key` in `extension/manifest.chrome.json`
 /// (checked by `extension/test/id.mjs`). Chromium browsers load the unpacked extension under this id.
 pub const CHROME_EXTENSION_ID: &str = "fakedaknbclodkmheppfhhbnnobmlmhd";
+/// The id the Chrome Web Store gave the published extension (the store assigns its own; the upload has no `key`). Whoever holds this
+/// id can drive the user's browser through the host, so it is only ever the project's own listing:
+/// <https://chromewebstore.google.com/detail/deskhand-browser-bridge/cmapicgiebjcmapmakocilhhgmehhncp>.
+pub const CHROME_STORE_EXTENSION_ID: &str = "cmapicgiebjcmapmakocilhhgmehhncp";
 /// The Firefox add-on id from `extension/manifest.firefox.json`.
 pub const FIREFOX_EXTENSION_ID: &str = "deskhand-bridge@deskhand.dev";
 
@@ -25,9 +29,9 @@ impl Browser {
         match s { "chrome" => Some(Self::Chrome), "chromium" => Some(Self::Chromium), "firefox" | "zen" => Some(Self::Firefox), _ => None }
     }
 
-    /// The extension id this repo's own build uses for this browser.
-    pub fn default_extension_id(self) -> &'static str {
-        if self.is_chromium_family() { CHROME_EXTENSION_ID } else { FIREFOX_EXTENSION_ID }
+    /// The extension ids that are this project's for this browser: loaded unpacked, and from the Chrome Web Store.
+    pub fn default_extension_ids(self) -> &'static [&'static str] {
+        if self.is_chromium_family() { &[CHROME_EXTENSION_ID, CHROME_STORE_EXTENSION_ID] } else { &[FIREFOX_EXTENSION_ID] }
     }
 
     fn is_chromium_family(self) -> bool { !matches!(self, Self::Firefox) }
@@ -338,10 +342,14 @@ mod tests {
 
     #[test]
     fn default_ids_are_well_formed() {
-        assert_eq!(CHROME_EXTENSION_ID.len(), 32);
-        assert!(CHROME_EXTENSION_ID.chars().all(|c| ('a'..='p').contains(&c)), "chrome ids use a-p only");
-        assert!(manifest(Browser::Chrome, Path::new("/x"), &[Browser::Chrome.default_extension_id().into()]).is_ok());
-        assert!(manifest(Browser::Firefox, Path::new("/x"), &[Browser::Firefox.default_extension_id().into()]).is_ok());
+        for id in Browser::Chrome.default_extension_ids() {
+            assert_eq!(id.len(), 32);
+            assert!(id.chars().all(|c| ('a'..='p').contains(&c)), "chrome ids use a-p only");
+        }
+        for b in [Browser::Chrome, Browser::Firefox] {
+            let ids: Vec<String> = b.default_extension_ids().iter().map(|s| s.to_string()).collect();
+            assert!(manifest(b, Path::new("/x"), &ids).is_ok());
+        }
     }
 
     #[test]
