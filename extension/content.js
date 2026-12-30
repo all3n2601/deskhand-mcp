@@ -705,9 +705,18 @@
     const stale = pinGuard(el);
     if (stale) return stale;
     const was = leafOf(el.ownerDocument);
+    const opens = opensTab(el);
     el.click();
     if (leafOf(el.ownerDocument) === was) focusField(el); // unless the page's own handler moved focus (a picker, a dialog)
-    return { ok: {} };
+    return { ok: opens ? { opens } : {} };
+  }
+
+  // The address a click on `el` opens in another tab, if it is (in) a link that says so: the worker knows the tab that appears by it.
+  function opensTab(el) {
+    const a = el.closest?.("a[href], area[href]");
+    const target = a && (a.getAttribute("target") ?? el.ownerDocument.querySelector("base[target]")?.getAttribute("target") ?? "");
+    if (!target || ["_self", "_parent", "_top"].includes(target.toLowerCase())) return null;
+    return typeof a.href === "string" && /^https?:/i.test(a.href) ? a.href : null;
   }
 
   // A click moves focus, as a person's does; a scripted `click()` alone does not, and then text meant for the field that was
@@ -2375,7 +2384,7 @@
     for (const el of list.slice(0, MAX_MATCHES_CHECKED)) {
       if (!isHiddenDeep(el) && (hasBox(el) || styleOf(el).display === "contents")) visible++;
     }
-    return { visible, hidden: list.length - visible };
+    return { visible, hidden: list.length - visible, page_hidden: document.visibilityState === "hidden" };
   }
   function waitSelector(selector, waitMs) {
     if (typeof selector !== "string" || selector.length === 0 || selector.length > MAX_SELECTOR) return Promise.resolve({ err: "invalid_input" });
