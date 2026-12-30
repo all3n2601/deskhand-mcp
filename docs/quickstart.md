@@ -116,6 +116,8 @@ The daemon holds the rules, the audit log and the browser bridge, and every MCP 
 claude mcp add deskhand -- deskhand mcp --daemon --start-daemon -- --browser-bridge --allow "Google Chrome"
 ```
 
+If that daemon dies during a session, the next call starts it again with the same flags. A server that found a daemon already running with other flags never replaces it. The daemon does not inherit the environment of the session that starts it, except the basics (home, path, language, display) and `DESKHAND_*` / `OTEL_*`. A stop (Escape twice) holds across a restart, until `deskhand resume --daemon`.
+
 Everything after the `--` is `deskhand daemon`'s own flags, written by you where the client is configured. Things to know:
 
 - **A running daemon is never changed.** If one already answers, the server attaches and says that the flags after `--` did not apply. To change its rules, stop it and start it again.

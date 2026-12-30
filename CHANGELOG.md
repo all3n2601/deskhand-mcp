@@ -2,11 +2,17 @@
 
 All notable changes to deskhand are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows [semantic versioning](docs/versioning.md) (crates, wire protocol and tool surface each have their own rules there).
 
-The wire protocol stands at `0.14.0`; releases are listed below, newest first. Entries are summaries of merged pull requests, not a commit log, and the `#` numbers of the earliest ones refer to pull requests of the archived repository [all3n2601/deskhand](https://github.com/all3n2601/deskhand).
+The wire protocol stands at `0.15.0`; releases are listed below, newest first. Entries are summaries of merged pull requests, not a commit log, and the `#` numbers of the earliest ones refer to pull requests of the archived repository [all3n2601/deskhand](https://github.com/all3n2601/deskhand).
 
 This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on macOS, Rust on Windows and Linux) that began as a modified version of [Munim Computer Use](https://github.com/munimtechnologies/munim-computer-use). Its code was replaced by this engine, a separate rewrite; the first release of the engine is 0.13.2, on the same npm package and MCP registry entry. The old releases (0.11.0 to 0.12.2) are listed at the end of this file.
 
 ## [Unreleased]
+
+- **The daemon outlives the session that started it, also in T3 Code.** T3 Code ends a session by killing every process whose *environment* carries the session's marker, so a daemon that inherited it died with the session however it was detached (the fix of 0.13.6 was not enough). The daemon is now started with a short list of variables (home, user, path, language, display, `DESKHAND_*`, `OTEL_*`) and none of the session's. A secret or setting the daemon used to pick up from another variable of the session has to come from a flag or the policy file.
+- **A daemon that dies is started again.** A server run with `--start-daemon` only started one when it began; if the daemon died later, every call answered `unavailable` for the rest of the session. The next call now starts it again, once however many servers lost it, with the same flags. A server that had attached to a daemon with *other* flags does not replace it: that could swap stricter rules for looser ones.
+- **A read the daemon went away under is asked again, an action is not** (it may have happened). Element names from before the restart are dropped and answer as stale instead of pointing somewhere else.
+- **Pressing Escape twice holds across a daemon restart.** The stop is kept in a file beside the audit log (`audit.jsonl.stopped`) until the person runs `deskhand resume --daemon`.
+- Protocol 0.15.0 (additive): `session.open` answers `started_with`.
 
 ## [0.13.6] - 2026-12-30
 
