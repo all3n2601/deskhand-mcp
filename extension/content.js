@@ -266,7 +266,7 @@
     const aria = explicit ? ARIA_ROLES[explicit] : undefined;
     // what a person writes in is a field, whatever container its role says it is: a container's text is read out line by line, a
     // field's only where it is no secret
-    if (isEditable(el) && (!aria || UNKEYED.has(aria))) return "AXTextArea";
+    if (isEditable(el) && (!aria || !LEAF_ROLES.has(aria) || UNKEYED.has(aria))) return "AXTextArea";
     if (aria) return aria;
     // a group the page named says what the controls in it are for ("Cover letter": Attach), to the reader and to the daemon, which tells
     // look-alikes apart by what they are in
@@ -306,7 +306,7 @@
     if (el.tagName === "INPUT" && ["button", "submit", "reset"].includes((el.getAttribute("type") || "").toLowerCase()) && clean(el.value)) {
       return cut(clean(el.value));
     }
-    const isTextRole = ["BUTTON", "A", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL"].includes(el.tagName) || (el.hasAttribute("role") && !isEditable(el)); // (what is written in a field is its value, not its name)
+    const isTextRole = !isEditable(el) && (["BUTTON", "A", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL"].includes(el.tagName) || el.hasAttribute("role")); // (what is written in a field is its value, not its name)
     if (isTextRole) {
       const txt = clean(visibleText(el));
       if (txt) return cut(txt);
