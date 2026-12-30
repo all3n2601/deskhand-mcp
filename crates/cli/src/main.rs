@@ -131,6 +131,22 @@ fn say_why_when_signalled() {
 #[cfg(not(unix))]
 fn say_why_when_signalled() {}
 
+/// Where the stop of the daemon at `sock` is kept: named after the socket, which is what an agent reaches a daemon by, in the person's own
+/// folder. Not beside the audit log: a daemon started on this socket with another `--audit` has to find it too.
+fn stop_file(sock: &std::path::Path) -> PathBuf {
+    let dir = sock.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let real = dir.join(sock.file_name().unwrap_or_default());
+    let name = format!("stopped-{}", &deskhand_core::sha256::hex(real.as_os_str().as_encoded_bytes())[..16]);
+    let Some(state) = deskhand_rpc::state_dir() else { return dir.join(name) };
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    if let Err(e) = b.create(&state) { eprintln!("warning: cannot create {}: {e}", state.display()); }
+    state.join(name)
+}
+
 /// The daemon's flags as `--start-daemon` would be given them after `--`: without the command and `--socket <path>`.
 fn own_flags(args: impl Iterator<Item = String>) -> Vec<String> {
     let mut flags = vec![];
@@ -186,7 +202,7 @@ fn run_daemon<P: Platform + Send + 'static>(platform: P, cli: &Cli) -> Result<()
     let log_path = audit_path(cli)?;
     let defaults = AuditOptions::default();
     let log = FileLog::open_with(&log_path, AuditOptions { max_bytes: cli.audit_max_bytes.unwrap_or(defaults.max_bytes), keep: cli.audit_keep.unwrap_or(defaults.keep) })?;
-    deskhand_rpc::set_started_with(&own_flags(std::env::args().skip(1)));
+    deskhand_rpc::set_started_with(autostart::fingerprint(&own_flags(std::env::args().skip(1))));
     let listener = bind(&path).map_err(|e| format!("cannot start daemon: {e}"))?;
     eprintln!("deskhand daemon listening on {} (audit log: {}; daemon pid {})", path.display(), log_path.display(), std::process::id());
     if cli.policy_has_ask() && !cli.approver_prompt && !cli.approver_notify {
@@ -290,17 +306,19 @@ fn finish<P: Platform + Send + 'static>(mut hub: Hub<P>, listener: Listener, sto
         eprintln!("recording: every session's reads and actions go to {dir} (one file per session; owner only on Unix). The files hold what was on screen and what was typed (browser, clipboard and screenshot calls are not recorded): keep them private, and read a `deskhand view` page (typed text and values are blanked, titles are not) before sharing one");
     }
     // ---- end r7.2 replay ----
-    // the person's stop is kept beside the audit log, and looked for between calls too: a daemon that dies before the next action has written it
-    let mut stopped = audit_path(cli)?.into_os_string();
-    stopped.push(".stopped");
-    hub.keep_stop_in(stopped.into());
+    // the person's stop is kept for the socket, and looked for between calls too: a daemon that dies before the next action has written it
+    hub.keep_stop_in(stop_file(&socket_path(cli)));
     if hub.notice_stop() { eprintln!("stopped: the person stopped the agent (Escape twice) and has not resumed: `deskhand resume --daemon` lifts it"); }
     let hub = Arc::new(Mutex::new(hub));
     {
         let (h, s) = (Arc::clone(&hub), Arc::clone(&stop));
         std::thread::spawn(move || while !s.load(std::sync::atomic::Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(250));
-            if let Ok(mut h) = h.try_lock() { h.notice_stop(); }
+            match h.try_lock() {
+                Ok(mut h) => { h.notice_stop(); }
+                Err(std::sync::TryLockError::Poisoned(p)) => { p.into_inner().notice_stop(); }
+                Err(std::sync::TryLockError::WouldBlock) => {} // in use: the next round
+            }
         });
     }
     // ---- R4.1 policy hot reload: the policy file is read again when its content changes, and swapped in whole

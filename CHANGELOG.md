@@ -9,9 +9,9 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 ## [Unreleased]
 
 - **The daemon outlives the session that started it, also in T3 Code.** T3 Code ends a session by killing every process whose *environment* carries the session's marker, so a daemon that inherited it died with the session however it was detached (the fix of 0.13.6 was not enough). The daemon is now started with a short list of variables (home, user, path, language, display, `DESKHAND_*`, `OTEL_*`) and none of the session's. A secret or setting the daemon used to pick up from another variable of the session has to come from a flag or the policy file.
-- **A daemon that dies is started again.** A server run with `--start-daemon` only started one when it began; if the daemon died later, every call answered `unavailable` for the rest of the session. The next call now starts it again, once however many servers lost it, with the same flags. A server that had attached to a daemon with *other* flags does not replace it: that could swap stricter rules for looser ones.
+- **A daemon that dies is started again.** A server run with `--start-daemon` only started one when it began; if the daemon died later, every call answered `unavailable` for the rest of the session. The next call now starts it again, once however many servers lost it, with the same flags. A server that had attached to a daemon with *other* flags or `DESKHAND_*` settings (or a relative path from another folder) does not replace it: that could swap stricter rules for looser ones.
 - **A read the daemon went away under is asked again, an action is not** (it may have happened). Element names from before the restart are dropped and answer as stale instead of pointing somewhere else.
-- **Pressing Escape twice holds across a daemon restart.** The stop is kept in a file beside the audit log (`audit.jsonl.stopped`) until the person runs `deskhand resume --daemon`.
+- **Pressing Escape twice holds across a daemon restart.** The stop is kept in a file for the daemon's socket (`stopped-…` in deskhand's own folder, whatever `--audit` says) until the person runs `deskhand resume --daemon`.
 - Protocol 0.15.0 (additive): `session.open` answers `started_with`.
 
 ## [0.13.6] - 2026-12-30

@@ -84,7 +84,7 @@ pub struct Client {
     last_approval: Option<ApprovalNotice>,
     /// The approval id to send with the next `act` or `capability` (and only that one).
     approval_id: Option<String>,
-    /// What the daemon said it was started with (`session.open`, `flags_fingerprint`).
+    /// What the daemon said it was started with (`session.open`, `set_started_with`).
     started_with: Option<String>,
     /// The id the daemon gave this client's session (`session.open`), so a lease listing can say which leases are this client's.
     session: Option<String>,
@@ -127,7 +127,7 @@ impl Client {
         self
     }
 
-    /// The fingerprint of the flags the daemon was started with; `None` from one that does not say.
+    /// The fingerprint of the flags and settings the daemon was started with; `None` from one that does not say.
     pub fn started_with(&self) -> Option<&str> { self.started_with.as_deref() }
 
     /// Open a session that is narrower than the daemon's policy.

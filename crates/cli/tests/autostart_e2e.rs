@@ -26,8 +26,15 @@ impl Home {
     fn mcp(&self, extra: &[&str]) -> Mcp {
         let mut c = bin();
         c.args(["mcp", "--daemon", "--socket"]).arg(&self.sock).args(["--start-daemon", "--", "--fake", "--audit"]).arg(&self.audit).args(extra);
-        c.env("DESKHAND_AUDIT", &self.audit).env("DESKHAND_NO_INDICATOR", "1");
+        c.env("DESKHAND_AUDIT", &self.audit).env("DESKHAND_NO_INDICATOR", "1").env("HOME", &self.dir).env_remove("XDG_STATE_HOME");
         Mcp::spawn(c)
+    }
+    /// Where the person's stop of the daemon on this socket is kept.
+    fn stop_file(&self) -> PathBuf {
+        let real = std::fs::canonicalize(&self.dir).unwrap().join("d.sock");
+        let state = self.dir.join(if cfg!(target_os = "macos") { "Library/Application Support/deskhand" } else { ".local/state/deskhand" });
+        std::fs::create_dir_all(&state).unwrap();
+        state.join(format!("stopped-{}", &deskhand_core::sha256::hex(real.to_str().unwrap().as_bytes())[..16]))
     }
     fn log(&self) -> String { std::fs::read_to_string(self.dir.join("daemon.log")).unwrap_or_default() }
 }
@@ -292,7 +299,7 @@ fn a_daemon_with_other_flags_is_not_replaced_by_this_servers_when_it_dies() {
 #[test]
 fn a_stop_by_the_person_outlives_the_daemon_and_only_a_resume_lifts_it() {
     let h = Home::new();
-    let file = h.dir.join("audit.jsonl.stopped");
+    let file = h.stop_file();
     let mut m = h.mcp(&[]);
     assert!(m.handshake().is_some());
     let append = |m: &mut Mcp| {
@@ -315,4 +322,18 @@ fn a_stop_by_the_person_outlives_the_daemon_and_only_a_resume_lifts_it() {
     kill(&h);
     assert!(!append(&mut m).contains("stopped"), "a resume holds for the next daemon as well");
     let _ = m.finish();
+}
+
+/// Another audit log is not a way round a stop: it belongs to the socket.
+#[test]
+fn a_stop_holds_for_a_daemon_started_on_the_socket_with_another_audit_log() {
+    let h = Home::new();
+    std::fs::write(h.stop_file(), "").unwrap();
+    let mut d = bin().args(["daemon", "--fake", "--socket"]).arg(&h.sock).arg("--audit").arg(h.dir.join("other.jsonl")).env("HOME", &h.dir).env_remove("XDG_STATE_HOME").stderr(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let _ = d.kill();
+    let mut said = String::new();
+    d.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    let _ = d.wait();
+    assert!(said.contains("the person stopped the agent"), "{said}");
 }

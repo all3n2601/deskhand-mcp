@@ -864,14 +864,21 @@ impl<P: Platform> Engine<P> {
     /// Keep the stop in a file while it holds, and start stopped if the file is there: a daemon that dies and is started again must not
     /// take that for the person's `resume`. A file that cannot be looked at counts as a stop.
     pub fn keep_stop_in(&mut self, file: std::path::PathBuf) {
-        self.stopped |= file.try_exists().unwrap_or(true);
+        // the entry itself, not what a link points at: anything there is a stop
+        self.stopped |= !matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         self.stop_file = Some(file);
         if self.stopped { self.write_stop(); }
     }
 
     fn write_stop(&self) {
         let Some(f) = &self.stop_file else { return };
-        if let Err(e) = std::fs::write(f, "Stopped by the person (Escape twice). `deskhand resume --daemon` lifts it.\n") {
+        // made new or left as it is: `create_new` neither follows a link nor truncates what is there, and its being there is the stop
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let made = o.open(f).map(|mut h| { let _ = std::io::Write::write_all(&mut h, b"Stopped by the person (Escape twice). `deskhand resume --daemon` lifts it.\n"); });
+        if let Err(e) = made.or_else(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) }) {
             eprintln!("warning: the stop holds, but could not be written to {} and a restart of the daemon would lose it: {e}", f.display());
         }
     }
@@ -5097,6 +5104,41 @@ mod trust_tests {
         assert!(e.resume(), "it was stopped");
         assert_eq!((e.metrics.user_stops, e.metrics.resumes), (1, 1));
         assert!(e.act("App", &click("0.1")).is_ok(), "and the flag is not left behind to stop the next action");
+    }
+
+    #[test]
+    fn a_stop_is_kept_for_the_next_engine_until_a_resume() {
+        let f = std::env::temp_dir().join(format!("dh-stop-{}", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let next = || { let mut e = Engine::new(mail(), Policy::deny(vec![])); e.keep_stop_in(f.clone()); e };
+        let mut e = next();
+        assert!(!e.is_stopped() && !f.exists());
+        e.platform.press_escape_twice();
+        assert!(e.is_stopped()); // looked for, with no action
+        let mut e = next();
+        assert_eq!(e.act("App", &click("0.1")).unwrap_err(), ErrorCode::Stopped);
+        assert!(e.resume());
+        assert!(!next().is_stopped() && !f.exists());
+    }
+
+    /// A link where the stop goes is a stop, and what it points at is neither made nor emptied.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_place_of_the_stop_is_a_stop_and_is_not_followed() {
+        let d = std::env::temp_dir().join(format!("dh-stop-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (f, target) = (d.join("stop"), d.join("target"));
+        std::os::unix::fs::symlink(&target, &f).unwrap();
+        let mut e = Engine::new(mail(), Policy::deny(vec![]));
+        e.keep_stop_in(f.clone());
+        assert!(e.is_stopped() && !target.exists());
+        std::fs::write(&target, "precious").unwrap();
+        e.stop();
+        assert!(e.resume());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
+        assert!(std::fs::symlink_metadata(&f).is_err(), "the link itself is gone");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
