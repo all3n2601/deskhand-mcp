@@ -2810,6 +2810,27 @@ fn type_secret_at_caret(app: &str, secret: &deskhand_core::Secret) -> Result<Out
 }
 // ---- end r4.5 secrets ----
 
+/// Where the keyboard focus is after an app was lent the focus.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusNow { Same, Moved { secure: bool }, Unread }
+
+/// Whether a key that was judged for the control that had the focus may still go out. `had`: some control had it. A key that is
+/// harmless even in a password field always may; anything else needs a focus that can be told, and text goes only where it was judged for.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn key_after_lending(chord: &deskhand_core::Chord, had: bool, now: FocusNow) -> Result<(), (ErrorCode, &'static str)> {
+    if deskhand_core::password_safe_chord(chord) { return Ok(()); }
+    match now {
+        FocusNow::Same => Ok(()),
+        FocusNow::Moved { secure: true } => Err((ErrorCode::Unsupported, "the app moved its keyboard focus to a password field (passwords are for the person). Nothing was sent")),
+        FocusNow::Moved { secure: false } if chord.types_text() => Err((ErrorCode::Conflict, "the app moved its keyboard focus to another control. Nothing was sent. Focus the one you mean (perform focus, or click_at) and press the key again")),
+        FocusNow::Moved { secure: false } => Ok(()),
+        // no control had the focus and none has: a shortcut is the app's own, and there is no field for it to go into
+        FocusNow::Unread if !had && !chord.types_text() => Ok(()),
+        FocusNow::Unread => Err((ErrorCode::Conflict, "the control with the keyboard focus could no longer be read, so deskhand cannot tell where the key would go. Nothing was sent. Focus one (perform focus, or click_at) and try again")),
+    }
+}
+
 /// Press one key or chord in an app without bringing it forward. Plain characters are refused in password
 /// fields. The effect of a key cannot be read back in general, so the result says so; if the focused
 /// control's value changed it says that.
@@ -2848,10 +2869,14 @@ fn press_chord(app: &str, spec: &str) -> Result<Outcome, ErrorCode> {
     let lent = lend_for_keys(pid, el.as_ref(), chord.mods);
     // the lent focus can put the caret in another control (a window opened behind restores its own): what the key may not go to is judged again
     if lent.is_some() {
-        if let Ok((_, now)) = focused_element(app) {
-            let f = ax::facts(&now);
-            if is_secure(&f.role, f.subrole.as_deref()) && !deskhand_core::password_safe_chord(&chord) { return Err(ErrorCode::Unsupported); }
-        }
+        let now = match focused_element(app) {
+            Ok((_, now)) if el.as_ref() == Some(&now) => FocusNow::Same,
+            Ok((_, now)) => { let f = ax::facts(&now); FocusNow::Moved { secure: is_secure(&f.role, f.subrole.as_deref()) } }
+            Err(_) => FocusNow::Unread,
+        };
+        // what `focused_element` noted is about a key that is not sent; one that is sent must not carry it
+        let _ = take_unavailable_detail(app);
+        if let Err((code, why)) = key_after_lending(&chord, el.is_some(), now) { note_unavailable(app, why); return Err(code); }
     }
     if !ax::post_key(pid, code, flags, unicode.as_deref()) { return Err(ErrorCode::Unavailable); }
     std::thread::sleep(std::time::Duration::from_millis(40));
@@ -3220,6 +3245,12 @@ fn route_to_window(app: &str, pid: i32, resolved: &[Place]) -> Result<Route, Err
         target::Aim::Undrawn(u) => return Ok(Route::Undrawn(u)),
         target::Aim::Nowhere => return Err(ErrorCode::InvalidInput),
     };
+    // a window on another Space that accessibility has no element for is not in the tree, so nothing (the risky gate, the agent) knows
+    // what is at that point of it
+    if layer == 0 && !on_screen && el.is_none() && !ax::children(&root).iter().any(|w| skylight::window_of(w) == Some(id)) {
+        note_unavailable(app, "the window at that point is on another Space and has not been read yet, so what is there is not known. Nothing was sent. list_windows shows it; manage_window raise makes it readable and leaves the app where it is");
+        return Err(ErrorCode::Conflict);
+    }
     if let Some(((tx, ty), _)) = resolved.get(1) {
         if !target::may_end_at(&wins, *tx, *ty) {
             note_unavailable(app, "the drag would end outside every window of the app. Nothing was sent");
@@ -3229,6 +3260,10 @@ fn route_to_window(app: &str, pid: i32, resolved: &[Place]) -> Result<Route, Err
     let seen = ax::front_pid() == Some(pid);
     // on another Space nothing says which of two windows is on top, so the result says that there were two
     let unsure = el.is_none() && !on_screen && wins.iter().filter(|w| w.real && w.layer == 0 && !w.on_screen && !w.minimized && w.rect.contains(*x, *y)).count() > 1;
+    if unsure && Some(id) != main {
+        note_unavailable(app, "several windows of the app are at that point on another Space, and which is on top cannot be told. Nothing was sent. Name an element (id) to choose the window, or bring one to the top of its app first (manage_window raise)");
+        return Err(ErrorCode::Conflict);
+    }
     Ok(Route::Window { dest: skylight::Dest { pid, id, x: at_x, y: at_y }, layer, seen, on_screen, unsure })
 }
 
@@ -4328,6 +4363,21 @@ mod tests {
         assert!(!needs_front(chord("cmd+a"), true));
         assert!(needs_front(chord("cmd+a"), false));
         assert!(!needs_front(chord("a"), false), "a plain key never did");
+    }
+
+    #[test]
+    fn a_key_judged_for_one_control_does_not_go_to_another_after_the_focus_was_lent() {
+        let go = |s: &str, had: bool, now: FocusNow| key_after_lending(&deskhand_core::parse_chord(s).unwrap(), had, now).map_err(|(c, _)| c);
+        for s in ["a", "cmd+v", "cmd+a", "Delete"] {
+            assert_eq!(go(s, true, FocusNow::Same), Ok(()), "{s}");
+            assert_eq!(go(s, true, FocusNow::Moved { secure: true }), Err(ErrorCode::Unsupported), "{s} into a password field");
+            assert_eq!(go(s, true, FocusNow::Unread), Err(ErrorCode::Conflict), "{s}: what cannot be read is not taken for safe");
+        }
+        assert_eq!(go("a", true, FocusNow::Moved { secure: false }), Err(ErrorCode::Conflict), "text goes only where it was judged for");
+        assert_eq!(go("cmd+s", true, FocusNow::Moved { secure: false }), Ok(()), "a shortcut is the app's");
+        assert_eq!(go("cmd+n", false, FocusNow::Unread), Ok(()), "an app with nothing focused, before or after");
+        assert_eq!(go("a", false, FocusNow::Unread), Err(ErrorCode::Conflict));
+        for now in [FocusNow::Moved { secure: true }, FocusNow::Unread] { assert_eq!(go("Return", true, now), Ok(()), "moves and submits only"); }
     }
 
     #[test]

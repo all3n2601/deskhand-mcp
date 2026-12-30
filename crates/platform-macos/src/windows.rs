@@ -12,6 +12,9 @@ use super::{ax, cgwin, note_unavailable, pid_of, resolve, skylight, yield_to_hum
 use core_foundation::base::CFType;
 use deskhand_core::{apply_window, child_id, parse_path, Bounds, ErrorCode, Outcome, WindowInfo, WindowOp, WindowSystem};
 
+/// Whether this would close a window listed under a `w` id.
+fn unjudged_close(id: &str, op: &WindowOp) -> bool { matches!(op, WindowOp::Close) && id.starts_with('w') }
+
 struct Mac<'a> { app: &'a str }
 
 fn label_of(el: &CFType) -> Option<String> {
@@ -84,6 +87,11 @@ impl WindowSystem for Mac<'_> {
     }
 
     fn write(&self, id: &str, op: &WindowOp) -> Result<(), ErrorCode> {
+        // a window accessibility has no element for was listed without its close button's label, so nothing has judged what closing it does
+        if unjudged_close(id, op) {
+            note_unavailable(self.app, "that window is on another Space and its close button has not been read yet. Nothing was done. Raise it first (manage_window raise, which leaves the app where it is), then list_windows gives it an ordinary id to close");
+            return Err(ErrorCode::Conflict);
+        }
         let el = self.window(id)?;
         let ok = match *op {
             WindowOp::Raise => ax::perform(&el, "AXRaise"),
@@ -113,4 +121,16 @@ pub fn list(app: &str) -> Result<Vec<WindowInfo>, ErrorCode> { Mac { app }.windo
 /// is on their screen).
 pub fn act(app: &str, id: &str, title: Option<&str>, op: &WindowOp) -> Result<Outcome, ErrorCode> {
     apply_window(&Mac { app }, id, title, op, yield_to_human)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_whose_close_button_was_never_read_is_not_closed() {
+        assert!(unjudged_close("w412", &WindowOp::Close));
+        assert!(!unjudged_close("1", &WindowOp::Close), "one that accessibility lists was judged");
+        assert!(!unjudged_close("w412", &WindowOp::Raise), "the way to get it listed");
+    }
 }
