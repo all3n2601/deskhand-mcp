@@ -1586,6 +1586,12 @@ api.runtime.onMessage.addListener((m, sender, respond) => {
     cleanUp().then(respond, () => respond({ err: "failed" }));
     return true;
   }
+  // the page agent of a background tab waiting to look again (`lookAgain` in content.js): a page's own timers are slowed there, this one is not
+  if (m?.type === "deskhand-sleep") {
+    if (sender?.id !== api.runtime.id || !sender.tab) return false;
+    setTimeout(() => respond(true), Math.min(Math.max(Number(m.ms) || 0, 0), 1000));
+    return true;
+  }
   if (m?.type === "deskhand-event" && sender.tab && watching) {
     try { port?.postMessage({ type: "event", tab: sender.tab.id, url: m.url, event: m.event }); } catch (_) { /* the port closed: its onDisconnect follows */ }
   }

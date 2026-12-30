@@ -39,6 +39,12 @@ pub struct Node {
     /// was given on purpose (`aria-label`, `aria-labelledby`, `title`), possibly none. `None`: the title is the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<String>,
+    /// For finding the node again, never shown: which element of the page this is, as `<element>` or `<element>#<id>`. The first part is
+    /// a name the page agent made up for the element itself (another element never has it, and an element the page made again gets a new
+    /// one); the second is the `id` (or `name`) the page's markup gives it, which outlives a re-render. It only ever tells look-alikes
+    /// apart: the role, the label and the surroundings must still be the same (see `reaim`). `None`: the backend does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool { *n == 0 }
@@ -216,13 +222,14 @@ impl<'a> Fmt<'a> {
 
 impl Node {
     pub fn new(id: impl Into<String>, role: impl Into<String>) -> Self {
-        Self { id: id.into(), role: role.into(), title: String::new(), value: None, children: vec![], collapsed: 0, bounds: None, note: None, modal: false, anchor: None, selected: false }
+        Self { id: id.into(), role: role.into(), title: String::new(), value: None, children: vec![], collapsed: 0, bounds: None, note: None, modal: false, anchor: None, key: None, selected: false }
     }
 
     pub fn with_title(mut self, t: impl Into<String>) -> Self { self.title = t.into(); self }
     pub fn with_value(mut self, v: impl Into<String>) -> Self { self.value = Some(v.into()); self }
     pub fn with_selected(mut self, s: bool) -> Self { self.selected = s; self }
     pub fn with_children(mut self, c: Vec<Node>) -> Self { self.children = c; self }
+    pub fn with_key(mut self, k: impl Into<String>) -> Self { self.key = Some(k.into()); self }
     pub fn with_anchor(mut self, a: impl Into<String>) -> Self { self.anchor = Some(a.into()); self }
     /// Mark this element as a modal dialog (see `modal`).
     pub fn with_modal(mut self) -> Self { self.modal = true; self }

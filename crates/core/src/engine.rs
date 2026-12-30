@@ -408,6 +408,10 @@ struct Expected {
     /// Which one of the `count` look-alikes (same role, title and ancestors), in tree order.
     nth: usize,
     count: usize,
+    /// What names the element itself, when the backend says (`Node::key`).
+    key: Option<String>,
+    /// The elements that were its look-alikes: none of them is ever taken for it.
+    others: Vec<String>,
 }
 
 /// One ancestor, as much of it as says it is the same ancestor later. Its name is the page's stable name for it when the
@@ -478,11 +482,24 @@ fn look_alikes<'a>(tree: &'a Node, role: &str, title: &str) -> Vec<(&'a Node, Ve
 /// Where the element `exp` describes is in `fresh` now: the same one of its look-alikes in order, or the
 /// only one if it was unique; `None` when there are several candidates and no way to tell which, and when
 /// nothing with its role and title is left under what it was under (never another control).
+///
+/// Where the backend names its elements (`Node::key`), that decides between look-alikes: the same element, else the one the page's
+/// markup gives the same id. When neither is there the page made the element again, and order may only be used if it made all of its
+/// look-alikes again too: one that is still there is another element, and with one gone and one added the order says nothing.
 fn heal_target<'a>(fresh: &'a Node, exp: &Expected) -> Option<&'a Node> {
     // only look-alikes under the same ancestors count: the same title in another window or
     // dialog is a different element
     let found: Vec<&Node> = look_alikes(fresh, &exp.role, &exp.title)
         .into_iter().filter(|(_, a)| same_above(a, &exp.above)).map(|(n, _)| n).collect();
+    if let Some(key) = &exp.key {
+        if let Some(n) = found.iter().find(|n| n.key.as_deref().is_some_and(|k| element_of(k) == element_of(key))) { return Some(n); }
+        if let Some(id) = markup_id_of(key) {
+            let marked: Vec<&&Node> = found.iter().filter(|n| n.key.as_deref().and_then(markup_id_of) == Some(id)).collect();
+            // (an id two of them share, then or now, names neither)
+            if let ([one], false) = (marked.as_slice(), exp.others.iter().any(|k| markup_id_of(k) == Some(id))) { return Some(one); }
+        }
+        if found.iter().filter_map(|n| n.key.as_deref()).any(|k| exp.others.iter().any(|o| element_of(o) == element_of(k))) { return None; }
+    }
     if found.len() == exp.count {
         found.get(exp.nth).copied() // the same set of look-alikes: take the same one in order
     } else if exp.count == 1 && found.len() == 1 {
@@ -491,6 +508,25 @@ fn heal_target<'a>(fresh: &'a Node, exp: &Expected) -> Option<&'a Node> {
         None // several candidates and no way to tell which: do not guess
     }
 }
+
+/// The two parts of a `Node::key`.
+fn element_of(key: &str) -> &str { key.split_once('#').map_or(key, |(e, _)| e) }
+fn markup_id_of(key: &str) -> Option<&str> { key.split_once('#').map(|(_, i)| i).filter(|i| !i.is_empty()) }
+
+/// What the element `id` of `tree` looked like there: enough to find it again.
+fn expected_in(tree: &Node, id: &str) -> Option<Expected> {
+    let node = tree.find_by_id(id)?;
+    let all = look_alikes(tree, &node.role, &node.title);
+    let above = all.iter().find(|(n, _)| n.id == node.id)?.1.clone();
+    let same: Vec<_> = all.iter().filter(|(_, a)| same_above(a, &above)).collect();
+    let nth = same.iter().position(|(n, _)| n.id == node.id)?;
+    let others = same.iter().filter(|(n, _)| n.id != node.id).filter_map(|(n, _)| n.key.clone()).collect();
+    Some(Expected { role: node.role.clone(), title: node.title.clone(), above, nth, count: same.len(), key: node.key.clone(), others })
+}
+
+/// Where the element that was `id` in the read `then` is in the read `now`, by the rule self-heal uses: the same role, the same label and
+/// the same surroundings, and one that can be told from its look-alikes. `None`: it is gone, or it cannot be told; never another element.
+pub fn reaim(then: &Node, id: &str, now: &Node) -> Option<String> { heal_target(now, &expected_in(then, id)?).map(|n| n.id.clone()) }
 
 /// The element a press or perform is aimed at.
 fn risky_target(action: &Action) -> Option<&str> {
@@ -1437,12 +1473,7 @@ impl<P: Platform> Engine<P> {
 
     fn expected(&self, app: &str, id: &str) -> Option<Expected> {
         let (tree, _) = self.served.get(&self.key(app))?;
-        let node = tree.find_by_id(id)?;
-        let all = look_alikes(tree, &node.role, &node.title);
-        let above = all.iter().find(|(n, _)| n.id == node.id)?.1.clone();
-        let same: Vec<_> = all.iter().filter(|(_, a)| same_above(a, &above)).collect();
-        let nth = same.iter().position(|(n, _)| n.id == node.id)?;
-        Some(Expected { role: node.role.clone(), title: node.title.clone(), above, nth, count: same.len() })
+        expected_in(tree, id)
     }
 
     /// Work out which id to act on. `Ok(None)` = unchanged; `Ok(Some(new))` = healed to `new`.

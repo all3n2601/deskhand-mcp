@@ -64,13 +64,14 @@ impl TreeReadWire {
     }
 }
 
+#[derive(Debug)]
 struct Served {
     version: u64,
     menus: bool,
     tree: Node,
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct AppViews {
     next: u64,
     kept: VecDeque<Served>,
@@ -78,7 +79,7 @@ struct AppViews {
 }
 
 /// The last few views served to each (session, app).
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Views {
     apps: HashMap<(String, String), AppViews>,
     clock: u64,

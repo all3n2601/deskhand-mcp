@@ -70,6 +70,7 @@ fn field(v: &Value, prefix: &str, third_party: Option<&str>) -> Option<FormField
         secret,
         unsupported: text(v, "unsupported", MAX_NOTE).filter(|t| !t.is_empty()).or_else(|| secret.then(|| "secret: ask the person to enter it".to_string())),
         third_party: third_party.map(String::from),
+        key: crate::dropdown::key(v),
     })
 }
 

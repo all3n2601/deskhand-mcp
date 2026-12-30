@@ -111,7 +111,7 @@ impl Platform for Browser {
 }
 
 fn blank() -> FormField {
-    FormField { id: String::new(), kind: String::new(), name: String::new(), value: None, checked: None, option: None, group: None, form: None, options: vec![], options_cut: None, multiple: false, required: false, invalid: false, validation: None, editable: true, secret: false, unsupported: None, third_party: None }
+    FormField { key: None, id: String::new(), kind: String::new(), name: String::new(), value: None, checked: None, option: None, group: None, form: None, options: vec![], options_cut: None, multiple: false, required: false, invalid: false, validation: None, editable: true, secret: false, unsupported: None, third_party: None }
 }
 fn text(id: &str, name: &str) -> FormField { FormField { id: id.into(), kind: "text".into(), name: name.into(), value: Some(String::new()), ..blank() } }
 fn opt(l: &str) -> FormOption { FormOption { value: l.to_lowercase(), label: l.into(), selected: false, disabled: false } }
@@ -377,7 +377,7 @@ fn an_approved_first_fill_does_not_let_the_rest_of_an_asking_batch_run() {
 }
 
 #[test]
-fn an_id_that_self_heal_would_aim_at_another_element_than_the_field_judged_is_not_written() {
+fn a_field_that_moved_since_it_was_read_is_filled_where_it_is_now_and_one_that_is_gone_is_not_written() {
     let (mut b, s) = backend_with(|e| e.with_self_heal(true));
     let (list, e) = call(&mut b, "browser_form_snapshot", json!({"app": "Chrome"}));
     assert!(!e, "{list}");
@@ -386,11 +386,18 @@ fn an_id_that_self_heal_would_aim_at_another_element_than_the_field_judged_is_no
     // the page drops Phone after the agent read it: Cover letter is now where Country was, and Country is a select that
     // would take "Dear team" as an option label
     { let mut st = s.borrow_mut(); st.fields.remove(3); renumber(&mut st.fields); }
-    let (t, e) = fill(&mut b, json!([{"id": first, "value": "Ada"}, {"id": letter.clone(), "value": "Dear team"}]));
+    let place = |st: &State, label: &str| st.fields.iter().find(|f| f.name == label).unwrap().id.clone();
+    let now = place(&s.borrow(), "Cover letter");
+    let (t, e) = fill(&mut b, json!([{"id": first.clone(), "value": "Ada"}, {"id": letter.clone(), "value": "Dear team"}]));
+    assert!(!e && t.starts_with("2 of 2 committed"), "{t}");
+    assert_eq!(s.borrow().sent, [("0.0".to_string(), "Ada".to_string()), (now, "Dear team".to_string())], "never what now stands where the letter was");
+    // and when the letter itself goes, its value is given to nothing
+    { let mut st = s.borrow_mut(); st.fields.retain(|f| f.name != "Cover letter"); renumber(&mut st.fields); st.sent.clear(); }
+    let (t, e) = fill(&mut b, json!([{"id": first, "value": "Grace"}, {"id": letter.clone(), "value": "Dear team"}]));
     assert!(e && t.starts_with("1 of 2 committed"), "{t}");
     let line = t.lines().find(|l| l.starts_with(&letter)).unwrap_or_else(|| panic!("{t}"));
-    assert!(line.contains("not attempted") && line.contains("now names another element"), "{t}");
-    assert_eq!(s.borrow().sent, [("0.0".to_string(), "Ada".to_string())], "only the field whose id still names what was judged was written");
+    assert!(line.contains("not attempted") && line.contains("is gone"), "{t}");
+    assert_eq!(s.borrow().sent, [("0.0".to_string(), "Grace".to_string())]);
 }
 
 #[test]

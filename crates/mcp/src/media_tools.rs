@@ -199,7 +199,7 @@ impl MediaState {
 
 /// Read the app's tree once and parse the player from it.
 fn read<B: Backend>(b: &mut B, app: &str) -> Result<MediaState, ToolResult> {
-    match b.tree_read(app, false, None) {
+    match tools::numbered(b, app, false, None) {
         Ok(TreeRead::Full { tree, .. }) => Ok(parse(&tree)),
         Ok(TreeRead::Delta { .. }) => Err(ToolResult::err("error: unavailable: the engine answered a full read with a delta".into())),
         Err(c) => Err(fail(b, c, Some(app))),

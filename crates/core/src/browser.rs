@@ -100,6 +100,9 @@ pub enum BrowserOp {
         #[serde(default, skip_serializing_if = "is_zero")] wait_ms: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")] done: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")] pin: Option<String>,
+        /// The control itself, as an earlier answer named it (`DropdownState::key`): looked for by that name, wherever it is in the page
+        /// by now, and by `id` only when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")] key: Option<String>,
     },
     /// Whether anything the page of the current agent tab shows matches the CSS `selector`, in the page itself and in its open shadow
     /// roots (not in frames, not in closed shadow roots), and how many such elements are visible (shown, with a box, nothing hidden
@@ -159,10 +162,19 @@ pub struct DropdownState {
     /// The option a `pin` read pinned: its id, one of `options`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<String>,
+    /// The page agent's own name for the control (`Node::key`), to ask about it again whatever the page moved meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// What has been typed into its box, for one that takes typing (`value` is what it shows, which can be the choice beside the box).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
+    /// The page is not on screen (a background tab): the browser slows its timers and draws no frames, so its lists come late.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// One option of an open dropdown list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DropdownOption {
     /// Its position, as `read_tree` gives it (`<tab index>.<path in page>`): an `AXMenuItem` titled with its label.
     pub id: String,
@@ -176,6 +188,12 @@ pub struct DropdownOption {
     /// Its label is longer than is read (`label` is only its start): it is never chosen, since what it says cannot all be judged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub long: bool,
+    /// The list marks it as chosen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+    /// The page agent's own name for it (`Node::key`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// One field the person is asked for (see `BrowserOp::RequestCredentials`): a node of the tab, and what it is for (`username`,
@@ -467,6 +485,9 @@ pub struct FormField {
     /// field (its name, value and options) is that site's, not the page's. `None` for the page itself and its same-origin frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub third_party: Option<String>,
+    /// The page agent's own name for the element (`Node::key`): never shown, for finding the field again after the page moved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 fn yes() -> bool { true }
@@ -547,7 +568,7 @@ mod tests {
         assert!(!BrowserOp::Frames.is_write());
         assert!(!BrowserOp::WaitSelector { selector: "#a".into(), wait_ms: 3000 }.is_write(), "it looks, and returns counts");
         assert!(!BrowserOp::PageState.is_write(), "it reads, and attaches nothing");
-        assert!(!BrowserOp::Dropdown { id: "0.1".into(), wait_ms: 500, done: false, pin: None }.is_write(), "it lists; the presses are actions of their own");
+        assert!(!BrowserOp::Dropdown { id: "0.1".into(), wait_ms: 500, done: false, pin: None, key: None }.is_write(), "it lists; the presses are actions of their own");
         assert!(BrowserOp::PageErrors.is_write(), "it attaches the debugger");
         assert!(BrowserOp::HandleDialog { id: "d1".into(), accept: true, prompt_text: None }.is_write());
         for op in [BrowserOp::OpenTab { url: "https://a.test/".into() }, BrowserOp::SelectTab { tab: 1, show: true }, BrowserOp::HandBack { tab: 1 }, BrowserOp::CloseTab { tab: 1 }, BrowserOp::ReleaseTab { tab: 1 }, BrowserOp::Navigate { url: "https://a.test/".into(), tab: None }] {
@@ -579,11 +600,11 @@ mod tests {
         assert_eq!(serde_json::from_str::<BrowserOp>(r##"{"op":"wait_selector","selector":"#a","wait_ms":900}"##).unwrap(), BrowserOp::WaitSelector { selector: "#a".into(), wait_ms: 900 });
         assert_eq!(BrowserOp::WaitSelector { selector: "input[value^=secret]".into(), wait_ms: 900 }.describe(), "wait_for_selector (900 ms)", "what was asked for is not logged");
         assert_eq!(serde_json::to_string(&SelectorState { visible: 2, hidden: 1, waited_ms: 0 }).unwrap(), r#"{"visible":2,"hidden":1}"#);
-        assert_eq!(serde_json::to_string(&BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 0, done: false, pin: None }).unwrap(), r#"{"op":"dropdown","id":"0.3"}"#);
-        assert_eq!(serde_json::to_string(&BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 0, done: false, pin: Some("Ohio".into()) }).unwrap(), r#"{"op":"dropdown","id":"0.3","pin":"Ohio"}"#);
-        assert_eq!(BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 0, done: false, pin: Some("Delete my account".into()) }.describe(), "browser_select_option 0.3 (check before the press)", "the label is the page's: not logged");
-        assert_eq!(serde_json::from_str::<BrowserOp>(r#"{"op":"dropdown","id":"0.3","wait_ms":800,"done":true}"#).unwrap(), BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 800, done: true, pin: None });
-        let d = DropdownState { kind: "custom".into(), open: true, options: vec![DropdownOption { id: "0.9".into(), label: "Ohio".into(), disabled: false, submits: false, long: false }], ..Default::default() };
+        assert_eq!(serde_json::to_string(&BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 0, done: false, pin: None, key: None }).unwrap(), r#"{"op":"dropdown","id":"0.3"}"#);
+        assert_eq!(serde_json::to_string(&BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 0, done: false, pin: Some("Ohio".into()), key: None }).unwrap(), r#"{"op":"dropdown","id":"0.3","pin":"Ohio"}"#);
+        assert_eq!(BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 0, done: false, pin: Some("Delete my account".into()), key: None }.describe(), "browser_select_option 0.3 (check before the press)", "the label is the page's: not logged");
+        assert_eq!(serde_json::from_str::<BrowserOp>(r#"{"op":"dropdown","id":"0.3","wait_ms":800,"done":true}"#).unwrap(), BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 800, done: true, pin: None, key: None });
+        let d = DropdownState { kind: "custom".into(), open: true, options: vec![DropdownOption { id: "0.9".into(), label: "Ohio".into(), disabled: false, submits: false, long: false, ..Default::default() }], ..Default::default() };
         assert_eq!(serde_json::to_string(&d).unwrap(), r#"{"kind":"custom","open":true,"options":[{"id":"0.9","label":"Ohio"}]}"#);
         let t = TabInfo { id: 3, title: None, url: None, active: false, owner: Some(TabOwner::Created), loading: false, current: false };
         assert_eq!(serde_json::to_string(&t).unwrap(), r#"{"id":3,"active":false,"owner":"created"}"#);

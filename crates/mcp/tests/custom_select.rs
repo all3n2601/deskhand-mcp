@@ -90,7 +90,7 @@ impl Platform for Page {
         if pin.is_some() { let f = self.w.borrow().on_pin; if let Some(f) = f { f(&mut self.w.borrow_mut()); } }
         let w = self.w.borrow();
         if w.secret { return Ok(CapResult::Text { text: serde_json::to_string(&DropdownState { kind: "custom".into(), secret: true, ..Default::default() }).unwrap() }); }
-        let options: Vec<DropdownOption> = w.shown().into_iter().map(|(i, l, d)| DropdownOption { id: format!("0.{}", 2 + i), label: l.chars().take(1000).collect(), disabled: d, submits: false, long: l.chars().count() > 1000 }).collect();
+        let options: Vec<DropdownOption> = w.shown().into_iter().map(|(i, l, d)| DropdownOption { id: format!("0.{}", 2 + i), label: l.chars().take(1000).collect(), disabled: d, submits: false, long: l.chars().count() > 1000, ..Default::default() }).collect();
         // a pin: the one option with that label (any case), if it is one that may be pressed
         let pinned = pin.as_ref().and_then(|p| {
             let hits: Vec<&DropdownOption> = options.iter().filter(|o| o.label.to_lowercase() == p.to_lowercase()).collect();

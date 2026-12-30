@@ -1,24 +1,38 @@
 //! `browser_select_option` on a dropdown the page built (a React-style combobox, a `ul`/`li` list behind a button, a typeahead): there
 //! is no `<select>` to set, so it is chosen the way a person would, in steps that are each an ordinary engine action:
 //!
-//! 1. press the control (`press`: the risky-label check, approvals, budgets, the stop and the audit log, as for any press);
-//! 2. if no list shows and the control takes typing, put the label in it (`set_value`: the secret guard refuses a password, a code or a
-//!    card field) so the list filters to it; if still none, press Down (`press_key`) as a keyboard user would;
+//! 1. press the control (`press`: the risky-label check, approvals, budgets, the stop and the audit log, as for any press), and take
+//!    the option from the list that shows, if it is there;
+//! 2. if it is not and the control takes typing, put the label in it (`set_value`: the secret guard refuses a password, a code or a
+//!    card field) so the list filters to it, and wait for a list that is fetched; a label the list's own filter finds nothing for is
+//!    tried by its beginning ("Master's" by "Master": the page may write another apostrophe). The option must fit the whole label asked
+//!    for, whatever was typed. If no list shows at all, press Down (`press_key`) as a keyboard user would;
 //! 3. read the options the list shows (`BrowserOp::Dropdown`, read-only), pick one by its whole visible label here, find it again by
 //!    that label in the list as it is right before the press (`pin`: exactly one option must have it, still enabled), and press it
 //!    (`press`, judged by the option's own whole label; the page agent refuses the press if, as it is made, the element is not the
 //!    pinned option, still in the list, saying the same words);
-//! 4. read what the control shows, close the list with Escape if it stayed open, and say whether the choice took.
+//! 4. read what the control shows, close the list with Escape if it stayed open, and say whether the choice took. A control that shows a
+//!    shorter form of the label ("+1" for "United States +1") is opened once more to see which option the list marks as chosen.
+//!
+//! The page redraws itself at every one of these steps, so the control and the options are followed as elements (`key`, a name the page
+//! agent gives an element for as long as it exists), never as positions remembered from an earlier step.
 //!
 //! A rule that would ask a person about one of the steps makes the call refuse before anything is done (as `browser_press_key` with
 //! an `id` does): the steps are then made one at a time, each asked about on its own. Nothing here submits a form: a control or an
 //! option that is a submit button is never pressed, and no step presses Enter.
 use crate::backend::Backend;
-use crate::tools::{run_action_plain, ToolResult};
-use deskhand_core::{quote, token, Action, BrowserOp, CapResult, Capability, DropdownOption, DropdownState, ElementId, ErrorCode, PlanVerdict};
+use crate::tools::{run_action_plain, view, where_now, ToolResult};
+use deskhand_core::{quote, Node, token, Action, BrowserOp, CapResult, Capability, DropdownOption, DropdownState, ElementId, ErrorCode, PlanVerdict};
 
 /// How long to wait for a list to show after a step, in milliseconds.
 const LIST_WAIT_MS: u32 = 1500;
+/// How long a list is given to change into one that has the option: from the last change seen in it, and in all, while it says it is
+/// loading. In a background tab the page's own timers run once a second at best, so a filter that waits for a pause in the typing is late.
+const STILL_MS: u64 = 1200;
+const STILL_HIDDEN_MS: u64 = 3500;
+const LOADING_MS: u64 = 12_000;
+/// Between two looks at a list that is being waited for.
+const LOOK_MS: u64 = 250;
 /// The most labels a refusal lists.
 const SHOWN_IN_ERROR: usize = 20;
 /// The most characters of a label shown to the model (a label is matched and judged whole; only what is shown is shortened).
@@ -39,8 +53,41 @@ pub(crate) enum Pick<'a> {
     Missing,
 }
 
-/// Case and runs of white space do not matter.
-fn norm(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase() }
+/// Case, runs of white space, and which of the alike quotes and dashes a page writes do not matter.
+fn norm(s: &str) -> String {
+    let same: String = s.chars().map(|c| match c {
+        '\u{2018}' | '\u{2019}' | '\u{02BC}' | '\u{2032}' | '`' | '\u{00B4}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{2033}' => '"',
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        c => c,
+    }).collect();
+    same.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// The label a model means: what it read is printed with `\u{27}` for an apostrophe, and it may send that back as it is.
+fn meant(want: &str) -> String {
+    let mut out = String::new();
+    let mut rest = want;
+    while let Some(i) = rest.find("\\u{") {
+        let tail = &rest[i + 3..];
+        let c = tail.find('}').and_then(|end| u32::from_str_radix(&tail[..end], 16).ok().and_then(char::from_u32).filter(|c| !c.is_control()).map(|c| (c, end)));
+        out.push_str(&rest[..i]);
+        match c { Some((c, end)) => { out.push(c); rest = &tail[end + 1..]; } None => { out.push_str("\\u{"); rest = tail; } }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What to type to find `want` in a list that filters: the label, then its beginning (what is before a quote, a comma or a bracket: the
+/// page may write that part another way), then its first word. Only what is typed gets shorter, never what an option has to fit.
+fn queries(want: &str) -> Vec<String> {
+    let whole = want.trim().trim_end_matches('\u{2026}').trim().to_string();
+    let start = whole.split(['\'', '\u{2018}', '\u{2019}', '"', '\u{201C}', ',', '(', '/', ':', ';']).next().unwrap_or_default().trim().to_string();
+    let word = whole.split_whitespace().next().unwrap_or_default().trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let mut out = vec![whole];
+    for q in [start, word] { if q.chars().count() >= 3 && !out.contains(&q) { out.push(q); } }
+    out
+}
 
 /// The option `want` names: the one whose label is it (any case), else the only one whose label starts with it, else the only one
 /// whose label contains it. Two at the first tier that has any is ambiguous, whatever the later tiers say: "New York" names the
@@ -48,7 +95,10 @@ fn norm(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ").
 pub(crate) fn choose<'a>(options: &'a [DropdownOption], want: &str) -> Pick<'a> {
     let w = norm(want);
     if w.is_empty() { return Pick::Missing; }
-    let tiers: [&dyn Fn(&str) -> bool; 3] = [&|l: &str| l == w, &|l: &str| l.starts_with(&w), &|l: &str| l.contains(&w)];
+    // a long label is shown cut, with a "…" at its end: sent back so, it is the beginning of the label
+    let part = w.strip_suffix('\u{2026}').map_or(w.as_str(), str::trim_end);
+    if part.is_empty() { return Pick::Missing; }
+    let tiers: [&dyn Fn(&str) -> bool; 3] = [&|l: &str| l == w, &|l: &str| l.starts_with(part), &|l: &str| l.contains(part)];
     for fits in tiers {
         let hits: Vec<&DropdownOption> = options.iter().filter(|o| fits(&norm(&o.label))).collect();
         match hits.len() {
@@ -66,6 +116,23 @@ pub(crate) fn shows(value: &str, label: &str) -> bool {
     !l.is_empty() && (v == l || v.contains(&l))
 }
 
+/// Whether what the control shows is a shorter form of the label: whole words of it, one after the other ("+ 1" for "United States +1",
+/// "US" for "US (United States)"). Not proof by itself: "+1" is Canada too.
+fn short_form(value: &str, label: &str) -> bool {
+    fn words(s: &str) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        let mut last = ' ';
+        for c in norm(s).chars() {
+            // letters and digits make words; a plus is part of the number after it, and any other sign says nothing
+            if c.is_alphanumeric() { if last.is_alphanumeric() { out.last_mut().expect("a word was begun").push(c); } else { out.push(c.to_string()); } }
+            last = c;
+        }
+        out
+    }
+    let (v, l) = (words(value), words(label));
+    !v.is_empty() && v.len() <= l.len() && l.windows(v.len()).any(|w| w == v.as_slice())
+}
+
 /// Up to `SHOWN_IN_ERROR` labels, quoted, with the disabled ones marked and the rest counted.
 pub(crate) fn labels(options: &[&DropdownOption], more: u32) -> String {
     let mut s = options.iter().take(SHOWN_IN_ERROR).map(|o| format!("{}{}", said(&o.label), if o.disabled { " [disabled]" } else { "" })).collect::<Vec<_>>().join(", ");
@@ -73,61 +140,6 @@ pub(crate) fn labels(options: &[&DropdownOption], more: u32) -> String {
     if rest > 0 { s.push_str(&format!(" (and {rest} more not listed)")); }
     if s.is_empty() { s.push_str("(no options)"); }
     s
-}
-
-/// Read the dropdown `id`; a read that lists options also says where the control is now, and `id` follows it.
-fn read<B: Backend>(b: &mut B, app: &str, id: &mut String, wait_ms: u32, done: bool, why: fn(ErrorCode, Option<&str>) -> String) -> Result<DropdownState, ToolResult> {
-    read_op(b, app, id, BrowserOp::Dropdown { id: id.clone(), wait_ms, done, pin: None }, why)
-}
-
-fn read_op<B: Backend>(b: &mut B, app: &str, id: &mut String, op: BrowserOp, why: fn(ErrorCode, Option<&str>) -> String) -> Result<DropdownState, ToolResult> {
-    let r = b.capability(&Capability::Browser { app: app.to_string(), op });
-    let state = match r {
-        Ok(CapResult::Text { text }) => serde_json::from_str::<DropdownState>(&text).map_err(|_| ToolResult::err("error: unsupported: unexpected answer".into()))?,
-        Ok(_) => return Err(ToolResult::err("error: unsupported: unexpected answer".into())),
-        Err(c) => return Err(ToolResult::err(why(c, Some(app)))),
-    };
-    // the options' ids are positions in the page as it is now: what the engine remembers the agent saw must be this page, or a self-heal
-    // would re-aim the press at whatever stood at that position in an older read
-    // and so is the control's own: a list the page opens can move it (a node inserted before it), also while the list is still empty
-    // (loading, or filtered to nothing), and the next press, the typing and the next read must aim at where it is now
-    let moved = state.control.as_ref().is_some_and(|c| c != id);
-    if !state.options.is_empty() || moved {
-        if let Err(c) = b.tree_view(app, false) { return Err(ToolResult::err(why(c, Some(app)))); }
-        if let Some(c) = &state.control { id.clone_from(c); }
-    }
-    Ok(state)
-}
-
-/// What names the control when its position has moved: its role and its label. A list the page opens inserts nodes before the control
-/// (and everything after it), so the id the agent was given can name nothing, or another element, on the very next read.
-pub(crate) struct Anchor { role: String, title: String }
-
-fn anchor_of<B: Backend>(b: &mut B, app: &str, id: &str) -> Option<Anchor> {
-    let t = b.tree_view(app, false).ok()?;
-    let n = t.find_by_id(id)?;
-    (!n.title.is_empty()).then(|| Anchor { role: n.role.clone(), title: n.title.clone() })
-}
-
-/// Where the control is now: the one element of the page with its role and label (the page as it is now: read afresh), or `None` when
-/// there is none or more than one (nothing is guessed between two controls with one label).
-fn relocate<B: Backend>(b: &mut B, app: &str, anchor: &Anchor) -> Option<String> {
-    let t = b.tree_view(app, false).ok()?;
-    match t.all_matching(&anchor.role, &anchor.title).as_slice() { [one] => Some(one.id.clone()), _ => None }
-}
-
-/// `read`, and when the control is not where `id` says (the page answered `not_found`), once more from where it is now.
-fn read_again<B: Backend>(b: &mut B, app: &str, id: &mut String, anchor: Option<&Anchor>, wait_ms: u32, done: bool, why: fn(ErrorCode, Option<&str>) -> String) -> Result<DropdownState, ToolResult> {
-    match read(b, app, id, wait_ms, done, why) {
-        Err(e) if e.text.starts_with("error: not_found") => {
-            // the page was read afresh to look for it, which also gives the page agent the ids it is asked about: even a control that
-            // is where it was is found this time
-            let Some(now) = anchor.and_then(|a| relocate(b, app, a)) else { return Err(e) };
-            *id = now;
-            read(b, app, id, wait_ms, done, why)
-        }
-        r => r,
-    }
 }
 
 /// Whether a list that has shown is only the page saying it is still fetching its options ("Loading...", "Searching..."): a list that
@@ -139,39 +151,151 @@ fn loading(s: &DropdownState) -> bool {
     })
 }
 
-/// How many times a list that says it is loading is looked at again, a second apart (about six seconds in all with the reads' own wait).
-const LOADING_LOOKS: u32 = 4;
-
-/// `state` again while it only says it is loading, up to `LOADING_LOOKS` times. A list that never loads is the last look as it is.
-fn after_loading<B: Backend>(b: &mut B, app: &str, id: &mut String, anchor: Option<&Anchor>, mut state: DropdownState, why: fn(ErrorCode, Option<&str>) -> String) -> Result<DropdownState, ToolResult> {
-    for _ in 0..LOADING_LOOKS {
-        if !loading(&state) { break; }
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        state = read_again(b, app, id, anchor, LIST_WAIT_MS, false, why)?;
-    }
-    Ok(state)
+/// Whether a list that has shown is only the page saying it has nothing for what was typed, or that something has to be typed: a line in
+/// an open list, not an option. (Judged only of a line that is alone. A page whose one option really says this can still be asked for it.)
+fn notice(s: &DropdownState) -> bool {
+    let [only] = s.options.as_slice() else { return false };
+    let l = norm(&only.label);
+    let l = l.trim_end_matches(['.', '!', '\u{2026}']).trim();
+    ["no options", "no results", "no matches", "no matching", "no items", "no data", "nothing found", "not found", "type to search", "start typing", "please enter", "please type", "enter at least", "type at least"].iter().any(|n| l.starts_with(n))
 }
 
-/// Find `option` again, by its whole label, in the list of the dropdown `id` as it is now, and pin it (see `BrowserOp::Dropdown`): the
-/// id to press, or why nothing may be. Exactly one option must have the label, and it must still be one that may be pressed.
-fn recheck<B: Backend>(b: &mut B, app: &str, id: &mut String, anchor: Option<&Anchor>, option: &DropdownOption, why: fn(ErrorCode, Option<&str>) -> String) -> Result<String, ToolResult> {
-    let op_for = |id: &str| BrowserOp::Dropdown { id: id.to_string(), wait_ms: 0, done: false, pin: Some(option.label.clone()) };
-    let now = match read_op(b, app, id, op_for(id), why) {
-        Err(e) if e.text.starts_with("error: not_found") => match anchor.and_then(|a| relocate(b, app, a)) {
-            Some(here) => { *id = here; read_op(b, app, id, op_for(id), why)? }
-            _ => return Err(e),
-        },
-        r => r?,
-    };
-    let want = norm(&option.label);
-    let same: Vec<&DropdownOption> = now.options.iter().filter(|o| norm(&o.label) == want).collect();
-    let changed = |what: String| ToolResult::err(format!("error: conflict: the list changed between reading it and pressing: {what}, so nothing was pressed. Read it again and retry"));
-    match (same.as_slice(), &now.pinned) {
-        ([], _) => Err(changed(format!("no option is labelled {} any more", said(&option.label)))),
-        ([o], Some(p)) if &o.id == p && !o.disabled && !o.submits && !o.long => Ok(p.clone()),
-        ([o], _) if o.disabled => Err(changed(format!("the option {} is now disabled", said(&option.label)))),
-        ([_], _) => Err(changed(format!("the option {} could not be checked", said(&option.label)))),
-        (many, _) => Err(changed(format!("{} options are now labelled {}", many.len(), said(&option.label)))),
+type Why = fn(ErrorCode, Option<&str>) -> String;
+
+/// The dropdown being chosen in: the element, wherever the page has it now.
+struct Drop<'a, B: Backend> {
+    b: &'a mut B,
+    app: &'a str,
+    why: Why,
+    /// Where it was at the last look, a position in the outline read right after it.
+    id: String,
+    /// The page agent's name for the element (none from an extension from before keys: then it is followed by position and label).
+    key: Option<String>,
+    done: Vec<String>,
+}
+
+/// The position of the element with this name in `tree`.
+fn at_key(tree: &Node, key: Option<&str>) -> Option<String> {
+    let key = key?;
+    if tree.key.as_deref() == Some(key) { return Some(tree.id.clone()); }
+    tree.children.iter().find_map(|c| at_key(c, Some(key)))
+}
+
+impl<B: Backend> Drop<'_, B> {
+    fn ask(&mut self, wait_ms: u32, done: bool, pin: Option<&str>) -> Result<DropdownState, ErrorCode> {
+        let op = BrowserOp::Dropdown { id: self.id.clone(), wait_ms, done, pin: pin.map(String::from), key: self.key.clone() };
+        match self.b.capability(&Capability::Browser { app: self.app.to_string(), op })? {
+            CapResult::Text { text } => serde_json::from_str(&text).map_err(|_| ErrorCode::Unsupported),
+            _ => Err(ErrorCode::Unsupported),
+        }
+    }
+
+    /// Look at the dropdown: what it shows and, unless `done` (which ends the listing), the options of its list, waiting up to `wait_ms` for
+    /// one. The outline is read right after, so that what the engine remembers the agent saw is this page (its self-heal would aim a
+    /// press at whatever stood at that position in an older read), and the control's and the options' positions are taken from it.
+    fn look(&mut self, wait_ms: u32, done: bool, pin: Option<&str>) -> Result<DropdownState, ToolResult> {
+        let mut s = match self.ask(wait_ms, done, pin) {
+            Err(ErrorCode::NotFound) => {
+                // the page made it again, or moved it: looked for by what it is, and only where there is no doubt which it is
+                let (id, page) = where_now(self.b, self.app, &self.id).map_err(|c| self.failure(c))?;
+                self.key = page.find_by_id(&id).and_then(|n| n.key.clone());
+                self.id = id;
+                self.ask(wait_ms, done, pin).map_err(|c| self.failure(c))?
+            }
+            r => r.map_err(|c| self.failure(c))?,
+        };
+        if s.key.is_some() { self.key.clone_from(&s.key); }
+        let page = view(self.b, self.app, false).map_err(|c| self.failure(c))?;
+        match (&self.key, at_key(&page, self.key.as_deref())) {
+            (_, Some(at)) => self.id = at,
+            (Some(_), None) => return Err(self.failure(ErrorCode::NotFound)), // gone between the two reads: its old place is not it
+            (None, None) => if let Some(at) = &s.control { self.id.clone_from(at); },
+        }
+        let pinned = s.pinned.take();
+        s.options.retain_mut(|o| {
+            let given = o.id.clone();
+            if o.key.is_some() { match at_key(&page, o.key.as_deref()) { Some(at) => o.id = at, None => return false } } // gone already
+            if pinned.as_deref() == Some(given.as_str()) { s.pinned = Some(o.id.clone()); }
+            true
+        });
+        Ok(s)
+    }
+
+    fn failure(&self, c: ErrorCode) -> ToolResult { ToolResult::err((self.why)(c, Some(self.app))) }
+
+    fn act(&mut self, a: Action) -> ToolResult { run_action_plain(self.b, self.app, a, self.why) }
+    fn press(&mut self) -> ToolResult { let id = self.id.clone(); self.act(Action::Click(ElementId(id))) }
+    fn type_in(&mut self, text: &str) -> ToolResult { let id = self.id.clone(); self.act(Action::SetValue(ElementId(id), text.to_string())) }
+
+    /// The list once it has the option `want` names, or once nothing more is to be expected of it: it says it is loading for too long, or it
+    /// has not changed for a while. A list being fetched shows what it had, or a "No options", before it shows what was asked for.
+    fn list_for(&mut self, want: &str) -> Result<DropdownState, ToolResult> {
+        use std::time::{Duration, Instant};
+        let began = Instant::now();
+        let mut s = self.look(LIST_WAIT_MS, false, None)?;
+        let mut changed = Instant::now();
+        loop {
+            let still = Duration::from_millis(if s.hidden { STILL_HIDDEN_MS } else { STILL_MS });
+            let enough = if loading(&s) { began.elapsed() >= Duration::from_millis(LOADING_MS) } else {
+                match choose(&s.options, want) {
+                    Pick::One(o) if norm(&o.label) == norm(want) => true,
+                    // the only one that fits so far: another may come with what is typed being looked up
+                    Pick::One(_) => changed.elapsed() >= still / 2,
+                    _ => changed.elapsed() >= still || began.elapsed() >= Duration::from_millis(LOADING_MS),
+                }
+            };
+            if enough { return Ok(s); }
+            std::thread::sleep(Duration::from_millis(LOOK_MS));
+            let next = self.look(LIST_WAIT_MS, false, None)?;
+            let labels = |s: &DropdownState| s.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>();
+            if labels(&next) != labels(&s) { changed = Instant::now(); }
+            s = next;
+        }
+    }
+
+    /// Leave the control as it was found: its list closed (Escape, only when it is open: a dialog around the form takes it too) and what
+    /// was typed to filter taken out again. The listing is forgotten. A step that is refused here changes nothing.
+    fn leave(&mut self, typed: Option<&str>) {
+        let Ok(mut s) = self.look(0, true, None) else { return };
+        for _ in 0..2 {
+            if s.open {
+                let _ = self.act(Action::Key("Escape".into()));
+                match self.look(0, true, None) { Ok(x) => s = x, Err(_) => return }
+            }
+            let Some(before) = typed else { return };
+            if s.typed.as_deref().unwrap_or_default() == before { return; }
+            let _ = self.type_in(before);
+            match self.look(0, true, None) { Ok(x) => s = x, Err(_) => return }
+        }
+    }
+
+    /// Find `option` again, by its whole label, in the list as it is now, and pin it (see `BrowserOp::Dropdown`): the id to press, or why
+    /// nothing may be. Exactly one option must have the label, and it must still be one that may be pressed.
+    fn recheck(&mut self, option: &DropdownOption) -> Result<String, ToolResult> {
+        let now = self.look(0, false, Some(&option.label))?;
+        let want = norm(&option.label);
+        let same: Vec<&DropdownOption> = now.options.iter().filter(|o| norm(&o.label) == want).collect();
+        let changed = |what: String| ToolResult::err(format!("error: conflict: the list changed between reading it and pressing: {what}, so nothing was pressed. Read it again and retry"));
+        match (same.as_slice(), &now.pinned) {
+            ([], _) => Err(changed(format!("no option is labelled {} any more", said(&option.label)))),
+            ([o], Some(p)) if &o.id == p && !o.disabled && !o.submits && !o.long => Ok(p.clone()),
+            ([o], _) if o.disabled => Err(changed(format!("the option {} is now disabled", said(&option.label)))),
+            ([_], _) => Err(changed(format!("the option {} could not be checked", said(&option.label)))),
+            (many, _) => Err(changed(format!("{} options are now labelled {}", many.len(), said(&option.label)))),
+        }
+    }
+
+    /// Which option the list marks as chosen, opened once more: `Some(true)` the one with this label, `Some(false)` another, `None` when it
+    /// marks none or does not open. The list is closed again.
+    fn marked(&mut self, option: &DropdownOption) -> Option<bool> {
+        if self.press().is_error { return None; }
+        self.done.push("opened it again to see what is chosen".into());
+        let s = self.look(LIST_WAIT_MS, false, None).ok();
+        self.leave(None);
+        let s = s?;
+        let want = norm(&option.label);
+        let chosen: Vec<&DropdownOption> = s.options.iter().filter(|o| o.selected).collect();
+        if chosen.is_empty() { None } else { Some(chosen.iter().any(|o| norm(&o.label) == want) && s.options.iter().filter(|o| norm(&o.label) == want).count() == 1) }
     }
 }
 
@@ -192,100 +316,135 @@ fn refused(s: &DropdownState, tok: &str) -> Option<ToolResult> {
     None
 }
 
-/// Choose `want` in the dropdown `id` (a position), which `first` (a fresh `BrowserOp::Dropdown` read) says is one the page built.
-pub(crate) fn select<B: Backend>(b: &mut B, app: &str, id: &str, want: &str, first: DropdownState, why: fn(ErrorCode, Option<&str>) -> String) -> ToolResult {
-    let name = b.refs().name(app, id);
-    // the control's position can move when its list shows (a list the page puts before it): each read says where it is now
-    let mut id = id.to_string();
-    let tok = token(&name);
+/// Choose `want` in the dropdown at `id` of the newest read, the element the page agent calls `key`, which the model calls `name` and which
+/// `first` (a fresh `BrowserOp::Dropdown` read) says is one the page built.
+#[allow(clippy::too_many_arguments)] // the parts of one call
+pub(crate) fn select<B: Backend>(b: &mut B, app: &str, id: &str, key: Option<String>, name: &str, want: &str, first: DropdownState, why: Why) -> ToolResult {
+    let tok = token(name);
     if let Some(e) = refused(&first, &tok) { return e; }
+    let want = meant(want);
+    let want = want.as_str();
     if want.trim().is_empty() { return ToolResult::err("error: invalid_input: `option` is the visible label of the option to choose".into()); }
     let before = first.value.clone().unwrap_or_default();
-    let type_in = |id: &str| Action::SetValue(ElementId(id.to_string()), want.to_string());
-    let (open, down, escape) = (Action::Click(ElementId(id.clone())), Action::Key("Down".into()), Action::Key("Escape".into()));
-    let first_type = type_in(&id);
+    let typed_before = first.typed.clone();
+    let element = || ElementId(id.to_string());
+    let (open, down, escape) = (Action::Click(element()), Action::Key("Down".into()), Action::Key("Escape".into()));
+    let first_type = Action::SetValue(element(), want.to_string());
     // a rule that asks a person about a step: doing the first steps and then holding the last would leave half a choice made
     let mut planned = vec![&open, &down, &escape];
     if first.typeahead { planned.push(&first_type); }
     if planned.into_iter().any(|a| asks(b, app, a)) {
         return ToolResult::err(format!("error: invalid_input: choosing in {tok} takes several actions (press it, maybe type the label or press Down, press the option, Escape) and a rule asks a person to approve one of them, so nothing was done. Make the steps one at a time: press {tok}, then read_tree (the open list's options are MenuItems) and press the option"));
     }
-    let anchor = anchor_of(b, app, &id);
-    // the outline just read gave the page agent its ids again, so `id` now names what that read shows: the control is judged once more as
-    // it stands there (a page that moved between the first read and this one could have put another element at that position), and
-    // the first press is aimed at the element that was judged
-    let mut done: Vec<String> = vec![];
-    let mut state = match read_again(b, app, &mut id, anchor.as_ref(), 0, false, why) { Ok(s) => s, Err(e) => return failed(e, "reading the control", &done) };
+    let mut d = Drop { b, app, why, id: id.to_string(), key: key.or(first.key), done: vec![] };
+    // the control is judged once more as it stands in the outline the first press is aimed by
+    let mut state = match d.look(0, false, None) { Ok(s) => s, Err(e) => return failed(e, "reading the control", &d.done) };
     if state.kind != "custom" { return ToolResult::err(format!("error: invalid_input: {tok} is no longer a dropdown the page built (the page changed since it was read): nothing was pressed. Read browser_form_snapshot again")); }
     if let Some(e) = refused(&state, &tok) { return e; }
-    let open = Action::Click(ElementId(id.clone())); // where the control is now
+    let found = |s: &DropdownState| choose(&s.options, want) != Pick::Missing;
     if state.options.is_empty() {
-        let r = run_action_plain(b, app, open.clone(), why);
-        if r.is_error { return failed(r, "pressing the dropdown", &done); }
-        done.push("pressed it".into());
-        state = match read_again(b, app, &mut id, anchor.as_ref(), LIST_WAIT_MS, false, why).and_then(|s| after_loading(b, app, &mut id, anchor.as_ref(), s, why)) { Ok(s) => s, Err(e) => return failed(e, "reading its list", &done) };
+        let r = d.press();
+        if r.is_error { return failed(r, "pressing the dropdown", &d.done); }
+        d.done.push("pressed it".into());
+        state = match d.look(LIST_WAIT_MS, false, None) { Ok(s) => s, Err(e) => return failed(e, "reading its list", &d.done) };
+        if loading(&state) && !state.typeahead { state = match d.list_for(want) { Ok(s) => s, Err(e) => return failed(e, "reading its list", &d.done) }; }
     }
-    if state.typeahead && (state.options.is_empty() || choose(&state.options, want) == Pick::Missing) {
-        let r = run_action_plain(b, app, type_in(&id), why);
-        // a box that reformats what it is given still filters on it: only a refusal stops here
-        if r.is_error && !r.text.starts_with("error: verify_failed") { return failed(r, "typing the label to filter the list", &done); }
-        done.push(format!("typed {}", quote(want)));
-        state = match read_again(b, app, &mut id, anchor.as_ref(), LIST_WAIT_MS, false, why).and_then(|s| after_loading(b, app, &mut id, anchor.as_ref(), s, why)) { Ok(s) => s, Err(e) => return failed(e, "reading its list", &done) };
+    let mut typed = None;
+    // every option that was seen: a list that filters shows fewer and fewer of them
+    let mut seen = if notice(&state) || loading(&state) { vec![] } else { state.options.clone() };
+    if state.typeahead && !found(&state) {
+        for q in queries(want) {
+            let r = d.type_in(&q);
+            // a box that reformats what it is given still filters on it: only a refusal stops here
+            if r.is_error && !r.text.starts_with("error: verify_failed") {
+                let r = failed(r, "typing the label to filter the list", &d.done);
+                d.leave(typed_before.as_deref().filter(|_| typed.is_some()));
+                return r;
+            }
+            d.done.push(format!("typed {}", quote(&q)));
+            typed = typed_before.as_deref().or(Some(""));
+            state = match d.list_for(want) { Ok(s) => s, Err(e) => return failed(e, "reading its list", &d.done) };
+            if found(&state) { break; }
+            if !notice(&state) && !loading(&state) && !state.options.is_empty() { seen.clone_from(&state.options); }
+            if state.options.is_empty() { break; } // no list at all: typing less does not open one
+        }
     }
     if state.options.is_empty() {
-        let r = run_action_plain(b, app, down.clone(), why);
-        if r.is_error { return failed(r, "pressing Down to open the list", &done); }
-        done.push("pressed Down".into());
-        state = match read_again(b, app, &mut id, anchor.as_ref(), LIST_WAIT_MS, false, why).and_then(|s| after_loading(b, app, &mut id, anchor.as_ref(), s, why)) { Ok(s) => s, Err(e) => return failed(e, "reading its list", &done) };
+        let r = d.act(down);
+        if r.is_error { return failed(r, "pressing Down to open the list", &d.done); }
+        d.done.push("pressed Down".into());
+        state = match d.list_for(want) { Ok(s) => s, Err(e) => return failed(e, "reading its list", &d.done) };
     }
+    let background = |s: &DropdownState| if s.hidden { " The tab is in the background, where some pages do not draw their lists: browser_select_tab with show true brings it up." } else { "" };
     if state.options.is_empty() {
-        return ToolResult::err(format!("error: unsupported: no list of options showed after {} ({}): nothing was chosen. Look at the page (read_tree, browser_screenshot) and press what opens it", tok, done.join(", ")));
+        d.leave(typed);
+        return ToolResult::err(format!("error: unsupported: no list of options showed after {} ({}): nothing was chosen. Look at the page (read_tree, browser_screenshot) and press what opens it.{}", tok, d.done.join(", "), background(&state)));
     }
-    let all: Vec<&DropdownOption> = state.options.iter().collect();
-    // the list is not left open behind a refusal (Escape closes it; a refused Escape changes nothing), and the listing is forgotten
-    let refuse = |b: &mut B, id: &str, text: String| -> ToolResult {
-        let _ = run_action_plain(b, app, escape.clone(), why);
-        let _ = read(b, app, &mut id.to_string(), 0, true, why);
-        ToolResult::err(text)
-    };
-    let option = match choose(&state.options, want) {
+    let refusal = match choose(&state.options, want) {
         Pick::Missing => {
             // a long list may render only what is near its scroll position (a virtualised list), or have been read only in part
             let partial = if state.cut || state.more > 0 { " The list was not read to its end." } else { "" };
-            let hint = if state.typeahead { "" } else { " A long list may show more options as it scrolls: scroll it (scroll) and retry, or ask the person." };
-            return refuse(b, &id, format!("error: invalid_input: no option of {tok} is labelled {} (nor starts with or contains it); nothing was chosen. The list shows: {}.{partial}{hint}", quote(want), labels(&all, state.more)));
+            let hint = if loading(&state) { " It was still loading: try again in a moment." } else if state.typeahead { " Call again with one of these labels, or with the beginning of the one you mean." } else { " A long list may show more options as it scrolls: scroll it (scroll) and retry, or ask the person." };
+            let shown: Vec<&DropdownOption> = if seen.is_empty() || !(notice(&state) || loading(&state)) { state.options.iter().collect() } else { seen.iter().collect() };
+            Some(format!("error: invalid_input: no option of {tok} is labelled {} (nor starts with or contains it); nothing was chosen. The list shows: {}.{partial}{hint}{}", quote(want), labels(&shown, state.more), background(&state)))
         }
-        Pick::Ambiguous(hits) => return refuse(b, &id, format!("error: invalid_input: {} fits {} options of {tok}, so nothing was chosen and the list was closed; give a label only one of them fits, or if they share one, press {tok}, read_tree (the open list's options are MenuItems) and press the one you mean. They are: {}", quote(want), hits.len(), labels(&hits, 0))),
-        Pick::One(o) if o.disabled => return refuse(b, &id, format!("error: unsupported: the option {} of {tok} is disabled; nothing was chosen", said(&o.label))),
-        Pick::One(o) if o.submits => return refuse(b, &id, format!("error: unsupported: pressing the option {} would submit a form, so it was not pressed", said(&o.label))),
-        Pick::One(o) if o.long => return refuse(b, &id, format!("error: unsupported: the option {} of {tok} has a label too long to read whole, so what pressing it does cannot be judged and it was not pressed. Ask the person", said(&o.label))),
-        Pick::One(o) => o.clone(),
+        Pick::Ambiguous(hits) => {
+            let same = hits.iter().any(|h| hits.iter().filter(|o| norm(&o.label) == norm(&h.label)).count() > 1);
+            let how = if same { format!("call again with the whole label of the one you mean; where two share a label, press {tok}, read_tree (the open list's options are MenuItems) and press the one you mean") } else { "call again with the whole label of the one you mean".to_string() };
+            Some(format!("error: invalid_input: {} fits {} options of {tok}, so nothing was chosen and the list was closed; {how}. They are: {}", quote(want), hits.len(), labels(&hits, 0)))
+        }
+        Pick::One(o) if o.disabled => Some(format!("error: unsupported: the option {} of {tok} is disabled; nothing was chosen", said(&o.label))),
+        Pick::One(o) if o.submits => Some(format!("error: unsupported: pressing the option {} would submit a form, so it was not pressed", said(&o.label))),
+        Pick::One(o) if o.long => Some(format!("error: unsupported: the option {} of {tok} has a label too long to read whole, so what pressing it does cannot be judged and it was not pressed. Ask the person", said(&o.label))),
+        Pick::One(_) => None,
     };
+    // nothing is left open or typed behind a refusal
+    if let Some(text) = refusal { d.leave(typed); return ToolResult::err(text); }
+    let Pick::One(option) = choose(&state.options, want) else { return ToolResult::err("error: conflict: the list changed: nothing was pressed".into()) };
+    let option = option.clone();
+    if option.selected && shows(&before, &option.label) {
+        // pressing it again would take the choice back in a list that keeps several
+        d.leave(typed);
+        return ToolResult::ok(format!("{} was already chosen in {tok} (a dropdown the page built: {}); nothing was changed\nshows: {}", said(&option.label), d.done.join(", "), said(&before)));
+    }
     // right before the press: the same option, found again by its label, pinned so that the press itself is checked as it is made
-    let press_id = match recheck(b, app, &mut id, anchor.as_ref(), &option, why) { Ok(p) => p, Err(e) => return refuse(b, &id, e.text) };
+    let press_id = match d.recheck(&option) { Ok(p) => p, Err(e) => { d.leave(typed); return e; } };
     let press = Action::Click(ElementId(press_id));
-    if asks(b, app, &press) {
-        return refuse(b, &id, format!("error: invalid_input: a rule asks a person before pressing the option {}, so it was not pressed and the list was closed. Make the steps one at a time: press {tok}, then press the option", said(&option.label)));
+    if asks(d.b, app, &press) {
+        d.leave(typed);
+        return ToolResult::err(format!("error: invalid_input: a rule asks a person before pressing the option {}, so it was not pressed and the list was closed. Make the steps one at a time: press {tok}, then press the option", said(&option.label)));
     }
-    let r = run_action_plain(b, app, press, why);
+    let r = d.act(press);
     if r.is_error {
-        let _ = read(b, app, &mut id.clone(), 0, true, why); // forget the listing and the pin: nothing else is checked against them
-        return failed(r, &format!("pressing the option {}", said(&option.label)), &done);
+        let r = failed(r, &format!("pressing the option {}", said(&option.label)), &d.done);
+        let _ = d.look(0, true, None); // forget the listing and the pin: nothing else is checked against them
+        return r;
     }
-    done.push(format!("pressed the option {}", said(&option.label)));
-    let mut after = match read_again(b, app, &mut id, anchor.as_ref(), 0, true, why) { Ok(s) => s, Err(e) => return failed(e, "reading what it shows", &done) };
-    if after.open {
-        let r = run_action_plain(b, app, escape, why);
-        if !r.is_error {
-            done.push("pressed Escape to close the list".into());
-            if let Ok(s) = read_again(b, app, &mut id, anchor.as_ref(), 0, true, why) { after = s; }
+    d.done.push(format!("pressed the option {}", said(&option.label)));
+    let mut after = match d.look(0, true, None) { Ok(s) => s, Err(e) => return failed(e, "reading what it shows", &d.done) };
+    if after.open && !d.act(escape).is_error {
+        d.done.push("pressed Escape to close the list".into());
+        if let Ok(s) = d.look(0, true, None) { after = s; }
+    }
+    let shown = after.value.clone().unwrap_or_default();
+    let (mut verdict, mut note) = ("verified", "");
+    if !shows(&shown, &option.label) {
+        // what it shows is not the label. The words it shows can still be this option's and no other's; else the list itself is asked
+        let changed = norm(&shown) != norm(&before);
+        let short = short_form(&shown, &option.label);
+        let alone = !(state.cut || state.more > 0 || typed.is_some()) && state.options.iter().filter(|o| short_form(&shown, &o.label)).count() == 1;
+        if !(changed && short && alone) {
+            match d.marked(&option) {
+                Some(true) => note = " (its list marks the option as chosen)",
+                None if changed && short => (verdict, note) = ("it shows a part of the label", " (its list does not mark which option is chosen: check it if another option shows the same)"),
+                m => {
+                    let marks = if m == Some(false) { ", and its list marks another option as chosen" } else { "" };
+                    return ToolResult::err(format!("error: verify_failed: {tok} shows {}, not {}{marks} ({}): the page did not take the choice. Read it (browser_form_snapshot) before retrying", said(&shown), said(&option.label), d.done.join(", ")));
+                }
+            }
         }
     }
-    let value = after.value.unwrap_or_default();
-    if !shows(&value, &option.label) {
-        return ToolResult::err(format!("error: verify_failed: {tok} shows {}, not {} ({}): the page did not take the choice. Read it (browser_form_snapshot) before retrying", said(&value), said(&option.label), done.join(", ")));
-    }
-    ToolResult::ok(format!("chose {} in {tok} (a dropdown the page built: {}); verified\nbefore: {}\nafter:  {}", said(&option.label), done.join(", "), said(&before), said(&value)))
+    ToolResult::ok(format!("chose {} in {tok} (a dropdown the page built: {}); {verdict}\nbefore: {}\nafter:  {}{note}", said(&option.label), d.done.join(", "), said(&before), said(&shown)))
 }
 
 #[cfg(test)]
@@ -293,7 +452,7 @@ mod tests {
     use super::*;
 
     fn opts(labels: &[&str]) -> Vec<DropdownOption> {
-        labels.iter().enumerate().map(|(i, l)| DropdownOption { id: format!("0.{i}"), label: l.to_string(), disabled: l.starts_with('~'), submits: false, long: false }).collect()
+        labels.iter().enumerate().map(|(i, l)| DropdownOption { id: format!("0.{i}"), label: l.to_string(), disabled: l.starts_with('~'), ..Default::default() }).collect()
     }
     fn picked(o: &[DropdownOption], want: &str) -> Option<String> { match choose(o, want) { Pick::One(x) => Some(x.label.clone()), _ => None } }
 
@@ -356,7 +515,7 @@ mod loading_tests {
     use super::*;
 
     fn state(labels: &[&str]) -> DropdownState {
-        DropdownState { options: labels.iter().enumerate().map(|(i, l)| DropdownOption { id: format!("0.{i}"), label: l.to_string(), disabled: false, submits: false, long: false }).collect(), ..Default::default() }
+        DropdownState { options: labels.iter().enumerate().map(|(i, l)| DropdownOption { id: format!("0.{i}"), label: l.to_string(), ..Default::default() }).collect(), ..Default::default() }
     }
 
     #[test]
