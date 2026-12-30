@@ -28,6 +28,8 @@
 - [Focus protection](focus.md)
 - [Sandbox image](sandbox.md)
 - [Extension permissions](extension-permissions.md)
+- [Privacy policy](privacy.md)
+- [Terms of service](terms.md)
 - [Extension privacy policy](extension-privacy.md)
 - [Audit: December 2026](audit-2026-12.md)
 - [Audit: 29 December 2026](audit-2026-12-29.md)

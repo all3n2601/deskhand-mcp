@@ -31,6 +31,8 @@ Built-in safeguards:
 Privacy:
 - Zero network requests from the extension.
 - Zero remote telemetry, analytics, or external data sharing.
+- Privacy policy URL (paste into the store form): https://all3n2601.github.io/deskhand-mcp/extension-privacy.html
+- Terms of service: https://all3n2601.github.io/deskhand-mcp/terms.html
 - See `docs/extension-privacy.md` and `docs/extension-permissions.md` in the repository for full details.
 ```
 
