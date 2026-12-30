@@ -850,7 +850,7 @@ fn explain_pointer(code: ErrorCode, app: Option<&str>) -> String {
         ErrorCode::ForegroundRequired => "nothing was sent: this system has no way to send a pointer action to a window that is behind others, and the app is not in front, or another app's window is on top at that point. A pointer action never lands on another app's window, and deskhand will not bring the app forward by itself. If bringing it forward is acceptable, call activate_app and retry; otherwise ask the person",
         ErrorCode::InvalidInput => "nothing was sent: the arguments were not valid, or that point is not inside any window of the app. Points are screen points (read_tree with include_bounds, element_at and screenshot give them)",
         ErrorCode::UserActive => "the person is using the keyboard or mouse, so nothing was sent. Try again in a moment, or ask them to pause",
-        ErrorCode::Conflict if !app.is_some_and(is_browser_app) => "nothing was sent: the window at that point cannot take a pointer action as it is now (minimized, or its app hidden); the detail says what works instead",
+        ErrorCode::Conflict if !app.is_some_and(is_browser_app) => "nothing was sent: the window at that point cannot take a pointer action as it is now (minimized, its app hidden, or not read yet on another Space); the detail says which and what works instead",
         ErrorCode::Unsupported => "this platform sends no pointer events, or that element has no position on screen (read_tree with include_bounds shows which have one)",
         _ => return explain(code, app),
     };
