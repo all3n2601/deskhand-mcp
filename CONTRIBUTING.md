@@ -99,4 +99,5 @@ Every change is built and tested on macOS, Linux and Windows before it merges, a
 | [`prepare-release`](.github/workflows/prepare-release.yml) | bumps every version file, moves the changelog and opens the release pull request | by hand |
 | [`release`](.github/workflows/release.yml) | builds, signs and notarizes the macOS binary, has Mozilla sign the Firefox add-on and drafts the release | a pushed version tag, or by hand for a rehearsal |
 | [`publish-mcp`](.github/workflows/publish-mcp.yml) | publishes the npm package and the MCP Registry entry | started by `release` after it publishes the release, or by hand |
+| [`publish-chrome-store`](.github/workflows/publish-chrome-store.yml) | uploads the extension to the Chrome Web Store and submits it, after a reviewer lets it | by hand, or by [`chrome-store-after-release`](.github/workflows/chrome-store-after-release.yml) when a release is published |
 | [`eval`](.github/workflows/eval.yml) | runs a model through the task suite (it costs money) | by hand |

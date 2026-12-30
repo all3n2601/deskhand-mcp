@@ -178,7 +178,9 @@ A fourth workflow, run by hand after a release exists: Actions > Publish the Chr
 4. In the OAuth Playground, use your own client id and secret, authorize the scope `https://www.googleapis.com/auth/chromewebstore` as the account that owns the item, and exchange the code for a refresh token.
 5. Create a GitHub environment named `chrome-web-store` (Settings > Environments) with **required reviewers** and a **deployment branch rule of `main`**, and put the five secrets in it, not in the repository's secrets: `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`, `CWS_REFRESH_TOKEN`, `CWS_PUBLISHER_ID` (Dashboard > Publisher > Settings) and `CWS_EXTENSION_ID` (the item's 32 letter id). Without the environment, anyone who can push a branch could dispatch a modified copy of the workflow from it and read the refresh token. The workflow also refuses to run from any ref but `main` and refuses a tag that is not a commit on `main`.
 
-**The store copy has a different extension id** from the pinned one in `manifest.chrome.json`, so register it with `deskhand browser install --browser chrome --extension-id <store id>` (docs/extension-privacy.md, section 2). A manifest version not above the store's is refused by the upload.
+**The store copy has a different extension id** (`cmapicgiebjcmapmakocilhhgmehhncp`) from the pinned one in `manifest.chrome.json`. `deskhand browser install` allows both; a deskhand older than 0.13.7 needs `--extension-id` for it, and whoever installed the host with one has to run `browser install` again. A manifest version not above the store's is refused by the upload.
+
+**With each release.** Once the environment and its secrets are there, set the repository variable `CHROME_STORE_ON_RELEASE` to `true`. Publishing a release then starts this workflow in `publish` mode (`chrome-store-after-release.yml`), which waits for the environment's reviewer; Google's review follows. Until the variable is set nothing is started.
 
 **Not run:** this workflow and its script have only been tested against a fake API (`scripts/test/chrome-web-store.test.mjs`); nothing has been sent to Google.
 

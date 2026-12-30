@@ -262,7 +262,7 @@ fn the_host_tells_the_extension_when_there_is_no_daemon() {
 }
 
 #[test]
-fn browser_install_writes_only_our_manifest_with_the_pinned_extension_id() {
+fn browser_install_writes_only_our_manifest_with_our_extension_ids() {
     let dir = std::env::temp_dir().join(format!("dh-bro-install-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let reg = NmhRegistry::new("install");
@@ -274,7 +274,8 @@ fn browser_install_writes_only_our_manifest_with_the_pinned_extension_id() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let m: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("dev.deskhand.engine.json")).unwrap()).unwrap();
     assert_eq!(m["name"], "dev.deskhand.engine");
-    assert_eq!(m["allowed_origins"][0], "chrome-extension://fakedaknbclodkmheppfhhbnnobmlmhd/");
+    // loaded unpacked, and from the Chrome Web Store; nothing else
+    assert_eq!(m["allowed_origins"], serde_json::json!(["chrome-extension://fakedaknbclodkmheppfhhbnnobmlmhd/", "chrome-extension://cmapicgiebjcmapmakocilhhgmehhncp/"]));
     assert_eq!(m["path"].as_str().unwrap(), hostdir.join(host_bin().file_name().unwrap()).to_str().unwrap(), "the manifest must point at the installed copy, not the build tree");
     assert!(std::path::Path::new(m["path"].as_str().unwrap()).is_file(), "the host binary the manifest points at must exist");
     assert_eq!(std::fs::read_to_string(dir.join("dev.deskhand.desktop.json")).unwrap(), "other tool");
