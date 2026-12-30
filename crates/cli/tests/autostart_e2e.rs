@@ -90,6 +90,10 @@ fn a_server_that_finds_no_daemon_starts_one_and_the_daemon_outlives_it() {
     assert!(ok, "{err}");
     assert!(err.contains("started deskhand daemon (pid "), "it says so: {err}");
     assert!(doctor_ok(&h.sock), "the daemon is still there after the server that started it ended");
+    // nobody's child: launchd (pid 1) has it, so a parent that kills everything under it cannot find it
+    let pid: String = err.split("(pid ").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect();
+    let ppid = Command::new("ps").args(["-o", "ppid=", "-p", &pid]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ppid.stdout).trim(), "1", "the daemon's parent: {err}");
     assert!(h.log().contains("listening"), "its log is kept: {}", h.log());
     // a second server attaches to it and starts nothing
     let mut m2 = h.mcp(&[]);
