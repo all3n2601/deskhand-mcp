@@ -1,6 +1,8 @@
 //! macOS Accessibility backend. Written from Apple's public AX docs.
 //! Element ids are child-index paths from the app root, e.g. "0.2.1".
-use deskhand_core::{Action, Button, Check, ErrorCode, Key, MenuItem, Mods, Named, Node, Outcome, Platform, Pointer, ScrollUnit};
+use deskhand_core::{Action, Button, Check, ErrorCode, Key, MenuItem, Mods, Named, Node, Outcome, Platform, ScrollUnit};
+#[cfg(target_os = "macos")]
+use deskhand_core::Pointer;
 #[cfg(target_os = "macos")]
 use deskhand_core::{child_id, parse_path, snippet, Bounds, CapResult, Capability, Foreground, Image, ElementId, Event, EventKind, EventSink, FocusEvent, Spot, Subscription, UndoRecord, Verb};
 
@@ -99,6 +101,7 @@ mod displays;
 /// Background input: mouse events addressed to a window, focus lent to an app, windows on another Space.
 #[cfg(target_os = "macos")]
 mod skylight;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // pure, and tested everywhere
 mod target;
 // ---- wave3/windows: list, raise, move, resize, minimize, restore, close and full-screen a window ----
 #[cfg(target_os = "macos")]
