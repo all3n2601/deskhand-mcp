@@ -796,7 +796,7 @@ fn a_browser_call_that_comes_back_after_the_lease_changed_hands_renews_nothing_o
     hub.lease(&s2, "Chrome", Some(10_000)).unwrap();
     let before = hub.leases_list(Some("Chrome"))[0].expires_in_ms;
     clock.advance(3_000);
-    let tab = TabInfo { id: 7, title: Some("t".into()), url: Some("https://x.test/".into()), active: false, owner: Some(TabOwner::Created), loading: false, current: false };
+    let tab = TabInfo { id: 7, title: Some("t".into()), url: Some("https://x.test/".into()), active: false, owner: Some(TabOwner::Created), loading: false, dialog: false, current: false };
     let _ = hub.capability_finish(job, CapRan { result: Ok(CapResult::Tab(tab)), detail: None, unlocked: true });
     let after = hub.leases_list(Some("Chrome"))[0].expires_in_ms;
     assert_eq!(after, before - 3_000, "s1's late answer did not extend s2's lease");

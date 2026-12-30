@@ -335,7 +335,8 @@ fn tab_line(t: &TabInfo) -> String {
         (Some(title), Some(url)) => s.push_str(&format!(" {} {}", quote_title(title), quote(&deskhand_core::snippet(url, 300)))),
         _ => s.push_str(" [blocked by site policy: no title or address]"),
     }
-    if t.loading { s.push_str(" (still loading: read it again before relying on it)"); }
+    if t.dialog { s.push_str(" (a JavaScript dialog is open and holds the page: read it with browser_dialog and answer it with browser_handle_dialog, nothing goes on until then)"); }
+    else if t.loading { s.push_str(" (still loading: read it again before relying on it)"); }
     s
 }
 

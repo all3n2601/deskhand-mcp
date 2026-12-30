@@ -218,13 +218,15 @@ fn a_reconnect_after_silence_works_at_once_and_starts_the_session_afresh() {
     let t0 = Instant::now();
     let (_new_w, _new_ext) = extension(&rig, true);
     wait_for("replaced", WAIT, || rig.bridge.get("Chrome").is_some_and(|c| !Arc::ptr_eq(&c, &old)));
-    assert!(p.tree("Chrome").is_ok(), "the next call succeeds on the new connection");
+    // it reaches the new connection, and says that the tab it was working in was let go (this extension does not keep whose a tab is)
+    assert_eq!(p.tree("Chrome").unwrap_err(), ErrorCode::NotFound);
+    assert!(p.unavailable_detail("Chrome").unwrap().contains("browser_select_tab (tab 40"));
     eprintln!("reconnect to first good call: {:?}", t0.elapsed());
     assert!(!old.alive(), "the silent connection is closed");
     drop(old_w);
 
-    // as with any reconnect, the session starts afresh: the extension closed the tabs it opened when its port went down,
-    // so the daemon keeps no current tab for it, and the tools refuse the old tab rather than act on the person's
+    // this extension keeps no owner beside a tab, so none is given back: the daemon keeps no current tab for the session, and the tools
+    // refuse the old tab rather than act on the person's
     let new = rig.bridge.get("Chrome").unwrap();
     assert_eq!((new.current_tab(""), new.owner_of("", 40)), (None, None));
     assert_eq!(health(&rig), Health::Answering);
@@ -619,4 +621,61 @@ fn doctor_stops_saying_a_long_gone_extension_is_reconnecting() {
     clock.advance(STALE_DETACHED_MS);
     let late = doctor(&c.browser).detail;
     assert!(late.contains("Chrome not connected since") && !late.contains("reconnects by itself") && !late.contains("detached"), "{late}");
+}
+
+/// A stand-in that reads what it is sent until it gets `until`, and hands back every line it got. Its end of the link is then closed. It answers
+/// the ping the daemon sends when it attaches, and that one does not count.
+fn reads_until(rig: &Rig, until: &'static str) -> std::thread::JoinHandle<Vec<Value>> {
+    let s = connect_host(&rig.path);
+    writeln!(&s, "{}", json!({"type": "hello", "browser": "chrome", "ping": 1})).unwrap();
+    std::thread::spawn(move || {
+        let mut got = Vec::new();
+        for line in BufReader::new(s.try_clone().unwrap()).lines() {
+            let Ok(line) = line else { break };
+            let v: Value = serde_json::from_str(&line).unwrap();
+            let greeting = v["type"] == "ping" && !got.iter().any(|g: &Value| g["type"] == "ping");
+            if greeting { let _ = writeln!(&s, "{}", json!({"type": "pong"})); }
+            let stop = v["type"] == until && !greeting;
+            got.push(v);
+            if stop { break; }
+        }
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        got
+    })
+}
+
+/// No ping of the daemon's own in the time a test takes: the only one is the one before a call.
+const NO_PINGS: Timing = Timing { ping_every_ms: 600_000, stale_after_ms: 600_000 };
+
+#[test]
+fn a_link_that_is_dying_is_found_out_by_the_ping_before_a_call_and_the_call_goes_to_the_next_one() {
+    let rig = Rig::with("dying", BrowserBridge::new(SitePolicy::allow_all()).with_timing(NO_PINGS));
+    let first = reads_until(&rig, "ping"); // it looks attached, and goes at the first thing it is asked
+    wait_for("attached", WAIT, || rig.bridge.get("Chrome").is_some());
+    let old = rig.bridge.get("Chrome").unwrap();
+    wait_for("the ping at the start answered", WAIT, || old.pongs() >= 1);
+    let b = rig.bridge.clone();
+    let waiting = std::thread::spawn(move || b.await_link("Chrome"));
+    wait_for("the ping before the call", WAIT, || first.is_finished());
+    let got = first.join().unwrap();
+    assert!(got.iter().all(|v| v.get("cmd").is_none()), "no command was sent into it: {got:?}");
+    let (_w, _ext) = extension(&rig, true);
+    assert!(waiting.join().unwrap(), "the wait ends when the next connection answers");
+    assert!(!old.alive());
+    assert!(rig.platform().tree("Chrome").is_ok());
+}
+
+#[test]
+fn a_connection_whose_place_another_takes_is_told_so_before_it_is_closed() {
+    let rig = Rig::with("replaced", BrowserBridge::new(SitePolicy::allow_all()).with_timing(NO_PINGS));
+    let first = reads_until(&rig, "replaced");
+    wait_for("attached", WAIT, || rig.bridge.get("Chrome").is_some());
+    let old = rig.bridge.get("Chrome").unwrap();
+    let (_w, _ext) = extension(&rig, true);
+    wait_for("the first connection to end", WAIT, || first.is_finished());
+    let got = first.join().unwrap();
+    assert!(got.iter().any(|v| v["type"] == "ready" && v["says_replaced"] == 1), "it is told that the daemon says so: {got:?}");
+    assert_eq!(got.last().unwrap()["type"], "replaced", "{got:?}");
+    wait_for("the old one is closed", WAIT, || !old.alive());
+    assert!(rig.platform().tree("Chrome").is_ok(), "the new one serves");
 }

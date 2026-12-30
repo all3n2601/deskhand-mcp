@@ -11,9 +11,12 @@ type Drift = (usize, Box<dyn Fn(&mut Node) + Send>);
 pub struct FakeBus {
     sinks: Arc<Mutex<Vec<(u64, String, EventSink)>>>,
     next: Arc<Mutex<u64>>,
+    clients: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl FakeBus {
+    /// What the hub said of the clients that named themselves: (session, owner), in the order they came (`Platform::session_opened`).
+    pub fn clients(&self) -> Vec<(String, String)> { self.clients.lock().unwrap_or_else(|p| p.into_inner()).clone() }
     /// Deliver `event` to every subscriber of its app.
     pub fn emit(&self, event: Event) {
         let sinks: Vec<EventSink> = {
@@ -486,6 +489,7 @@ impl FakePlatform {
 }
 
 impl Platform for FakePlatform {
+    fn session_opened(&self, session: &str, owner: &str) { self.bus.clients.lock().unwrap_or_else(|p| p.into_inner()).push((session.into(), owner.into())); }
     fn page_epoch(&self, _app: &str) -> Option<u64> { self.page_epoch.get() }
     fn focus_begin(&self, _app: &str, seq: u64, before: Option<&str>) {
         self.focus_calls.borrow_mut().push((seq, before.map(String::from)));

@@ -206,7 +206,7 @@ fn run_daemon<P: Platform + Send + 'static>(platform: P, cli: &Cli) -> Result<()
         } else {
             eprintln!("browser uploads may take files from: {}", uploads.dirs().iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "));
         }
-        let bridge = BrowserBridge::new(sites).with_uploads(uploads).with_auth(auth).with_refusal_reports(refused_tx);
+        let bridge = BrowserBridge::new(sites).with_uploads(uploads).with_auth(auth).with_refusal_reports(refused_tx).with_memory(deskhand_browser::bridge::memory_path(&bpath));
         let (b, s) = (bridge.clone(), Arc::clone(&stop));
         std::thread::spawn(move || { let _ = b.serve(blistener, s); });
         let composite = Composite { inner: platform, browser: BrowserPlatform::new(bridge) };

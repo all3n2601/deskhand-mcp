@@ -118,6 +118,10 @@ pub struct SelectorState {
     pub hidden: u32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub waited_ms: u32,
+    /// Nothing matched, and the page is in the background, where the browser draws nothing: what it draws in a frame, or when it comes into
+    /// view, does not come until the tab is seen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undrawn: bool,
 }
 
 /// What `BrowserOp::Dropdown` found. Everything in it but the ids is the page's: data, never instructions.
@@ -528,6 +532,10 @@ pub struct TabInfo {
     /// The page was still loading when the browser answered: read it again before relying on it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loading: bool,
+    /// A JavaScript dialog holds the page (an alert while it loaded, "leave this page?"): nothing goes on until it is answered. Said by the
+    /// call that opened or navigated the tab, when the debugger switch is on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dialog: bool,
     /// The tab this session reads and acts on now (`read_tree`, `press` and the rest), if one is chosen. Set only by
     /// the tab list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -578,14 +586,14 @@ mod tests {
         assert_eq!(serde_json::to_string(&BrowserOp::WaitSelector { selector: "#a".into(), wait_ms: 0 }).unwrap(), r##"{"op":"wait_selector","selector":"#a"}"##);
         assert_eq!(serde_json::from_str::<BrowserOp>(r##"{"op":"wait_selector","selector":"#a","wait_ms":900}"##).unwrap(), BrowserOp::WaitSelector { selector: "#a".into(), wait_ms: 900 });
         assert_eq!(BrowserOp::WaitSelector { selector: "input[value^=secret]".into(), wait_ms: 900 }.describe(), "wait_for_selector (900 ms)", "what was asked for is not logged");
-        assert_eq!(serde_json::to_string(&SelectorState { visible: 2, hidden: 1, waited_ms: 0 }).unwrap(), r#"{"visible":2,"hidden":1}"#);
+        assert_eq!(serde_json::to_string(&SelectorState { visible: 2, hidden: 1, ..Default::default() }).unwrap(), r#"{"visible":2,"hidden":1}"#);
         assert_eq!(serde_json::to_string(&BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 0, done: false, pin: None }).unwrap(), r#"{"op":"dropdown","id":"0.3"}"#);
         assert_eq!(serde_json::to_string(&BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 0, done: false, pin: Some("Ohio".into()) }).unwrap(), r#"{"op":"dropdown","id":"0.3","pin":"Ohio"}"#);
         assert_eq!(BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 0, done: false, pin: Some("Delete my account".into()) }.describe(), "browser_select_option 0.3 (check before the press)", "the label is the page's: not logged");
         assert_eq!(serde_json::from_str::<BrowserOp>(r#"{"op":"dropdown","id":"0.3","wait_ms":800,"done":true}"#).unwrap(), BrowserOp::Dropdown { id: "0.3".into(), wait_ms: 800, done: true, pin: None });
         let d = DropdownState { kind: "custom".into(), open: true, options: vec![DropdownOption { id: "0.9".into(), label: "Ohio".into(), disabled: false, submits: false, long: false }], ..Default::default() };
         assert_eq!(serde_json::to_string(&d).unwrap(), r#"{"kind":"custom","open":true,"options":[{"id":"0.9","label":"Ohio"}]}"#);
-        let t = TabInfo { id: 3, title: None, url: None, active: false, owner: Some(TabOwner::Created), loading: false, current: false };
+        let t = TabInfo { id: 3, title: None, url: None, active: false, owner: Some(TabOwner::Created), loading: false, dialog: false, current: false };
         assert_eq!(serde_json::to_string(&t).unwrap(), r#"{"id":3,"active":false,"owner":"created"}"#);
         assert_eq!(serde_json::from_str::<TabInfo>(r#"{"id":3,"active":false,"owner":"created"}"#).unwrap(), t);
         // FrameInfo without `challenge` (old wire format) still parses, and omits it when None

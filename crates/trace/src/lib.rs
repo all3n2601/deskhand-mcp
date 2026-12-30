@@ -768,7 +768,7 @@ mod tests {
             match op {
                 BrowserOp::OpenTab { url } => {
                     self.0.set(self.0.get() + 1);
-                    Ok(CapResult::Tab(TabInfo { id: self.0.get(), title: Some("T".into()), url: Some(url.clone()), active: false, owner: None, loading: false, current: false }))
+                    Ok(CapResult::Tab(TabInfo { id: self.0.get(), title: Some("T".into()), url: Some(url.clone()), active: false, owner: None, loading: false, dialog: false, current: false }))
                 }
                 BrowserOp::HandleDialog { .. } => Ok(CapResult::Done { summary: "accepted".into(), verified: false }),
                 BrowserOp::Screenshot { .. } => Err(ErrorCode::ForegroundRequired),

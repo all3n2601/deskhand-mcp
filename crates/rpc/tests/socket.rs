@@ -966,3 +966,24 @@ fn the_client_asks_the_daemon_for_the_risky_mode_over_the_socket() {
     let mut bare = Client::connect_bare(&d.path).unwrap();
     assert_eq!(bare.risky_mode(), None);
 }
+
+#[test]
+fn what_a_client_calls_itself_by_goes_on_as_a_hash_and_is_never_logged() {
+    let log = MemoryLog::new();
+    let d = Daemon::start_with("token", Policy::deny(vec![]), Box::new(log.clone()));
+    let secret = "0123456789abcdef0123456789abcdef";
+    let long = "x".repeat(129);
+    // no name, one too short to be a secret, too long, with a space, and a good one: all of them get a session
+    for t in [serde_json::Value::Null, "short".into(), long.as_str().into(), "0123456789abcdef 0123456789abcdef".into(), secret.into()] {
+        let mut s = Stream::connect(&d.path).unwrap();
+        let mut answers = BufReader::new(s.try_clone().unwrap()).lines();
+        writeln!(s, "{}", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session.open", "params": {"name": "n", "client_token": t}})).unwrap();
+        assert!(answers.next().unwrap().unwrap().contains("\"session\""), "{t}");
+    }
+    let named = d.bus.clients();
+    assert_eq!(named.len(), 1, "only the good one names anybody: {named:?}");
+    assert_eq!(named[0].1, deskhand_core::client_owner(secret));
+    assert!(named[0].1.len() == 64 && !named[0].1.contains(secret));
+    let said = format!("{:?}", log.records());
+    assert!(said.contains("session.open") && !said.contains(secret) && !said.contains(&named[0].1), "{said}");
+}
