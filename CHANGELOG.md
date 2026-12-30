@@ -8,6 +8,8 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+## [0.13.6] - 2026-12-30
+
 - **Say where the page is when `Google Chrome` is asked for it.** `list_apps` shows the browser as `Google Chrome`, and under that name `read_tree`, `find` and `press` read the browser's own window (menus, toolbar, address bar), which has none of the page: an apply run found no Submit button, pressed Enter (refused as risky) and gave up, though the page was there under `Chrome`, the extension's name, where the button is an ordinary `Button` that `press` clicks. An element that is not found under the desktop name of a browser whose extension is attached now says so and names the app to use, and the server instructions say it once. (The browser tools such as `browser_fill` already took both names; the two tools were not changed to read the page under the window's name, because a menu or the address bar is the window's.)
 
 - **The daemon is nobody's child.** A daemon started by `deskhand mcp --start-daemon` had its own session but was still the child of the server that started it, and three times in one evening it vanished, with no error, as the session that had started it ended: a client that ends a session by killing everything under the session's process finds a child by its parent. It is now forked twice, so launchd adopts it at once (`ps` shows parent 1), and its pid is read back through a pipe for the message and the check that it did not exit at once.
@@ -393,7 +395,8 @@ First release of Deskhand as its own project: published to npm as [`deskhand-mcp
 - **"Chrome's native host is not connected" while a host was still alive.** Chrome's extension opens one native host per registered name, and the bridge remembered only the newest connection, so dropping it reported no host even if the older one was connected. The bridge now tracks every live host and fails only the calls that were waiting on the one that dropped.
 - **A native host that hung before running.** A host Chrome launched from a binary under `~/Desktop`, `~/Documents` or `~/Downloads` could block in macOS's protected-folder check before `main`. `install-native-host` now copies the binary to `~/Library/Application Support/deskhand/deskhand` and the wrappers run the copy.
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.5...HEAD
+[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.6...HEAD
+[0.13.6]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.6
 [0.13.5]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.5
 [0.13.4]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.4
 [0.13.3]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.3
