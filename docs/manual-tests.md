@@ -1009,6 +1009,8 @@ Each cell is before, after. In every cell, before and after, the front app and t
 
 **How to run it again:** `cargo test -p deskhand-platform-macos --test window_states -- --ignored --test-threads=1` (add `DESKHAND_LIVE_FRONT=1` for the states that take the front for some seconds). Needs Accessibility, Screen Recording and `swiftc`; it builds the fixture in `$TMPDIR/deskhand-fixture`.
 
+**A window on another Space that nothing has read yet** (listed as `w<number>`): closing it, and a click at a point only it has, are refused; after `manage_window` `raise` both work, and the app in front stays. With `--risky deny` such a click is refused by the gate.
+
 **Through a daemon:** the matrix was run in-process (`deskhand mcp`). A click, a scroll, `cmd+a` and `list_windows` on the covered fixture were also run through a daemon on its own socket, with the same results.
 
 **Fallback:** with `DESKHAND_PRIVATE_API=off` the fixture behind another app gave the "before" results: every pointer tool and `cmd+a` answered `foreground_required`, nothing was sent, and the rest worked.
