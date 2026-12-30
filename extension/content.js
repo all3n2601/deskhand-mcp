@@ -264,6 +264,9 @@
   function roleOf(el) {
     const explicit = clean(el.getAttribute("role")).split(" ")[0];
     if (explicit && ARIA_ROLES[explicit]) return ARIA_ROLES[explicit];
+    // a group the page named says what the controls in it are for ("Cover letter": Attach), to the reader and to the daemon, which tells
+    // look-alikes apart by what they are in
+    if ((explicit === "group" || explicit === "radiogroup") && (clean(el.getAttribute("aria-label")) || clean(el.getAttribute("aria-labelledby")))) return "AXGroup";
     if (isEditable(el)) return "AXTextArea";
     const f = TAG_ROLES[el.tagName];
     return f ? f(el) : null;

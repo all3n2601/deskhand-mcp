@@ -1,0 +1,120 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Application</title>
+<style>
+  body { font: 14px sans-serif; } .field { margin: 10px 0; width: 420px; } .select__control { border: 1px solid #999; padding: 4px; display: flex; gap: 4px; }
+  .select__control input { border: 0; outline: 0; flex: 1; min-width: 20px; } .select__menu { border: 1px solid #999; background: #fff; }
+  .select__option { padding: 4px; } .select__option--is-focused { background: #def; } .hidden-input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+</style>
+<h1>Application</h1>
+<form id="form"><div id="fields"></div><button type="submit">Submit application</button></form>
+<script>
+// A long application form with the habits of the form builders people meet (made up, no real employer's page): searchable dropdowns that
+// open as the mouse button goes down and only believe they have focus once a focus event said so, that write status lines into the page
+// above themselves (so everything after them moves), whose lists are fetched after a pause in the typing, and a form that draws itself
+// again around every choice. window.state is what the form holds; window.presses counts what was pressed besides options.
+window.submitted = 0;
+document.getElementById("form").addEventListener("submit", (e) => { e.preventDefault(); window.submitted++; });
+const state = window.state = { text: {}, pick: {}, files: {}, errors: [] };
+window.renders = 0;
+const COUNTRIES = ["Canada", "Germany", "India", "United Kingdom", "United States", "United States Minor Outlying Islands"];
+const CITIES = ["Boston, Massachusetts, United States", "Boston, England, United Kingdom", "New Boston, New Hampshire, United States", "Berlin, Germany", "Bristol, England, United Kingdom"];
+const SCHOOLS = ["Example State University", "Example Institute of Technology", "Sample College", "Sampleton University"];
+const LONG = "I can start within four weeks of an offer, subject to a notice period with my current employer and to relocation support being agreed in writing beforehand";
+const fields = () => [
+  { id: "first_name", label: "First name", kind: "text" },
+  { id: "phone_country", label: "Country", options: ["Canada +1", "Germany +49", "United Kingdom +44", "United States +1"], shows: (v) => v.replace(/^.*\+(\d+)$/, "+ $1") },
+  { id: "phone", label: "Phone", kind: "text" },
+  { id: "country", label: "Country", options: COUNTRIES },
+  { id: "city", label: "Location (City)", fetch: CITIES },
+  { id: "resume", label: "Resume/CV", kind: "file" },
+  { id: "cover_letter", label: "Cover letter", kind: "file" },
+  { id: "school", label: "School", fetch: SCHOOLS, open: true },
+  { id: "degree", label: "Degree", options: ["Associate\u2019s Degree", "Bachelor\u2019s Degree", "Master\u2019s Degree", "Doctorate"], windowed: 2 },
+  { id: "discipline", label: "Discipline", options: ["Biology", "Computer Engineering", "Computer Science", "Mathematics"] },
+  { id: "start", label: "When can you start?", options: ["Immediately", LONG] },
+  { id: "authorized", label: "Are you authorized to work here?", options: ["Yes", "No"] },
+  { id: "sponsor", label: "Will you need sponsorship?", options: ["Yes", "No"] },
+  // asked until sponsorship is answered with No
+  ...(state.pick.sponsor === "No" ? [] : [{ id: "visa", label: "Which visa do you hold?", options: ["Student", "Work", "None"] }]),
+  // asked once a school is chosen: a question that appears in the middle
+  ...(state.pick.school ? [{ id: "graduated", label: "Did you graduate?", options: ["Yes", "No"] }] : []),
+  { id: "gender", label: "How do you identify?", options: ["Man", "Woman", "Non-binary", "I don\u2019t wish to answer"], multi: true },
+  { id: "source", label: "How did you hear about us?", options: ["A friend", "A job board", "A search engine", "An event"] },
+  { id: "note", label: "Anything else?", kind: "text" },
+];
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) k === "class" ? (e.className = v) : k.startsWith("on") ? e.addEventListener(k.slice(2), v) : e.setAttribute(k, v); e.append(...kids); return e; };
+
+function select(f) {
+  let open = false, focused = false, wanted = false, shown = [], loading = false, timer = 0;
+  const live = el("div"); // the status lines, above the control
+  const value = el("div", { class: "select__value-container" }), menu = el("div");
+  const input = el("input", { id: f.id, type: "text", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-haspopup": "listbox", "aria-labelledby": `${f.id}-label`, autocomplete: "off" });
+  const control = el("div", { class: "select__control" }, value, input, el("span", { class: "select__indicator", "aria-hidden": "true" }, "\u25be"));
+  const now = () => state.pick[f.id];
+  const paint = () => {
+    const v = now();
+    value.replaceChildren(...(f.multi && v?.length
+      ? v.map((x) => el("div", { class: "select__multi-value" }, el("div", { class: "select__multi-value__label" }, x), el("button", { type: "button", "aria-label": `Remove ${x}`, class: "select__multi-value__remove" }, "\u00d7")))
+      : [v?.length ? el("div", { class: "select__single-value" }, f.shows ? f.shows(v) : v) : el("div", { class: "select__placeholder" }, input.value ? "" : "Select...")]));
+    input.setAttribute("aria-expanded", String(open));
+    live.replaceChildren(...(focused ? [el("span", { role: "log" }, `${f.label} focused, type to refine the list`), el("span", { "aria-live": "polite" }, open ? `${shown.length} results available` : "")] : []));
+    if (!open) return menu.replaceChildren();
+    const line = (t) => el("div", { class: "select__menu-notice" }, t);
+    const rows = loading ? [line("Loading...")] : !shown.length ? [line("No options")] : shown.slice(0, f.windowed && !input.value ? f.windowed : undefined).map((o, i) => {
+      const chosen = f.multi ? v?.includes(o) : v === o;
+      const row = el("div", { class: `select__option${i ? "" : " select__option--is-focused"}${chosen ? " select__option--is-selected" : ""}`, role: "option", id: `${f.id}-option-${i}`, tabindex: "-1" }, o);
+      row.addEventListener("click", () => choose(o));
+      return row;
+    });
+    menu.replaceChildren(el("div", { class: "select__menu", role: "listbox", id: `${f.id}-listbox` }, ...rows));
+  };
+  menu.addEventListener("mousedown", (e) => e.preventDefault()); // the control keeps focus
+  const load = () => {
+    const q = input.value.toLowerCase(), fits = (o) => o.toLowerCase().includes(q) && !(f.multi && now()?.includes(o));
+    if (!f.fetch) { shown = f.options.filter(fits); return paint(); }
+    // looked up on a server, after a pause in the typing; an empty search answers only where the list opens with something in it
+    clearTimeout(timer);
+    if (!q && !f.open) { shown = []; loading = false; return paint(); }
+    timer = setTimeout(() => { loading = true; paint(); timer = setTimeout(() => { loading = false; shown = f.fetch.filter(fits); paint(); }, 600); }, 250);
+    paint();
+  };
+  const show = () => { open = true; load(); };
+  const hide = () => { open = false; input.value = ""; paint(); };
+  const choose = (o) => {
+    state.pick[f.id] = f.multi ? [...(now() ?? []), o] : o;
+    hide();
+    render(); // the form is drawn again around every choice, this control included
+  };
+  control.addEventListener("mousedown", (e) => {
+    if (e.target.closest(".select__multi-value__remove")) return;
+    if (!focused) { wanted = true; input.focus(); if (e.target !== input) e.preventDefault(); return; }
+    if (!open) show(); else if (e.target !== input) hide();
+  });
+  input.addEventListener("focus", () => { focused = true; if (wanted) show(); else paint(); wanted = false; });
+  input.addEventListener("blur", () => { focused = false; hide(); });
+  input.addEventListener("input", () => { open = true; load(); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape" && open) { hide(); e.stopPropagation(); } else if (e.key === "ArrowDown" && !open) show(); else if (e.key === "Enter") e.preventDefault(); });
+  paint();
+  return el("div", { class: "field" }, el("label", { id: `${f.id}-label`, for: f.id }, f.label), live, control, menu);
+}
+function text(f) {
+  const input = el("input", { id: f.id, type: "text" });
+  input.value = state.text[f.id] ?? "";
+  input.addEventListener("input", () => { state.text[f.id] = input.value; });
+  return el("div", { class: "field" }, el("label", { for: f.id }, f.label), input);
+}
+function file(f) {
+  const input = el("input", { id: f.id, type: "file", class: "hidden-input", "aria-hidden": "true", tabindex: "-1" });
+  input.addEventListener("change", () => { state.files[f.id] = input.files[0]?.name; render(); });
+  const attach = el("button", { type: "button" }, "Attach");
+  attach.addEventListener("click", () => input.click());
+  return el("div", { class: "field", role: "group", "aria-label": f.label }, el("div", {}, f.label), ...(state.files[f.id] ? [el("p", {}, state.files[f.id]), el("button", { type: "button" }, "Remove file")] : [el("div", {}, attach, input), el("button", { type: "button" }, "Enter manually")]));
+}
+function render() {
+  window.renders++;
+  const picked = Object.values(state.pick).flat().length;
+  document.getElementById("fields").replaceChildren(...(picked ? [el("p", {}, `${picked} answered`)] : []), ...fields().map((f) => (f.kind === "text" ? text(f) : f.kind === "file" ? file(f) : select(f))));
+}
+render();
+</script>
