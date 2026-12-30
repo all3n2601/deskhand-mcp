@@ -111,7 +111,7 @@ pub fn list() -> Value {
         {
             "name": "clipboard_write",
             "title": "Write clipboard",
-            "description": "Replace the clipboard with this text. Off unless the person who started deskhand allowed it (`--clipboard write` or `both`). Overwrites what was there; to paste, put the caret where it should go and press_key cmd+v with the app in front.",
+            "description": "Replace the clipboard with this text. Off unless the person who started deskhand allowed it (`--clipboard write` or `both`). Overwrites what was there; to paste, put the caret where it should go and press_key cmd+v (Windows, Linux: with the app in front).",
             "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
         },
@@ -177,7 +177,7 @@ pub fn list() -> Value {
         {
             "name": "activate_app",
             "title": "Bring app to front",
-            "description": "Bring a running app to the front and check. The only tool that takes the front on purpose: use it only when a shortcut such as cmd+a needs the app in front, because it interrupts the person.",
+            "description": "Bring a running app to the front and check. The only tool that takes the front on purpose: use it only when a tool answers `foreground_required`, because it interrupts the person.",
             "inputSchema": {"type": "object", "properties": {"app": app()}, "required": ["app"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         },
@@ -208,7 +208,7 @@ pub fn list() -> Value {
         {
             "name": "press_key",
             "title": "Press a key",
-            "description": "Press a key or chord in the app without bringing it forward: `Return`, `Escape`, `Tab`, `F5`, `cmd+a`. Modifiers: cmd, ctrl, alt, shift; US-layout positions. `cmd` shortcuts need the app already in front, else `foreground_required`; other keys work in the background. Sends nothing and says `user_active` while the person uses the keyboard or mouse. Plain characters are refused in password fields. Effects are not generally read back: read the app afterwards.",
+            "description": "Press a key or chord in the app without bringing it forward: `Return`, `Escape`, `Tab`, `F5`, `cmd+a`. Modifiers: cmd, ctrl, alt, shift; US-layout positions. On macOS it works in the background, `cmd` too; elsewhere `foreground_required` unless in front. Sends nothing and says `user_active` while the person uses the keyboard or mouse. Plain characters are refused in password fields. Effects are not generally read back: read the app afterwards.",
             "inputSchema": {"type": "object", "properties": {
                 "app": app(),
                 "key": {"type": "string", "description": "e.g. Return, cmd+a, ctrl+alt+Left"},
@@ -265,7 +265,7 @@ pub fn list() -> Value {
         {
             "name": "click_at",
             "title": "Click",
-            "description": "Click at a screen point (`x`, `y` in points, as in `include_bounds`, `element_at`, `screenshot`) or an element's centre (`id`); `id` with `rx`, `ry` (0 to 1 across and down its bounds, `margin` points from the edges) clicks inside an element with no controls (canvas, chart, slider track). `count` 2 or 3 double or triple clicks; `button` `right` opens a context menu. Prefer `press` when the element has an id. Refused: `foreground_required` unless the app is in front (see `activate_app`) or another app's window covers the point; `invalid_input` if the point is in no window of the app; `user_active` (nothing sent) while the person uses the keyboard or mouse. Read back only for a checkbox or radio given by `id`.",
+            "description": "Click at a screen point (`x`, `y` in points, as in `include_bounds`, `element_at`, `screenshot`) or an element's centre (`id`); `id` with `rx`, `ry` (0 to 1 across and down its bounds, `margin` points from the edges) clicks inside an element with no controls (canvas, chart, slider track). `count` 2 or 3 double or triple clicks; `button` `right` opens a context menu. Prefer `press` when the element has an id. macOS: also a window that is covered or on another Space. Refused: `conflict` if minimized or hidden (an `id` is then pressed instead); `foreground_required` if not in front on Windows or Linux; `invalid_input` if the point is in no window of the app; `user_active` (nothing sent) while the person uses the keyboard or mouse. Read back only for a checkbox or radio given by `id`.",
             "inputSchema": {"type": "object", "properties": {
                 "app": app(),
                 "x": {"type": "number"},
@@ -315,7 +315,7 @@ pub fn list() -> Value {
         {
             "name": "scroll",
             "title": "Scroll",
-            "description": "Scroll at a screen point (`x`, `y`) or an element (`id`, optionally `rx`, `ry`): `dy` positive down, `dx` positive right; `unit` `lines` (default, max 200) or `pixels` (max 5000). With an `id` and `lines` the area's own scroll bars are moved first, which needs no pointer and works while the app is in the background (at most 100 lines an axis there); the answer says which route ran. An area with no scroll bar, `pixels`, and any `x`, `y` use the mouse wheel: same delivery and refusals as `click_at` (the app must be in front). To bring a known element into view use `perform` `scroll_to_visible`.",
+            "description": "Scroll at a screen point (`x`, `y`) or an element (`id`, optionally `rx`, `ry`): `dy` positive down, `dx` positive right; `unit` `lines` (default, max 200) or `pixels` (max 5000). With an `id` and `lines` the area's own scroll bars are moved first, which needs no pointer (at most 100 lines an axis in the background); the answer says which route ran. An area with no scroll bar, `pixels`, and any `x`, `y` use the mouse wheel: same delivery and refusals as `click_at`. To bring a known element into view use `perform` `scroll_to_visible`.",
             "inputSchema": {"type": "object", "properties": {
                 "app": app(),
                 "x": {"type": "number"},
@@ -847,9 +847,10 @@ const BROUGHT_FORWARD_HINT: &str = "nothing was sent: deskhand was allowed to br
 /// outside its windows, or the person is at the mouse.
 fn explain_pointer(code: ErrorCode, app: Option<&str>) -> String {
     let hint = match code {
-        ErrorCode::ForegroundRequired => "nothing was sent: the app is not in front, or another app's window is on top at that point. Pointer actions only go to an app that is in front, never onto another app's window, and deskhand will not bring the app forward by itself. If bringing it forward is acceptable, call activate_app and retry; otherwise ask the person",
+        ErrorCode::ForegroundRequired => "nothing was sent: this system has no way to send a pointer action to a window that is behind others, and the app is not in front, or another app's window is on top at that point. A pointer action never lands on another app's window, and deskhand will not bring the app forward by itself. If bringing it forward is acceptable, call activate_app and retry; otherwise ask the person",
         ErrorCode::InvalidInput => "nothing was sent: the arguments were not valid, or that point is not inside any window of the app. Points are screen points (read_tree with include_bounds, element_at and screenshot give them)",
         ErrorCode::UserActive => "the person is using the keyboard or mouse, so nothing was sent. Try again in a moment, or ask them to pause",
+        ErrorCode::Conflict if !app.is_some_and(is_browser_app) => "nothing was sent: the window at that point cannot take a pointer action as it is now (minimized, or its app hidden); the detail says what works instead",
         ErrorCode::Unsupported => "this platform sends no pointer events, or that element has no position on screen (read_tree with include_bounds shows which have one)",
         _ => return explain(code, app),
     };
@@ -1582,7 +1583,7 @@ fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Too
             again["id"] = json!(id);
             again["verb"] = json!("focus");
             match call(b, "perform", &again) {
-                Some(focused) if !focused.is_error => ToolResult::ok(format!("{} (this element has no press action, so it was given keyboard focus, which is what clicking a field is for; nothing was clicked with a pointer: click_at, with the app in front, does a real click)", focused.text.trim_end())),
+                Some(focused) if !focused.is_error => ToolResult::ok(format!("{} (this element has no press action, so it was given keyboard focus, which is what clicking a field is for; nothing was clicked with a pointer: click_at does a real click)", focused.text.trim_end())),
                 _ => pressed,
             }
         }
@@ -1670,7 +1671,7 @@ fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Too
             after.why = explain_pointer;
             let dry = a.dry_run == Some(true);
             // `scroll` of an element by lines goes first through the area's own scroll bars: no pointer and no event, so the app can stay in
-            // the background. Only an area with no bar to move (`unsupported`) goes on to the pointer, which needs the app in front; any
+            // the background. Only an area with no bar to move (`unsupported`) goes on to the pointer; any
             // other refusal (stopped, policy_blocked, risky_blocked, not_found, ...) is final. Pixels, a point and an anchored spot are the pointer's.
             let bars = match &p {
                 Pointer::Scroll { dx, dy, unit: ScrollUnit::Lines, .. } if name == "scroll" && a.rx.is_none() && a.ry.is_none() && a.margin.is_none() => a.id.as_ref().map(|id| (id, *dx, *dy)),

@@ -1,4 +1,11 @@
-//! R1.3: the pointer tools. Nothing real is sent before you say yes:
+//! R1.3: the pointer tools. Nothing real is sent before you say yes. A dry run of a click on the scratch document says which way this
+//! system goes:
+//!
+//! **It would be done** (macOS): the events are addressed to the window, so TextEdit stays behind the terminal. click_at, hover, drag
+//! and scroll are sent for real on the private daemon (`--foreground block`), each only after you say yes, and the app in front must
+//! be the same before and after each.
+//!
+//! **It would be refused** (`DESKHAND_PRIVATE_API=off`, or a macOS without the calls it needs):
 //!
 //! 1. a dry run of a click on the scratch document, on the private daemon (`--foreground block`): it must say it would be
 //!    refused `foreground_required`;
@@ -50,10 +57,10 @@ fn go(ctx: &mut Ctx) -> Step<Verdict> {
     let id = area(ctx)?;
     // 1. a dry run: sends nothing
     let dry = ctx.tool("click_at", probe_args(&id, true));
-    if !dry.says("foreground_required") {
-        return Ok(Verdict::fail(format!("with --foreground block, a dry run of a click behind the terminal did not say foreground_required: {}", super::screen::first_line(&dry.text)))
-            .with("dry_run", dry.text));
+    if dry.error && !dry.says("foreground_required") {
+        return Ok(Verdict::fail(format!("a dry run of a click behind the terminal failed: {}", super::screen::first_line(&dry.text))).with("dry_run", dry.text));
     }
+    if !dry.says("foreground_required") { return behind(ctx, dry.text); }
     // 2. the real probe, only after a yes
     let probe = if ctx.svc.ask(
         "PROBE (R1.3): one real click on the scratch document, sent to the private daemon that runs with --foreground block.\n  \
@@ -102,4 +109,29 @@ fn go(ctx: &mut Ctx) -> Step<Verdict> {
         Verdict::check(bad.is_empty(), format!("{refused}; {ran} step(s) done in front with --foreground allow, each handing the front back"), bad.join("; "))
     };
     Ok(v.with("dry_run", dry.text).with("probe", probe.map(Value::String).unwrap_or(Value::Null)).with("steps", Value::Object(done_steps)))
+}
+
+/// The steps where a pointer action needs no front: each sent to the scratch document where it is, behind the terminal.
+fn behind(ctx: &mut Ctx, dry: String) -> Step<Verdict> {
+    let mut done_steps = Map::new();
+    let mut bad = vec![];
+    for (tool, what) in STEPS {
+        if !ctx.svc.ask(&format!(
+            "POINTER STEP: {tool}: {what}\n  Sent to TextEdit's scratch window where it is, behind this terminal: nothing may come forward and your pointer must not move. Run it? [y/N] ")) {
+            done_steps.insert(tool.into(), json!("skipped by you"));
+            continue;
+        }
+        let id = area(ctx)?;
+        let before = ctx.svc.front_app();
+        let r = ctx.tool(tool, step_args(tool, &id));
+        ctx.svc.sleep(std::time::Duration::from_millis(800));
+        let after = ctx.svc.front_app();
+        if r.error { bad.push(format!("{tool}: {}", super::screen::first_line(&r.text))); }
+        if before != after { bad.push(format!("{tool}: the front changed ({before:?} then {after:?})")); }
+        done_steps.insert(tool.into(), json!({"error": r.error, "front_before": before, "front_after": after, "answer": super::screen::first_line(&r.text)}));
+    }
+    let ran = done_steps.values().filter(|v| v.is_object()).count();
+    let v = if ran == 0 { Verdict::skip("you skipped every pointer step (a dry run said a click behind the terminal would be done)".to_string()) }
+        else { Verdict::check(bad.is_empty(), format!("{ran} step(s) done behind the terminal; nothing came forward"), bad.join("; ")) };
+    Ok(v.with("dry_run", dry).with("steps", Value::Object(done_steps)))
 }

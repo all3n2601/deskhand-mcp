@@ -18,7 +18,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "list_windows",
             "title": "List an app's windows",
-            "description": "List the app's windows: id, title, position and size in points, and main, focused, minimized, fullscreen, off-screen, and who leases it. Ids are positions, so list again after a window opens or closes. macOS (this Space only), Windows, Linux X11.",
+            "description": "List the app's windows: id, title, position and size in points, and main, focused, minimized, fullscreen, off-screen, other-space, and who leases it. Ids are positions, so list again after a window opens or closes. macOS, Windows, Linux X11.",
             "inputSchema": {"type": "object", "properties": {"app": app}, "required": ["app"]},
             "annotations": {"readOnlyHint": true, "idempotentHint": true, "openWorldHint": false}
         },
