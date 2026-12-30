@@ -65,7 +65,7 @@ The local daemon enforces [`crates/browser/src/site.rs`](../crates/browser/src/s
 
 - **Extension persistence:** **None** for browsing history, page content, errors, or credentials.
   - The extension does not use `cookies`, `localStorage`, `IndexedDB`, or `chrome.storage.sync`.
-  - On Chrome only, `chrome.storage.local` stores a single local boolean setting: `{ debugger: boolean }` (off/absent by default). Firefox does not use `storage`.
+  - On Chrome only, `chrome.storage.local` stores two local settings: `{ debugger: boolean }` and `{ tabMode: "window" }` (both off/absent by default). `chrome.storage.session`, cleared when the browser quits, holds the ids of the tabs the extension opened, when the time it keeps them ends, and a short history of its connection to the local daemon (times and fixed words); no address, title or page content. Firefox does not use `storage`.
   - On Chrome and Firefox, the `alarms` permission registers one repeating alarm (`deskhand-keepalive`, about every 30 s; every 5 to 15 minutes while no daemon has been reachable, so a person who never runs it is not woken twice a minute). It stores no data and reads no page or tab: it only wakes the stopped service worker (Chrome) or suspended event page (Firefox) so it can reconnect native messaging to the local daemon.
 - **In-memory extension state:**
   - Owned tab IDs (`created`, `adopted`), active credential prompt state (`prompts`, `inflight`, `outcomes`), and per-tab debugger error buffers (`dbg`, capped at 50 entries) live strictly in service-worker memory.

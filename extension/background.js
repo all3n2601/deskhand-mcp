@@ -8,8 +8,32 @@ const HOST = "dev.deskhand.engine";
 const BROWSER = typeof browser !== "undefined" && navigator.userAgent.includes("Firefox") ? "firefox" : "chrome";
 
 let port = null;
+// The history of the link to the daemon, for the options page: why it dropped and when it came back. Kept in session storage so it
+// outlives the worker being stopped, which is when a reconnect goes missing. Nothing in it comes from a page: only these words and
+// the browser's own error text for a port.
+const LINK_LOG = "linkLog";
+const LINK_LOG_MAX = 60;
+let linkLog = null; // loaded on first use
+function diagnose(ev, detail) {
+  const entry = { t: Date.now(), ev, ...(detail ?? {}) };
+  const store = api.storage?.session;
+  if (!store) return;
+  linkLog = (linkLog ?? store.get(LINK_LOG).then((r) => (Array.isArray(r?.[LINK_LOG]) ? r[LINK_LOG] : []), () => [])).then((list) => {
+    const last = list[list.length - 1];
+    if (last && last.ev === entry.ev && last.why === entry.why) list = list.slice(0, -1).concat({ ...last, t: entry.t, n: (last.n ?? 1) + 1 }); // the same thing again (a daemon that is not running, every 30 s): counted, not listed
+    else list = list.concat(entry).slice(-LINK_LOG_MAX);
+    return Promise.resolve(store.set({ [LINK_LOG]: list })).then(() => list, () => list);
+  });
+}
 // wave2/browser: tabs the daemon asked us to open (created) or to take over (adopted). Only these can be closed.
-const created = new Set();
+// A set whose every change is written to session storage (kept while the browser runs, gone when it quits, so a tab id means the
+// same tab): the worker may be stopped and started again while tabs of the agent's are open, and `reapOrphans` must know which.
+class Remembered extends Set {
+  add(v) { super.add(v); rememberOwned(); return this; }
+  delete(v) { const had = super.delete(v); if (had) rememberOwned(); return had; }
+  clear() { const had = this.size > 0; super.clear(); if (had) rememberOwned(); }
+}
+const created = new Remembered();
 const adopted = new Set();
 const owned = (id) => created.has(id) || adopted.has(id);
 // Tabs the person's Clean up let go of while the daemon still thought it held them. The daemon is not told (see `cleanUp`), so until a
@@ -95,6 +119,8 @@ function connect() {
       if (stableTimer !== null) clearTimeout(stableTimer);
       stableTimer = setTimeout(() => { stableTimer = null; if (port === p) quickUsed = 0; }, STABLE_MS);
       daemonPings = typeof msg.ping === "number" && msg.ping >= 1;
+      if (typeof msg.tab_lease_s === "number" && msg.tab_lease_s >= 0) { leaseMs = Math.min(msg.tab_lease_s, 86400) * 1000; rememberOwned(); } // how long the daemon wants a lost agent's tabs kept
+      diagnose("ready", { lease_s: leaseMs / 1000 });
       return;
     }
     if (msg?.type === "ping") { try { p.postMessage({ type: "pong" }); } catch (_) { dropped(p); } return; }
@@ -104,13 +130,14 @@ function connect() {
   p.onDisconnect.addListener(() => {
     // read it so the browser does not log an unchecked error (Firefox puts it on the port)
     const why = String(api.runtime.lastError?.message ?? p.error?.message ?? "");
+    diagnose("port closed", { why: why.slice(0, 120) });
     // a host the browser cannot find (no native-messaging manifest) or may not use is not there a few seconds later either: only the
     // alarm tries again
     dropped(p, /not found|no such native application|forbidden/i.test(why));
   });
   // `ping: 1`: this extension answers the daemon's pings (R6.6), so the daemon may judge it by them
   try {
-    p.postMessage({ type: "hello", browser: BROWSER, extension_version: api.runtime.getManifest().version, ping: 1 });
+    p.postMessage({ type: "hello", browser: BROWSER, extension_version: api.runtime.getManifest().version, ping: 1, hold: 1 });
   } catch (_) {
     return dropped(p); // the port closed already
   }
@@ -125,7 +152,7 @@ function dropped(p, hopeless = false) {
   if (!heard) failed(); // it never heard the daemon: the host started and found none, or could not start
   if (watchdogTimer !== null) { clearTimeout(watchdogTimer); watchdogTimer = null; } // the next port gets a full period
   if (stableTimer !== null) { clearTimeout(stableTimer); stableTimer = null; } // it did not stay up long enough to count
-  closeCreated(); // the agent is gone: the tabs it opened go with it, the person's tabs it took over are let go
+  holdCreated(); // the agent is gone: the tabs it opened are kept for a while (see `held`), the person's tabs it took over are let go
   for (const id of [...prompts.keys()]) finishPrompt(id, { cancelled: true }); // and nobody is waiting for what the person would type
   schedule(hopeless);
 }
@@ -163,6 +190,7 @@ if (api.alarms?.create && api.alarms?.onAlarm) {
   api.alarms.onAlarm.addListener((a) => {
     if (a?.name !== KEEPALIVE) return;
     if (!port) connect();
+    sweepHeld().catch(() => {}); // a lease that ran out while the worker was stopped is closed when it wakes
   });
   // Look first: creating it again on every start of the worker would restart its period each time. Neither failure may go
   // unhandled (Chrome answers with a promise, Firefox with nothing).
@@ -204,7 +232,7 @@ async function listTabs() {
   const focusedId = focused[0]?.id;
   const tabs = await api.tabs.query({});
   tabs.sort((a, b) => a.windowId - b.windowId || a.index - b.index);
-  return tabs.map((t) => ({ tab: t.id, title: t.title ?? "", url: t.url ?? "", active: t.id === focusedId, showing: !!t.active, loading: t.status === "loading" }));
+  return tabs.map((t) => ({ tab: t.id, title: t.title ?? "", url: t.url ?? "", active: t.id === focusedId, showing: !!t.active, loading: t.status === "loading", held: held.has(t.id) }));
 }
 
 // Why a browser call failed, from its message alone (the message is never passed on: it can carry a page's address). `not_found`: the tab
@@ -326,8 +354,131 @@ const isBlankTab = (t) => BLANK_URLS.has(String(t?.url || t?.pendingUrl || "").t
 
 // The tab returned is always the one made here with `tabs.create`: a window opened with the address would report its first tab,
 // and a browser that puts the person's pinned or essential tabs into a new window (Zen) makes that first tab one of theirs.
+// ---- the agent's tabs as a tab group in the person's own window (Chrome) ----
+// The default where the browser has tab groups: the tabs the daemon opens are background tabs, collected in one labelled group in the
+// window the person is using, so the strip shows which tabs are the agent's and nothing else of theirs moves. The person can choose a
+// window of its own instead (options page, `tabMode` "window"), and that is also what a browser without tab groups does.
+const GROUP_TITLE = "Deskhand";
+const GROUP_COLOR = "blue";
+const canGroup = () => typeof api.tabs.group === "function" && typeof api.tabGroups?.update === "function";
+let agentGroup = null; // the tab group the agent's tabs are in
+async function windowModeChosen() {
+  try { return (await api.storage.local.get("tabMode")).tabMode === "window"; } catch (_) { return false; }
+}
+// the window the group is in while it exists, else the window the person last used (never a popup or an app window)
+async function groupWindowId() {
+  if (agentGroup !== null) {
+    try { return (await api.tabGroups.get(agentGroup)).windowId; } catch (_) { agentGroup = null; }
+  }
+  try {
+    const w = await api.windows.getLastFocused({ windowTypes: ["normal"] });
+    return w && w.type === "normal" && typeof w.id === "number" ? w.id : null;
+  } catch (_) { return null; }
+}
+// A background tab in the group, or null when this cannot be done (no window of the person's): the caller then uses a window of its own.
+async function openInGroup(url) {
+  const windowId = await groupWindowId();
+  if (windowId === null) return null;
+  const t = await api.tabs.create({ url, windowId, active: false });
+  try {
+    if (agentGroup !== null) {
+      await api.tabs.group({ groupId: agentGroup, tabIds: [t.id] });
+    } else {
+      agentGroup = await api.tabs.group({ tabIds: [t.id], createProperties: { windowId } });
+      await api.tabGroups.update(agentGroup, { title: GROUP_TITLE, color: GROUP_COLOR });
+    }
+  } catch (_) { /* the tab is the agent's even where the browser would not group it */ }
+  return t;
+}
+// a tab the agent no longer holds is the person's: out of the group, so the strip does not call it the agent's
+const ungroup = (id) => { try { Promise.resolve(api.tabs.ungroup?.(id)).catch(() => {}); } catch (_) { /* no such call, or the tab is gone */ } };
+api.tabGroups?.onRemoved?.addListener((g) => { if (g.id === agentGroup) agentGroup = null; });
+
+// ---- tabs kept for a while ------------------------------------------------------------------------------------------------------
+// A tab the agent opened outlives the link to its daemon (the daemon died, restarted, or the worker was stopped) and the end of its
+// session, for a lease: the page, and the form half filled in it, stay as they are, in the "Deskhand" group, and the next session can
+// take them over (`select`, which makes them its own again). When the lease runs out a tab that is still in the group is closed; one
+// the person moved out of it or into use is left alone. The daemon says how long (`tab_lease_s` in its `ready`; 0 = close at once, as
+// before); a worker that has never heard from one keeps them 15 minutes.
+//   created: the ones the daemon holds now, remembered so a stopped worker can hold them when it starts again
+//   held:    id -> when the lease ends
+const OWNED_KEY = "ownedTabs";
+const DEFAULT_LEASE_MS = 15 * 60 * 1000;
+let leaseMs = DEFAULT_LEASE_MS;
+const held = new Map();
+let sweepTimer = null;
+let cleanups = 0; // how many times the person's Clean up has run: what a restore began before one is not held after it
+let reaping = Promise.resolve(); // what was kept before this worker started is read before anything new is written over it
+function rememberOwned() {
+  const state = { created: [...created], held: [...held], lease_ms: leaseMs };
+  reaping.then(() => api.storage.session?.set({ [OWNED_KEY]: state })).catch(() => {}); // no session storage: nothing is kept
+}
+async function restoreHeld() {
+  let was;
+  try { was = (await api.storage.session?.get(OWNED_KEY))?.[OWNED_KEY]; } catch (_) { return; }
+  if (!was) return;
+  if (Number.isFinite(was.lease_ms) && was.lease_ms >= 0) leaseMs = was.lease_ms;
+  const generation = cleanups;
+  const now = Date.now();
+  const ids = new Map();
+  for (const id of Array.isArray(was.created) ? was.created : []) ids.set(id, now + leaseMs); // it was the agent's when the worker stopped
+  for (const e of Array.isArray(was.held) ? was.held : []) if (Array.isArray(e) && Number.isFinite(e[1])) ids.set(e[0], e[1]);
+  for (const [id, until] of ids) {
+    if (!Number.isInteger(id) || created.has(id) || adopted.has(id)) continue;
+    try { await api.tabs.get(id); } catch (_) { continue; } // gone
+    // a command, or the person's Clean up, may have come in while the tab was looked up: it is not held over that
+    if (created.has(id) || adopted.has(id) || released.has(id) || generation !== cleanups) continue;
+    held.set(id, leaseMs > 0 ? until : 0);
+  }
+  rememberOwned();
+  await sweepHeld();
+}
+// The lease of a tab ran out (or the person's Clean up was pressed): closed only if it is still where the agent put it.
+async function inAgentSpace(t) {
+  if (t.groupId !== undefined && t.groupId >= 0 && api.tabGroups?.get) {
+    try { return (await api.tabGroups.get(t.groupId)).title === GROUP_TITLE; } catch (_) { return false; }
+  }
+  return agentWindow !== null && t.windowId === agentWindow;
+}
+async function sweepHeld() {
+  const now = Date.now();
+  for (const [id, until] of [...held]) {
+    if (until > now) continue;
+    held.delete(id);
+    rememberOwned();
+    try { const t = await api.tabs.get(id); if (await inAgentSpace(t)) await api.tabs.remove(id); else ungroup(id); } catch (_) { /* gone already */ }
+  }
+  scheduleSweep();
+}
+function scheduleSweep() {
+  if (sweepTimer !== null) { clearTimeout(sweepTimer); sweepTimer = null; }
+  if (held.size === 0) return;
+  const next = Math.min(...held.values()) - Date.now();
+  sweepTimer = setTimeout(() => { sweepTimer = null; sweepHeld(); }, Math.min(Math.max(next, 1000), 2 ** 31 - 1));
+}
+// The agent's tab is kept instead of closed. `ms` <= 0 closes it, as before leases existed.
+function hold(id, ms) {
+  detach(id); letGo(id); declined.delete(id);
+  created.delete(id);
+  if (ms > 0) { held.set(id, Date.now() + ms); rememberOwned(); scheduleSweep(); return; }
+  api.tabs.remove(id).catch(() => {});
+}
+// The link to the daemon is gone: whatever the agent opened is kept for the lease, what it took over is let go.
+function holdCreated() {
+  const mine = [...created];
+  for (const id of adopted) { detach(id); letGo(id); }
+  adopted.clear();
+  declined.clear();
+  released.clear(); // the daemon that was told nothing of Clean up is gone: a new session starts with nothing let go
+  for (const id of mine) hold(id, leaseMs);
+}
+
 function openForAgent(url) {
   const run = openChain.then(async () => {
+    if (canGroup() && !(await windowModeChosen())) {
+      const t = await openInGroup(url);
+      if (t) return t;
+    }
     const w = await agentWindowId();
     if (w !== null) return api.tabs.create({ url, windowId: w, active: true });
     const win = await api.windows.create({ url: "about:blank", focused: false });
@@ -417,14 +568,28 @@ async function shrink(dataUrl, maxSide) {
 // The tab must be the visible tab of its window, at the address the daemon judged, both before and after the
 // capture; a picture of anything else is dropped. Needs the host permission <all_urls> the extension already
 // has (captureVisibleTab asks for "activeTab" or <all_urls>): no permission was added for this.
+// A tab of the agent's in the person's own window is shown for the picture and the tab that was showing is put back afterwards.
 async function screenshot(msg) {
+  const st = { restoreTo: null };
+  try { return await shoot(msg, st); } finally { if (st.restoreTo !== null) await putBack(msg.tab, st.restoreTo); }
+}
+async function putBack(shown, to) {
+  try { if ((await api.tabs.get(shown)).active) await api.tabs.update(to, { active: true }); } catch (_) { /* a tab that is gone stays gone */ }
+}
+async function shoot(msg, st) {
   const get = () => api.tabs.get(msg.tab).catch(() => null); // a tab that closed meanwhile is not_found, not a failure of the browser
   let before = await get();
   if (!before) return { err: "not_found" };
   if (typeof msg.expect_url === "string" && before.url !== msg.expect_url) return { err: "not_found" };
   if (!before.active) {
     // only a tab the daemon opened, in the window it opened it in: never one of the person's
-    if (!created.has(msg.tab) || before.windowId !== agentWindow) return { err: "not_found" };
+    const inGroup = agentGroup !== null && before.groupId === agentGroup;
+    if (!created.has(msg.tab) || !(before.windowId === agentWindow || inGroup)) return { err: "not_found" };
+    if (inGroup && before.windowId !== agentWindow) {
+      // the person's window: what they were looking at comes back when the picture is taken
+      const front = (await api.tabs.query({ active: true, windowId: before.windowId }).catch(() => []))[0];
+      if (front && front.id !== msg.tab) st.restoreTo = front.id;
+    }
     await api.tabs.update(msg.tab, { active: true });
     await new Promise((r) => setTimeout(r, 150)); // let the window paint it
     before = await get();
@@ -449,7 +614,7 @@ async function screenshot(msg) {
   const side = Math.min(Math.max(Number(msg.max_side) || 1568, 64), 4096);
   let pic;
   try { pic = await shrink(dataUrl, side); } catch (_) { return { err: "unavailable" }; }
-  return { ok: pic };
+  return { ok: { ...pic, restored: st.restoreTo !== null } };
 }
 
 // ---- the debugger (optional) ------------------------------------------------------------------------------
@@ -583,16 +748,23 @@ void detachAttached();
 // The daemon is not told (that needs a protocol change), so the extension itself refuses it: every command that writes to a released tab or
 // asks for a credential on it answers not_found, as for a closed tab, until a `select` takes the tab over again (`released`, `WRITES`).
 async function cleanUp() {
+  await reaping; // what the worker kept when it was stopped is read first, so that it is let go of too
+  cleanups++;
   const prompting = prompts.size;
   for (const id of [...prompts.keys()]) finishPrompt(id, { cancelled: true });
-  const held = new Set([...created, ...adopted]);
-  for (const id of held) { released.add(id); letGo(id); }
+  const mine = new Set([...created, ...adopted]);
+  const kept = [...held.keys()]; // what an earlier session left: let go too
+  held.clear();
+  rememberOwned(); // what is kept on disk goes too, or a worker that starts again would hold them again
+  scheduleSweep();
+  for (const id of [...created, ...kept]) ungroup(id); // left open, the person's from here
+  for (const id of mine) { released.add(id); letGo(id); }
   created.clear();
   adopted.clear();
   declined.clear();
   for (const [id, st] of [...dbg]) for (const w of st.waiters) w(false); // a command waiting on a dialog is not claimed to have met one
   const detached = await detachAttached([...dbg.keys()]);
-  return { detached, released: held.size, prompts: prompting };
+  return { detached, released: mine.size + kept.length, prompts: prompting };
 }
 
 // Attach to a tab the daemon owns, if the person allowed the debugger. Null when it is not allowed or cannot be done.
@@ -1114,7 +1286,8 @@ async function tabCommand(msg) {
       // shows the tab in its window (the window is not brought to the front), unless the daemon said to leave it where
       // it is: then the person's view is untouched and the page is driven in the background
       if (msg.show !== false) await api.tabs.update(msg.tab, { active: true });
-      if (!created.has(msg.tab)) adopted.add(msg.tab);
+      if (held.delete(msg.tab)) { rememberOwned(); created.add(msg.tab); } // one an earlier session left: it is the agent's again, and closed with it
+      else if (!created.has(msg.tab)) adopted.add(msg.tab);
       released.delete(msg.tab); // taken over again, on purpose
       await attach(msg.tab);
       return { ok: await landed(msg.tab, false) };
@@ -1129,8 +1302,16 @@ async function tabCommand(msg) {
       await api.tabs.remove(msg.tab);
       return { ok: {} };
     }
+    case "hold": { // the daemon's session ended: what it opened is kept for the lease (`lease_s`, 0 = closed at once), what it took over is let go
+      cancelPrompts(msg.tab);
+      if (created.has(msg.tab)) hold(msg.tab, Math.min(Math.max(Number(msg.lease_s) || 0, 0), 86400) * 1000);
+      else if (adopted.has(msg.tab)) { adopted.delete(msg.tab); letGo(msg.tab); detach(msg.tab); declined.delete(msg.tab); }
+      return { ok: {} };
+    }
     case "release": {
       cancelPrompts(msg.tab);
+      if (held.delete(msg.tab)) { rememberOwned(); ungroup(msg.tab); } // an earlier session's: the person's from here
+      if (created.has(msg.tab)) ungroup(msg.tab); // it stays open, and is the person's from here
       created.delete(msg.tab);
       adopted.delete(msg.tab);
       letGo(msg.tab);
@@ -1366,7 +1547,7 @@ async function onCommand(msg, from = port) {
       }
       return reply(id, { ok: {} });
     }
-    if (["open_tab", "navigate", "select", "close", "release", "revert", "screenshot"].includes(cmd)) {
+    if (["open_tab", "navigate", "select", "close", "release", "hold", "revert", "screenshot"].includes(cmd)) {
       const r = await tabCommand(msg);
       return reply(id, r.err ? { err: r.err } : { ok: r.ok });
     }
@@ -1414,8 +1595,10 @@ api.runtime.onMessage.addListener((m, sender, respond) => {
 async function rewatch(tabId) {
   if (watching && tabId !== undefined) { watched.add(tabId); await inPage(tabId, { cmd: "watch", on: true }); }
 }
-api.tabs.onRemoved.addListener((tabId) => { letGo(tabId); released.delete(tabId); declined.delete(tabId); watched.delete(tabId); created.delete(tabId); adopted.delete(tabId); dbg.delete(tabId); typeBinds.delete(tabId); });
+api.tabs.onRemoved.addListener((tabId) => { letGo(tabId); released.delete(tabId); declined.delete(tabId); watched.delete(tabId); created.delete(tabId); adopted.delete(tabId); if (held.delete(tabId)) rememberOwned(); dbg.delete(tabId); typeBinds.delete(tabId); });
 api.tabs.onActivated.addListener(({ tabId }) => rewatch(tabId));
 api.tabs.onUpdated.addListener((tabId, info, tab) => { if (info.status === "complete" && tab.active) rewatch(tabId); });
 
+diagnose("worker started");
+reaping = restoreHeld().catch(() => {}); // before the first command can arrive
 connect();

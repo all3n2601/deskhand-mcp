@@ -343,7 +343,7 @@ impl deskhand_core::LiveSource for CompositeLive {
     fn unavailable_detail(&self, app: &str) -> Option<String> {
         // only a call that went to the browser leaves a note for it (the bridge writes it as the call fails), and asking forgets it
         let browser = self.browser.unavailable_detail(app).map(|d| running_hint(&self.browser, &self.inner.apps().unwrap_or_default(), app, d));
-        self.inner.unavailable_detail(app).or(browser)
+        with_page_hint(&self.browser, app, self.inner.unavailable_detail(app).or(browser))
     }
     fn scope(&self, session: &str) { self.browser.set_session(Some(session)); self.inner.scope(session); }
     fn can_quit(&self, app: &str) -> bool { self.attached(app) || (!self.in_the_gap(app) && self.inner.can_quit(app)) }
@@ -418,6 +418,16 @@ fn route_capability(
 /// When a browser operation found no extension attached for a browser, say which of the two it is: the browser is not running (open it),
 /// or it is running and its extension is not connected to this daemon. `running` is the desktop's list of running apps. A name that is
 /// not one of the browsers the bridge serves, a browser that is attached, and one that is only reconnecting keep the bridge's own words.
+/// `Google Chrome` is the desktop's name for the browser the extension serves as `Chrome`. read_tree, find and press keep the exact name (a
+/// menu or the address bar is the window's), so under it they read the window, whose accessibility tree has none of the page: an element
+/// of the page is "not found" and the page looks as if it had no buttons. Say where the page is, after whatever else there was to say.
+fn with_page_hint(browser: &BrowserPlatform, app: &str, detail: Option<String>) -> Option<String> {
+    if browser.attached(app) || !browser.serves_browser_ops(app) { return detail; }
+    let page = deskhand_core::browser_names(app).first().copied().unwrap_or("Chrome");
+    let hint = format!("`{app}` is the browser's own window (menus, toolbar, address bar): its page is not in that tree. The page is read and pressed under the extension's name, app \"{page}\" (read_tree, find, press, browser_fill ...), which is attached");
+    Some(detail.map_or(hint.clone(), |d| format!("{d}. {hint}")))
+}
+
 fn running_hint(browser: &BrowserPlatform, running: &[String], app: &str, detail: String) -> String {
     let names = deskhand_core::browser_names(app);
     let Some(desktop) = names.last() else { return detail };
@@ -520,7 +530,7 @@ impl<P: Platform> Platform for Composite<P> {
         // Only a call that went to the browser leaves a note for it (the bridge writes it as the call fails); one that went to
         // `inner` leaves none, so asking is harmless, and asking always forgets the note so it cannot outlive its call.
         let browser = self.browser.unavailable_detail(app).map(|d| running_hint(&self.browser, &self.inner.apps().unwrap_or_default(), app, d));
-        self.inner.unavailable_detail(app).or(browser)
+        with_page_hint(&self.browser, app, self.inner.unavailable_detail(app).or(browser))
     }
     fn unsupported_detail(&self, action: &Action) -> Option<String> { self.inner.unsupported_detail(action) }
     fn empty_tree_cause(&self, app: &str) -> Option<deskhand_core::EmptyTreeCause> {
@@ -1071,7 +1081,7 @@ fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, E
             Ok(CapResult::Tabs { tabs: tabs.iter().map(|t| {
                 // a forbidden tab is a number and nothing else: no title, no address, not even the host
                 let ok = conn.sites().allows_url(&t.url);
-                TabInfo { id: t.tab, title: ok.then(|| t.title.clone()), url: ok.then(|| t.url.clone()), active: t.active, owner: conn.owner_of(session, t.tab), loading: ok && t.loading, current: conn.current_tab(session) == Some(t.tab) }
+                TabInfo { id: t.tab, title: ok.then(|| t.title.clone()), url: ok.then(|| t.url.clone()), active: t.active, owner: conn.owner_of(session, t.tab).or(t.held.then_some(TabOwner::Held)), loading: ok && t.loading, current: conn.current_tab(session) == Some(t.tab) }
             }).collect() })
         }
         BrowserOp::OpenTab { url } => {
@@ -1099,7 +1109,8 @@ fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, E
                 conn.notify(json!({"cmd": "release", "tab": tab})); // the extension adopted it before we could judge: undo that
                 return Err(ErrorCode::PolicyBlocked);
             }
-            conn.claim(session, *tab, TabOwner::Adopted);
+            // a tab an earlier session left is the agent's again (and closed with it), not a person's tab taken over
+            conn.claim(session, *tab, if t.held { TabOwner::Created } else { TabOwner::Adopted });
             conn.set_current(session, *tab);
             Ok(CapResult::Tab(TabInfo { id: *tab, title: Some(landed.title), url: Some(landed.url), active: t.active || *show, owner: conn.owner_of(session, *tab), loading: landed.loading, current: false }))
         }
@@ -1124,9 +1135,12 @@ fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, E
         }
         BrowserOp::ReleaseTab { tab } => {
             match conn.owner_of(session, *tab) {
+                // the session is over: what it opened is kept for a lease (its page and half-filled form stay for the next session
+                // to take over) when the extension can and the lease is not 0; otherwise closed
+                Some(TabOwner::Created) if conn.keeps_tabs() => conn.notify(json!({"cmd": "hold", "tab": tab, "lease_s": crate::bridge::tab_lease_secs()})),
                 Some(TabOwner::Created) => conn.notify(json!({"cmd": "close", "tab": tab})),
                 Some(TabOwner::Adopted) => conn.notify(json!({"cmd": "release", "tab": tab})),
-                None => {}
+                Some(TabOwner::Held) | None => {}
             }
             conn.forget(session, *tab);
             Ok(CapResult::Done { summary: format!("let go of tab {tab}"), verified: false })
@@ -1460,8 +1474,10 @@ fn screenshot(conn: &Conn, session: &str, max_side: Option<u32>) -> Result<CapRe
     // the page moved, or somewhere not allowed: the picture is thrown away and the refusal says why
     if !now.is_some_and(|x| x.url == t.url && conn.sites().allows_url(&x.url)) { return Err(ErrorCode::PolicyBlocked); }
     // another session showed one of its tabs in the shared agent window between the capture and this look: not a policy
-    // matter, and the picture cannot be vouched for
-    if !now.is_some_and(Tab::is_showing) { return Err(ErrorCode::Conflict); }
+    // matter, and the picture cannot be vouched for. When the extension put the person's tab back before it answered
+    // (a tab in the person's window, shown only for the picture), the agent's tab is no longer showing by design
+    let restored = r.get("restored").and_then(Value::as_bool).unwrap_or(false);
+    if !restored && !now.is_some_and(Tab::is_showing) { return Err(ErrorCode::Conflict); }
     let png = str_of(&r, "png_b64");
     let dim = |k: &str| r.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
     let (Some(w), Some(h)) = (dim("width"), dim("height")) else { return Err(ErrorCode::Unavailable) };

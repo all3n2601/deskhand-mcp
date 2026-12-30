@@ -41,7 +41,7 @@ Until these are built, `deskhand-mcp` stays the browser path (said in every doc)
 
 | Munim tool | deskhand status | What we have | Roadmap |
 |---|---|---|---|
-| `browser_open_tab` | have | `browser_open_tab`: a tab in a window of its own (not focused), address checked before and after redirects, closed when the agent disconnects (extension) | R6.1 |
+| `browser_open_tab` | have | `browser_open_tab`: a background tab in a "Deskhand" group in the person's window (a window of its own where Chrome has no tab groups), address checked before and after redirects, kept for 15 minutes when the agent disconnects, so a next session can take it over (`DESKHAND_TAB_LEASE_SECS`; extension) | R6.1 |
 | `browser_list_tabs` | have | ours is `browser_tabs`: id, title, address, active, yours; forbidden tabs by id only | R6.1 |
 | `browser_use_tab` | have | `browser_select_tab` with `show` false: takes the tab over and leaves it where it is (not shown, not moved, not reloaded); forbidden sites refused | R6.1 |
 | `browser_release_tab` | have | `browser_release_tab`: a tab the agent opened or took over stays open and is no longer the agent's | R6.1 |
@@ -50,7 +50,7 @@ Until these are built, `deskhand-mcp` stays the browser path (said in every doc)
 | `browser_close_tab` | have | `browser_close_tab`: only tabs the agent opened or took over | R6.1 |
 | `browser_snapshot` | partial | `read_tree` on the current Chrome page | R6.2 |
 | `browser_read` | have | `browser_read`: the page's words in reading order, paged, with `query` and `include_links`; hidden elements and field values left out; reports detected CAPTCHAs/bot-walls, their nodes named `eN` (read-only: ask the person to complete them; markers in open shadow roots are found, closed ones are not); no frames or shadow DOM in the text | R6.2 |
-| `browser_screenshot` | partial | `browser_screenshot`: a tab the agent opened (it lives in a window of its own, shown there for the picture) or a taken-over tab that is already showing (`captureVisibleTab`, no new permission; the old server photographed any background tab through the debugger); no element or full-page capture | R6.2 |
+| `browser_screenshot` | partial | `browser_screenshot`: a tab the agent opened (it is shown for a moment for the picture and the person's tab put back) or a taken-over tab that is already showing (`captureVisibleTab`, no new permission; the old server photographed any background tab through the debugger); no element or full-page capture | R6.2 |
 | `browser_page_errors` | have | `browser_page_errors`: uncaught exceptions, console errors and failed requests (400 and up), the newest 50, addresses without query, fragment or credentials, never headers, cookies or bodies; needs the extension's debugger switch (off by default; Chrome only) | R6.3 |
 | `browser_click` | partial | `press` on the current Chrome page; a click also moves focus (a text field gets the caret at its end); at a point, `browser_element_at` finds the control painted there and `press` presses it (a canvas or plain div is refused) | R6.3 |
 | `browser_hover` | partial | `browser_hover`: synthetic pointer and mouse events (CSS `:hover` does not change) | R6.3 |

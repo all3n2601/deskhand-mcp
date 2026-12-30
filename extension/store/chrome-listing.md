@@ -44,7 +44,7 @@ Bridge page accessibility snapshots, user-authorized page actions, and local cre
 
 - **Category:** Productivity (or Developer Tools)
 - **Data collection:** None. Does not collect, store remotely, or transmit user data to developer or third-party servers.
-- **Permissions justification summary:** See [`docs/extension-permissions.md`](../../docs/extension-permissions.md) (`nativeMessaging`, `scripting`, `tabs`, `storage`, `alarms` (keepalive that wakes the stopped service worker to reconnect native messaging; no install warning, stores no data), `debugger` gated by off-by-default `options.html` switch, and `<all_urls>` constrained at runtime by local `SitePolicy`).
+- **Permissions justification summary:** See [`docs/extension-permissions.md`](../../docs/extension-permissions.md) (`nativeMessaging`, `scripting`, `tabs`, `tabGroups`, `storage`, `alarms` (keepalive that wakes the stopped service worker to reconnect native messaging; no install warning, stores no data), `debugger` gated by off-by-default `options.html` switch, and `<all_urls>` constrained at runtime by local `SitePolicy`).
 
 ## Upload package
 
@@ -72,10 +72,16 @@ Injects the packaged page agent (content.js) into a tab so the local daemon can 
 Lists, opens, navigates, closes and screenshots the tabs an agent works in, and reads each tab's address so the daemon can check it against the user's allow/deny site policy before any action and again afterwards (a redirect to a disallowed site is reverted without reading the page). Tabs on disallowed sites are reported to the agent only as "[blocked by site policy]".
 ```
 
+### `tabGroups`
+
+```text
+Puts the tabs an agent opens into one tab group titled "Deskhand" in the user's own window, opened in the background so the tab the user is looking at stays in front, and takes a tab out of the group when it is handed back. The group's title and colour are fixed; no page content is read through this permission. An options switch opens the agent's tabs in a window of their own instead.
+```
+
 ### `storage`
 
 ```text
-Stores one local boolean in chrome.storage.local: the state of the "Advanced browser control (Chrome debugger)" switch on the options page, so the service worker and the options page agree across restarts. Nothing is stored in chrome.storage.sync and no browsing data is persisted.
+Stores two local settings in chrome.storage.local: the state of the "Advanced browser control (Chrome debugger)" switch and the "where deskhand's tabs open" switch on the options page, so the service worker and the options page agree across restarts. chrome.storage.session (cleared when the browser quits) holds only the numeric ids of the tabs the extension opened, when the time it keeps them ends, and a short history of its connection to the local daemon (times and fixed words). No addresses, titles or page content are stored, and nothing is stored in chrome.storage.sync.
 ```
 
 ### `alarms`

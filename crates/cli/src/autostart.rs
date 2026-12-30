@@ -11,7 +11,8 @@
 //!   starts, never a change to a running one (said on stderr, as the person may think otherwise).
 //! * Only a socket nobody listens on counts as "not running" (refused or absent). Any other failure (a permission, a full backlog)
 //!   says what it is and starts nothing, so a daemon that is there but unreachable is not shadowed by a second.
-//! * The daemon is detached (its own session), writes its log to `daemon.log` next to the audit log, and goes on after this server
+//! * The daemon is detached (its own session, and forked twice so that launchd adopts it and no session that started it can find it by
+//!   its parent), writes its log to `daemon.log` next to the audit log, and goes on after this server
 //!   exits: it belongs to every session, as a hand-started one does.
 // `--start-daemon` is Unix only: elsewhere `start` just says so, and what only it uses is not built
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
@@ -83,29 +84,75 @@ fn start(cli: &Cli, sock: &Path) -> Result<Client, String> {
     if let Ok(c) = Client::connect_named(sock, "mcp") { return Ok(c); }
 
     let log_path = dir.join("daemon.log");
-    let log = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&log_path)
-        .map_err(|e| format!("cannot open {}: {e}", log_path.display()))?;
+    // appended to, not overwritten: the log of the daemon that just ended is what says why it did. Kept to a megabyte, then started again.
+    let big = std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 1 << 20);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    if big { opts.write(true).truncate(true); } else { opts.append(true); }
+    let mut log = opts.open(&log_path).map_err(|e| format!("cannot open {}: {e}", log_path.display()))?;
+    {
+        use std::io::Write;
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let _ = writeln!(log, "--- started by deskhand mcp (pid {}) at unix time {at}", std::process::id());
+    }
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this program to start the daemon with: {e}"))?;
     let mut cmd = Command::new(&exe);
     cmd.arg("daemon");
     if let Some(s) = &cli.socket { cmd.arg("--socket").arg(s); }
     cmd.args(&cli.daemon_args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
-    // its own session: a signal to this server's group (a client that closes, a terminal that hangs up) does not stop it
-    // SAFETY: setsid is async-signal-safe and touches no memory of ours
-    unsafe { cmd.pre_exec(|| { libc::setsid(); Ok(()) }); }
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start `{} daemon`: {e}", exe.display()))?;
+    // Detached twice over. Its own session: a signal to this server's group (a client that closes, a terminal that hangs up) does not
+    // reach it. And a second fork, so that it is nobody's child: launchd (pid 1) adopts it at once. A client that ends a session by
+    // killing everything that descends from the session's process (found by parent pid) then cannot find the daemon, which was
+    // seen to end with each session that had started it. The daemon's pid comes back on a pipe, as the one forked here is not it.
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: pipe fills the two ints
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 { return Err(format!("cannot start `{} daemon`: {}", exe.display(), std::io::Error::last_os_error())); }
+    let (rd, wr) = (fds[0], fds[1]);
+    // SAFETY: both are descriptors just made; close-on-exec so the daemon keeps neither
+    unsafe { libc::fcntl(rd, libc::F_SETFD, libc::FD_CLOEXEC); libc::fcntl(wr, libc::F_SETFD, libc::FD_CLOEXEC); }
+    // SAFETY: setsid, fork, getpid, write and _exit are async-signal-safe and touch no memory of ours
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::setsid();
+            match libc::fork() {
+                -1 => return Err(std::io::Error::last_os_error()),
+                0 => {}
+                _ => libc::_exit(0),
+            }
+            let pid = libc::getpid().to_ne_bytes();
+            libc::write(wr, pid.as_ptr().cast(), pid.len());
+            Ok(())
+        });
+    }
+    let spawned = cmd.spawn();
+    // SAFETY: ours to close
+    unsafe { libc::close(wr); }
+    let pid = if spawned.is_ok() {
+        let mut buf = [0u8; 4];
+        // the daemon wrote before it exec'd, and spawn returned after: the pid is there, or the pipe is at its end (nothing to wait for)
+        // SAFETY: buf is four bytes
+        let n = unsafe { libc::read(rd, buf.as_mut_ptr().cast(), buf.len()) };
+        (n == 4).then(|| i32::from_ne_bytes(buf))
+    } else { None };
+    // SAFETY: ours to close
+    unsafe { libc::close(rd); }
+    let mut intermediate = spawned.map_err(|e| format!("cannot start `{} daemon`: {e}", exe.display()))?;
+    let _ = intermediate.wait(); // the short-lived parent of the daemon: reaped, not waited for
+    // SAFETY: signal 0 only asks whether the process exists
+    let running = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
+    let shown = pid.map_or_else(|| "pid unknown".to_string(), |p| format!("pid {p}"));
 
     let t0 = Instant::now();
     loop {
         if let Ok(c) = Client::connect_named(sock, "mcp") {
-            eprintln!("started deskhand daemon (pid {}, log {}){}", child.id(), log_path.display(), if cli.daemon_args.is_empty() { String::new() } else { format!(" with: {}", cli.daemon_args.join(" ")) });
+            eprintln!("started deskhand daemon ({}, log {}){}", shown, log_path.display(), if cli.daemon_args.is_empty() { String::new() } else { format!(" with: {}", cli.daemon_args.join(" ")) });
             return Ok(c);
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("the daemon exited at once ({status}): {}", log_tail(&log_path)));
+        if pid.is_some_and(|p| !running(p)) {
+            return Err(format!("the daemon exited at once: {}", log_tail(&log_path)));
         }
         if t0.elapsed() > START_WAIT {
-            return Err(format!("the daemon (pid {}) did not answer at {} within {} s: {}", child.id(), sock.display(), START_WAIT.as_secs(), log_tail(&log_path)));
+            return Err(format!("the daemon ({}) did not answer at {} within {} s: {}", shown, sock.display(), START_WAIT.as_secs(), log_tail(&log_path)));
         }
         std::thread::sleep(Duration::from_millis(100));
     }

@@ -110,9 +110,25 @@
       <p><strong>Off by default.</strong> Keep this off unless you need these features and trust the local deskhand daemon and site policy.</p>
       <p>When on, Chrome attaches the debugger only to tabs deskhand opened or you handed it, and displays a debugging banner ("started debugging this browser") on those tabs. Cancelling that banner or turning this switch off detaches all affected tabs. Chrome hands the extension request and response headers inside debugger events; the extension ignores them, never stores or forwards them, and never asks for cookies or response bodies.</p>
     </section>
+    <section id="tabs" class="cleanup" aria-labelledby="tabs-heading">
+      <h2 id="tabs-heading">Where deskhand's tabs open</h2>
+      <p class="status" role="status" aria-live="polite">Deskhand's tabs open <span id="tabmode-state">in a tab group in your window</span>.</p>
+      <p>By default the tabs deskhand opens are background tabs in the window you are using, collected in a tab group called "Deskhand" so you can tell them from yours. To take a picture of one, deskhand shows it for a moment and then puts the tab you were on back. Turn this on to have them open in a window of their own instead, where a picture never changes what you see. A browser without tab groups always uses the window of its own.</p>
+      <p>If deskhand stops while it is working (its daemon is restarted, or the connection drops), its tabs are not closed at once: they stay as they are, with whatever was filled in, for 15 minutes (the daemon can set another time), and the next session can pick them up. After that a tab that is still in the "Deskhand" group is closed; one you moved out of it is left alone.</p>
+      <div class="control">
+        <span id="tabmode-label" class="control-label">Open deskhand's tabs in a window of their own</span>
+        <button id="tabmode" type="button" role="switch" aria-checked="false" aria-labelledby="tabmode tabmode-label">Turn on</button>
+      </div>
+    </section>
+    <section id="link" class="cleanup" aria-labelledby="link-heading">
+      <h2 id="link-heading">Connection history</h2>
+      <p>When this extension reached the deskhand daemon and when it lost it, newest last. Kept only while the browser runs, and nothing from a page is in it.</p>
+      <button id="link-refresh" type="button">Refresh</button>
+      <ul id="link-list" class="small"></ul>
+    </section>
     <section id="cleanup" class="cleanup" aria-labelledby="cleanup-heading">
       <h2 id="cleanup-heading">Clean up</h2>
-      <p>Deskhand lets go of its tabs and the debugger when a task ends. If a provider or the browser stopped halfway, this lets go of everything now: it detaches the debugger from every tab (Chrome's "started debugging this browser" bar goes away, whatever the switch above says), forgets the tabs deskhand had opened or taken over, and cancels any password prompt still waiting. It closes no tab and changes nothing on any page.</p>
+      <p>Deskhand lets go of its tabs and the debugger when a task ends. If a provider or the browser stopped halfway, this lets go of everything now: it detaches the debugger from every tab (Chrome's "started debugging this browser" bar goes away, whatever the switch above says), forgets the tabs deskhand had opened or taken over (and the ones kept for a next session), and cancels any password prompt still waiting. It closes no tab and changes nothing on any page.</p>
       <button id="cleanup-run" type="button">Clean up now</button>
       <p id="cleanup-status" class="small" role="status" aria-live="polite"></p>
     </section>

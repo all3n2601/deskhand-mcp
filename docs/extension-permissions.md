@@ -11,6 +11,7 @@ Tool names below (`read_tree`, `browser_read`, `browser_page_errors`, and so on)
 | `nativeMessaging` | yes | yes | `connect()` in `extension/background.js` |
 | `scripting` | yes | yes | `inPage()` in `extension/background.js` |
 | `tabs` | yes | yes | `listTabs()`, `openForAgent()`, `closeCreated()`, `settle()`, `landed()`, `screenshot()`, `tabCommand()`, `debugTab()`, `complete()`, `credentials()`, and tab event listeners in `extension/background.js` |
+| `tabGroups` | yes | no | `openInGroup()`, `ungroup()`, `reapOrphans()`, and the `tabGroups.onRemoved` listener in `extension/background.js` |
 | `storage` | yes | no | `debuggerOn()`, `storage.onChanged` listener, and `setAccessLevel()` in `extension/background.js`; `show()` and toggle click handler in `extension/options.js` |
 | `debugger` | yes | no | `wireDebugger()`, `attach()`, `detach()`, `trustedKey()`, `uploadFiles()`, `debugCommand()`, `onDebugEvent()`, and startup orphan-detach in `extension/background.js` |
 | `alarms` | yes | yes | `api.alarms.create` and `api.alarms.onAlarm` (keepalive alarm) at the top level of `extension/background.js` |
@@ -51,9 +52,9 @@ Other browser APIs used without an additional manifest permission:
   - `extension/background.js`:
     - `listTabs()` calls `api.tabs.query({ active: true, lastFocusedWindow: true })` and `api.tabs.query({})` to report tab IDs, titles, URLs, window/index ordering, active/showing flags, and loading state.
     - `openForAgent(url)` calls `api.tabs.create({ url, windowId: w, active: true })` and `api.tabs.query({ windowId: win.id })`.
-    - `closeCreated()` and `tabCommand()` (`close`, `revert`) call `api.tabs.remove(id)` (only on tabs in `created` or `adopted`).
+    - `closeCreated()` and `tabCommand()` (`close`, `revert`) call `api.tabs.remove(id)` (only on tabs in `created` or `adopted`); `hold()` with no lease and `sweepHeld()` call it for a tab the agent opened whose lease ended, and only while it is still in the "Deskhand" group or the agent's window.
     - `settle(tabId, ...)` and `landed(tabId, ...)` use `api.tabs.onUpdated` and `api.tabs.get(tabId)` (`t.url`, `t.pendingUrl`, `t.title`) to detect redirect destinations and loading completion.
-    - `screenshot(msg)` calls `api.tabs.get(msg.tab)`, `api.tabs.update(msg.tab, { active: true })` (only for daemon-created tabs in `agentWindow`), and `api.tabs.captureVisibleTab(before.windowId, { format: "png" })`.
+    - `screenshot(msg)` calls `api.tabs.get(msg.tab)`, `api.tabs.update(msg.tab, { active: true })` (only for daemon-created tabs, in `agentWindow` or in the "Deskhand" group; the person's front tab is put back afterwards), and `api.tabs.captureVisibleTab(before.windowId, { format: "png" })`.
     - `tabCommand()` (`navigate`, `select`, `revert`) calls `api.tabs.get` and `api.tabs.update`.
     - `debugTab(msg)` calls `api.tabs.get(msg.tab)` to verify `expect_url` before debugger actions.
     - `credentials(msg)` and `complete(p, answer)` call `api.tabs.get(tabId)` to read and re-verify the tab's real browser-reported origin (`url.origin`) and ensure the URL has not changed while the person typed.
@@ -74,7 +75,18 @@ Other browser APIs used without an additional manifest permission:
     - `api.storage.onChanged.addListener(...)` keeps the UI synchronized.
 - **Why Firefox does not declare it:** Firefox does not support Chrome's `debugger` API, so the Firefox build omits `options.html`, `options.js`, `storage`, and `debugger`.
 - **What happens without it:** Chrome cannot persist or share the user's off-by-default `debugger` toggle between `options.html` and the MV3 service worker across restarts.
-- **What never leaves the machine:** Only a single local boolean (`{ debugger: boolean }`) is stored in `chrome.storage.local`. Nothing is stored in `chrome.storage.sync`, and no browsing or page data is persisted.
+- **What never leaves the machine:** Two local settings are stored in `chrome.storage.local`: the `debugger` boolean and, when the person turns it on, `tabMode: "window"` (the options page's "window of their own" switch). `chrome.storage.session` (gone when the browser quits, and readable only by the extension's own pages and worker) holds the worker's bookkeeping: the numeric ids of the tabs it opened and when the lease that keeps them ends (`ownedTabs`, in `rememberOwned()` and `restoreHeld()`), and the connection history for the options page (`linkLog`: times, fixed words such as "port closed", the browser's own error text for a port, and the lease in seconds). No address, title or page content is stored, and nothing is stored in `chrome.storage.sync`.
+
+### 4a. `tabGroups` (Chrome only)
+
+- **Code that uses it:**
+  - `extension/background.js`:
+    - `openInGroup(url)` calls `api.tabs.create({ url, windowId, active: false })`, `api.tabs.group(...)` and `api.tabGroups.update(groupId, { title: "Deskhand", color: "blue" })`, so a tab the agent opens sits in the background of the person's own window, in one collapsed-able group named "Deskhand".
+    - `ungroup(id)` and `reapOrphans()` call `api.tabs.ungroup`: a tab handed back (`browser_release_tab`) or left behind by a stopped service worker is taken out of the group and stays open.
+    - A `api.tabGroups.onRemoved` listener forgets the group when the person closes or dissolves it; the next tab makes a new one.
+  - `extension/options.js` offers a switch, "Where deskhand's tabs open", that stores `tabMode` in `chrome.storage.local`; with it set the agent's tabs open in a window of their own as before.
+- **What happens without it:** `tabs.group` and `tabGroups.update` are missing, `canGroup()` is false, and the agent's tabs open in a window of their own (the behaviour before the group). Nothing else changes. Firefox has no tab groups API and always uses the window.
+- **What never leaves the machine:** The group's title and colour are fixed strings; the lease that keeps a tab open after its session (`hold`, `held` in `extension/background.js`) closes a tab only when it is still in this group, so `tabGroups.get` is also how the worker tells an agent's tab from one the person moved out; no page content, address or title is read through this permission, and nothing is sent to a server. Only tabs in `created` (opened by the agent) are ever grouped; a tab the person owns or handed over is never moved into the group.
 
 ### 5. `debugger` (Chrome only)
 
@@ -112,7 +124,7 @@ Other browser APIs used without an additional manifest permission:
     - `screenshot(msg)` calls `api.tabs.captureVisibleTab(before.windowId, { format: "png" })` (which requires `<all_urls>` or `activeTab`).
 - **Why `<all_urls>` is needed instead of static domains or `activeTab`:**
   - `deskhand` is a local user-configured automation engine: the user chooses which websites an agent may access at daemon startup (`deskhand daemon --browser-bridge --allow-sites ...`), not at extension build time.
-  - `activeTab` is insufficient because the extension injects scripts into tabs opened in a background agent window (`openForAgent`) and background tabs adopted via `browser_select_tab` (`show: false`), and continues acting across multi-step navigations without requiring the user to click an extension toolbar icon on every navigation.
+  - `activeTab` is insufficient because the extension injects scripts into tabs opened in the background for the agent (`openForAgent`: the "Deskhand" group or an agent window) and background tabs adopted via `browser_select_tab` (`show: false`), and continues acting across multi-step navigations without requiring the user to click an extension toolbar icon on every navigation.
 - **How scope is restricted in practice:**
   - `crates/browser/src/site.rs`: `SitePolicy::default()` blocks all sites. `deskhand daemon --browser-bridge` builds its policy from the user's flags: every http(s) site except `--deny-sites` entries, or only the `--allow-sites` entries when those are given (`crates/cli/src/main.rs`). `--deny-sites` always overrides allow rules (also under `--allow-all-sites`), this machine and the local network are blocked unless the daemon is started with `--allow-private-network`, and `host_of` (`crates/core/src/sites.rs`, re-exported by `crates/browser/src/site.rs`) accepts only plain `http://` and `https://` URLs.
   - `extension/background.js`: `isWeb(u)` refuses non-`http(s)` URLs in `open_tab`, `navigate`, and `credentials`. `inPage()` fails cleanly on browser-protected pages (`chrome://`, Web Store, PDF viewer).

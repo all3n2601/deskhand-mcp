@@ -60,3 +60,50 @@ cleanupButton.addEventListener("click", async () => {
     cleanupButton.disabled = false;
   }
 });
+
+// Where deskhand's tabs open: a tab group in the person's window (default), or a window of their own (`tabMode` "window" in storage).
+const tabModeButton = document.getElementById("tabmode");
+const tabModeState = document.getElementById("tabmode-state");
+function renderTabMode(own) {
+  tabModeState.textContent = own ? "in a window of their own" : "in a tab group in your window";
+  tabModeButton.textContent = own ? "Turn off" : "Turn on";
+  tabModeButton.dataset.on = String(own);
+  tabModeButton.setAttribute("aria-checked", String(own));
+}
+async function showTabMode() {
+  try { renderTabMode((await api.storage.local.get("tabMode")).tabMode === "window"); } catch (_) { /* the debugger switch above says the storage cannot be read */ }
+}
+tabModeButton.addEventListener("click", async () => {
+  tabModeButton.disabled = true;
+  try {
+    const next = tabModeButton.dataset.on !== "true";
+    if (next) await api.storage.local.set({ tabMode: "window" }); else await api.storage.local.remove("tabMode");
+    renderTabMode(next);
+  } catch (_) {
+    errorEl.textContent = "Could not save your setting.";
+    errorEl.hidden = false;
+  } finally {
+    tabModeButton.disabled = false;
+  }
+});
+api.storage.onChanged.addListener((changes, area) => { if (area === "local" && changes.tabMode) void showTabMode(); });
+void showTabMode();
+
+// The history of the link to the daemon (`linkLog` in session storage, written by the worker): words, times and counts only.
+const linkList = document.getElementById("link-list");
+async function showLink() {
+  let list = [];
+  try { list = (await api.storage.session.get("linkLog")).linkLog; } catch (_) { /* no session storage here */ }
+  linkList.textContent = "";
+  for (const e of Array.isArray(list) ? list : []) {
+    const li = document.createElement("li");
+    const why = typeof e.why === "string" && e.why ? `: ${e.why}` : "";
+    const lease = typeof e.lease_s === "number" ? ` (tabs kept ${e.lease_s} s when it drops)` : "";
+    const times = e.n > 1 ? ` (${e.n} times, last at ${new Date(e.t).toLocaleTimeString()})` : "";
+    li.textContent = `${new Date(e.t).toLocaleTimeString()}  ${String(e.ev)}${why}${lease}${times}`;
+    linkList.appendChild(li);
+  }
+  if (!linkList.children.length) linkList.textContent = "Nothing yet.";
+}
+document.getElementById("link-refresh").addEventListener("click", () => { void showLink(); });
+void showLink();

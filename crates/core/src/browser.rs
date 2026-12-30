@@ -505,6 +505,9 @@ pub enum TabOwner {
     Created,
     /// The person's tab, taken over with `SelectTab`; released, never closed, when the agent goes away.
     Adopted,
+    /// Only in a listing: a tab an earlier session opened and the extension is keeping for a while (the session ended, or the
+    /// link to the daemon dropped). It is nobody's now; `SelectTab` takes it over and makes it `Created` again.
+    Held,
 }
 
 /// One tab, as an agent may see it.

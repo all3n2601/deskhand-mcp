@@ -90,6 +90,10 @@ fn a_server_that_finds_no_daemon_starts_one_and_the_daemon_outlives_it() {
     assert!(ok, "{err}");
     assert!(err.contains("started deskhand daemon (pid "), "it says so: {err}");
     assert!(doctor_ok(&h.sock), "the daemon is still there after the server that started it ended");
+    // nobody's child: launchd (pid 1) has it, so a parent that kills everything under it cannot find it
+    let pid: String = err.split("(pid ").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect();
+    let ppid = Command::new("ps").args(["-o", "ppid=", "-p", &pid]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ppid.stdout).trim(), "1", "the daemon's parent: {err}");
     assert!(h.log().contains("listening"), "its log is kept: {}", h.log());
     // a second server attaches to it and starts nothing
     let mut m2 = h.mcp(&[]);
@@ -181,4 +185,26 @@ fn a_log_that_is_a_symlink_is_not_followed() {
     assert!(!ok && err.contains("daemon.log"), "{err}");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me", "what the link points at is untouched");
     assert!(!h.sock.exists(), "and no daemon was started");
+}
+
+#[test]
+fn a_daemon_that_is_signalled_says_so_in_its_log_and_the_next_start_keeps_the_old_log() {
+    let h = Home::new();
+    let mut m = h.mcp(&[]);
+    assert_eq!(m.handshake(), Some(60));
+    let (ok, err) = m.finish();
+    assert!(ok, "{err}");
+    let pid: String = err.split("(pid ").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect();
+    assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+    let t0 = std::time::Instant::now();
+    while !h.log().contains("stopped by SIGTERM") && t0.elapsed() < std::time::Duration::from_secs(5) { std::thread::sleep(std::time::Duration::from_millis(50)); }
+    assert!(h.log().contains("daemon: stopped by SIGTERM"), "the log says why: {}", h.log());
+    // a later start (the socket is stale now) adds to the log instead of replacing it
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut m2 = h.mcp(&[]);
+    assert_eq!(m2.handshake(), Some(60));
+    let (ok, err2) = m2.finish();
+    assert!(ok, "{err2}");
+    let log = h.log();
+    assert!(log.contains("stopped by SIGTERM") && log.matches("--- started by deskhand mcp").count() == 2, "both starts are in it: {log}");
 }

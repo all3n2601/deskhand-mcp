@@ -37,7 +37,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "browser_open_tab",
             "title": "Open a tab",
-            "description": "Open a tab at `url`, in a window of its own that is not focused (the person's windows and tabs are not touched), and make it the tab read_tree and the other browser_ tools use. Checked against the allowed sites before opening and after redirects (a forbidden landing closes the tab: policy_blocked). Closed when you disconnect.",
+            "description": "Open a tab at `url`, in the background, in a \"Deskhand\" tab group of the person's window (their front tab stays), and make it the tab read_tree and the other browser_ tools use. Checked against the allowed sites before opening and after redirects (a forbidden landing closes the tab: policy_blocked). Kept 15 min after you disconnect.",
             "inputSchema": {"type": "object", "properties": {"app": app, "url": url}, "required": ["app", "url"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true}
         },
@@ -103,7 +103,7 @@ pub(crate) fn list() -> Value {
         {
             "name": "browser_screenshot",
             "title": "Page screenshot",
-            "description": "A picture of the page in the current tab: a tab you opened is shown in its own window for the picture; a tab of the person's must already be the visible one (browser_select_tab first, which changes what they see). It shows everything rendered, passwords too if the page reveals them; refused for forbidden sites and dropped if the page moves to one meanwhile. Pixels are picture pixels, not screen points.",
+            "description": "A picture of the page in the current tab: a tab you opened is shown briefly for the picture; a tab of the person's must already be the visible one (browser_select_tab first, which changes what they see). It shows everything rendered, passwords too if the page reveals them; refused for forbidden sites and dropped if the page moves to one meanwhile. Pixels are picture pixels, not screen points.",
             "inputSchema": {"type": "object", "properties": {"app": app, "max_side": {"type": "integer", "minimum": 64, "maximum": 4096, "description": "Longest side in pixels (default 1568)"}}, "required": ["app"]},
             "annotations": {"readOnlyHint": true, "openWorldHint": false}
         },
@@ -276,10 +276,10 @@ pub(crate) fn why(code: ErrorCode, app: Option<&str>) -> String {
         ErrorCode::PolicyBlocked => "the site policy does not allow that address, or the page redirected somewhere it does not allow (that tab was closed or blanked and never read). The person who started deskhand chooses the sites; do not retry or look for another route",
         ErrorCode::NotFound => "no such tab, or it is not one you opened or took over (browser_tabs shows which are yours), or the element id is stale: read_tree again, and after browser_navigate or a page change ids are gone. If there is no tab yet, browser_open_tab first",
         ErrorCode::InvalidInput => "the arguments were not valid: an address must be a full http:// or https:// URL; a select option must be one visible option (a list in `options` is only for a multiple select); a checkbox takes true or false; a date input takes an ISO value (2024-01-15, 09:30, 2024-01-15T09:30, 2024-01, 2024-W03) that is a real day; a key must be a name like Enter or a chord like cmd+k",
-        ErrorCode::ForegroundRequired => "only the tab that is showing in its window can be photographed (a tab you opened is shown in its own window for the picture; one of the person's is never switched to): browser_select_tab it first (that changes what the person sees) or ask them",
+        ErrorCode::ForegroundRequired => "only the tab that is showing in its window can be photographed (a tab you opened is shown briefly for the picture; one of the person's is never switched to): browser_select_tab it first (that changes what the person sees) or ask them",
         ErrorCode::Unsupported => "the page does not allow that (a password field, a read-only or disabled field, an element that is not a field; a click, key or file in a frame of another site (those are read and filled only), a real key into a frame or a closed shadow root, or an arrow, Home, End or Page key that would change a select, radio, number, date or slider value, or Backspace or Delete on a date, which browser_fill and browser_select_option set; for browser_element_at, a container, a frame or something that is not a control), or this browser has no such command",
         ErrorCode::VerifyFailed => "the page did not keep the value (the field reverted it or changed it); read_tree to see what it holds before retrying",
-        ErrorCode::Conflict => "another session showed one of its tabs in the shared agent window while this one was photographed, so the picture cannot be vouched for: try again; or a dialog is open (browser_dialog, then browser_handle_dialog), or the page changed the button Enter would press, or Tab did not move focus, or focus moved off the field real typing was judged for: focus it again",
+        ErrorCode::Conflict => "another session showed one of its tabs in the shared agent group while this one was photographed, so the picture cannot be vouched for: try again; or a dialog is open (browser_dialog, then browser_handle_dialog), or the page changed the button Enter would press, or Tab did not move focus, or focus moved off the field real typing was judged for: focus it again",
         ErrorCode::PermissionDenied => "the extension's debugger switch is off. The person turns it on in the extension's options page (off by default); you cannot",
         ErrorCode::RiskyBlocked => "the control Enter would press, or the question the dialog asks, is labelled Send, Delete, Buy, Pay ... Nothing was done. Press the control with press (it is asked about like any press), or ask the person",
         ErrorCode::Unavailable => "the browser did not answer: is the deskhand extension installed and the browser open? An extension that was attached and stopped answering reconnects by itself: try again in a few seconds (`doctor` says if one is attached and when it was last heard from)",
@@ -328,6 +328,7 @@ fn tab_line(t: &TabInfo) -> String {
     match t.owner {
         Some(TabOwner::Created) => s.push_str(" [yours: you opened it]"),
         Some(TabOwner::Adopted) => s.push_str(" [yours: you took it over]"),
+        Some(TabOwner::Held) => s.push_str(" [kept from an earlier session: browser_select_tab takes it over]"),
         None => {}
     }
     match (&t.title, &t.url) {
