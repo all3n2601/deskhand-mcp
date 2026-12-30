@@ -264,10 +264,10 @@
   function roleOf(el) {
     const explicit = clean(el.getAttribute("role")).split(" ")[0];
     if (explicit && ARIA_ROLES[explicit]) return ARIA_ROLES[explicit];
-    // a group the page named says what the controls in it are for ("Cover letter": Attach), to the reader and to the daemon, which tells
-    // look-alikes apart by what they are in
-    if ((explicit === "group" || explicit === "radiogroup") && (clean(el.getAttribute("aria-label")) || clean(el.getAttribute("aria-labelledby")))) return "AXGroup";
     if (isEditable(el)) return "AXTextArea";
+    // a group the page named says what the controls in it are for ("Cover letter": Attach), to the reader and to the daemon, which tells
+    // look-alikes apart by what they are in (after the line above: what a person writes in is a field, never a container read through)
+    if ((explicit === "group" || explicit === "radiogroup") && (clean(el.getAttribute("aria-label")) || clean(el.getAttribute("aria-labelledby")))) return "AXGroup";
     const f = TAG_ROLES[el.tagName];
     return f ? f(el) : null;
   }
@@ -2274,7 +2274,7 @@
   }
   const dropLabel = (o) => dropFull(o).label;
   // an option of a list that is showing, listed by the outline as something to press: one that says it is an option and holds no control
-  const openOption = (el) => (dropRole(el) === "option" || reactOption(el)) && !inActionArea(el) && !commandLike(el) && el.getClientRects().length > 0 && dropLabel(el) !== "";
+  const openOption = (el) => (dropRole(el) === "option" || reactOption(el)) && !isEditable(el) && !inActionArea(el) && !commandLike(el) && el.getClientRects().length > 0 && dropLabel(el) !== "";
   // whether the list marks an option as chosen (its class, as react-select has it, or ARIA)
   const dropChosen = (o) => /(^|\s)[\w-]*(is-selected|--selected)(\s|$)/.test(o.getAttribute("class") || "") || o.getAttribute("aria-selected") === "true" || o.getAttribute("aria-checked") === "true";
   // An option that only the keyboard is on is `aria-selected` in some lists (a combobox's active descendant): that is not a choice.

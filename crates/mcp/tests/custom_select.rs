@@ -21,6 +21,12 @@ struct Widget {
     submits: bool,
     secret: bool,
     trigger: &'static str,
+    /// what the control shows for a choice, when that is not the option's label (a phone picker's "+ 1")
+    displays: Option<fn(&str) -> String>,
+    /// the list says which option is chosen
+    marks: bool,
+    /// the option that is chosen, by its label
+    chosen: Option<&'static str>,
     /// what the page does to its list as the option is checked again right before the press (a re-render)
     on_pin: Option<fn(&mut Widget)>,
     /// the page agent refuses the press of the option as it is made (the pinned option changed in between)
@@ -33,7 +39,7 @@ struct Widget {
 
 impl Default for Widget {
     fn default() -> Self {
-        Self { opens_on_press: true, opens_on_down: true, typeahead: false, takes_choice: true, stays_open: false, submits: false, secret: false, trigger: "State", on_pin: None, press_conflicts: false,
+        Self { opens_on_press: true, opens_on_down: true, typeahead: false, takes_choice: true, stays_open: false, submits: false, secret: false, trigger: "State", displays: None, marks: true, chosen: None, on_pin: None, press_conflicts: false,
             options: vec![("Alabama", false), ("California", false), ("Colorado", false), ("New York", false), ("New York City", false), ("Hawaii", true)], open: false, filter: String::new(), value: "Select...".into() }
     }
 }
@@ -70,7 +76,7 @@ impl Platform for Page {
             Action::Click(ElementId(id)) => {
                 let i: usize = id.strip_prefix("0.").and_then(|n| n.parse::<usize>().ok()).expect("an option") - 2;
                 let label = w.options[i].0;
-                if w.takes_choice { w.value = label.to_string(); }
+                if w.takes_choice { w.value = w.displays.map_or(label.to_string(), |d| d(label)); w.chosen = Some(label); }
                 w.filter.clear();
                 w.open = w.stays_open;
             }
@@ -90,13 +96,13 @@ impl Platform for Page {
         if pin.is_some() { let f = self.w.borrow().on_pin; if let Some(f) = f { f(&mut self.w.borrow_mut()); } }
         let w = self.w.borrow();
         if w.secret { return Ok(CapResult::Text { text: serde_json::to_string(&DropdownState { kind: "custom".into(), secret: true, ..Default::default() }).unwrap() }); }
-        let options: Vec<DropdownOption> = w.shown().into_iter().map(|(i, l, d)| DropdownOption { id: format!("0.{}", 2 + i), label: l.chars().take(1000).collect(), disabled: d, submits: false, long: l.chars().count() > 1000, ..Default::default() }).collect();
+        let options: Vec<DropdownOption> = w.shown().into_iter().map(|(i, l, d)| DropdownOption { selected: w.marks && w.chosen == Some(l), id: format!("0.{}", 2 + i), label: l.chars().take(1000).collect(), disabled: d, submits: false, long: l.chars().count() > 1000, ..Default::default() }).collect();
         // a pin: the one option with that label (any case), if it is one that may be pressed
         let pinned = pin.as_ref().and_then(|p| {
             let hits: Vec<&DropdownOption> = options.iter().filter(|o| o.label.to_lowercase() == p.to_lowercase()).collect();
             (hits.len() == 1 && !hits[0].disabled && !hits[0].long).then(|| hits[0].id.clone())
         });
-        let s = DropdownState { kind: "custom".into(), typeahead: w.typeahead, submits: w.submits, open: w.open, value: Some(if w.typeahead && !w.filter.is_empty() { w.filter.clone() } else { w.value.clone() }), options, pinned, ..Default::default() };
+        let s = DropdownState { kind: "custom".into(), typeahead: w.typeahead, submits: w.submits, open: w.open, value: Some(if w.typeahead && !w.filter.is_empty() { w.filter.clone() } else { w.value.clone() }), options, pinned, typed: w.typeahead.then(|| w.filter.clone()), ..Default::default() };
         Ok(CapResult::Text { text: serde_json::to_string(&s).unwrap() })
     }
 }
@@ -358,4 +364,64 @@ fn a_missing_label_says_a_long_list_may_show_more_as_it_scrolls() {
     let mut r = page(Widget::default());
     let (t, e) = choose(&mut r, "Wyoming");
     assert!(e && t.contains("scroll"), "{t}");
+}
+
+// ---- what real forms do that a plain list does not ----
+
+const DIAL: [(&str, bool); 4] = [("Canada +1", false), ("Germany +49", false), ("United Kingdom +44", false), ("United States +1", false)];
+fn dial_code(label: &str) -> String { format!("+ {}", label.rsplit('+').next().unwrap()) }
+
+#[test]
+fn a_control_that_shows_a_short_form_only_this_option_has_took_the_choice() {
+    let mut r = page(Widget { options: DIAL.to_vec(), displays: Some(dial_code), ..Widget::default() });
+    let (t, e) = choose(&mut r, "Germany");
+    assert!(!e && t.contains("verified") && t.contains("after:  \"+ 49\""), "{t}");
+    assert_eq!(dbg(&*r.seen.borrow()), dbg(&vec![click("0.0"), click("0.3")]), "no other option is a 49: nothing more to look at");
+}
+
+#[test]
+fn a_short_form_two_options_share_is_settled_by_the_mark_in_the_list() {
+    let mut r = page(Widget { options: DIAL.to_vec(), displays: Some(dial_code), ..Widget::default() });
+    let (t, e) = choose(&mut r, "United States");
+    assert!(!e && t.contains("verified") && t.contains("its list marks the option as chosen"), "{t}");
+    assert_eq!(dbg(&*r.seen.borrow()), dbg(&vec![click("0.0"), click("0.5"), click("0.0"), key("Escape")]), "opened once more, looked at, closed: nothing pressed in it");
+    // a list with no marks: said as it is, not as verified
+    let mut r = page(Widget { options: DIAL.to_vec(), displays: Some(dial_code), marks: false, ..Widget::default() });
+    let (t, e) = choose(&mut r, "United States");
+    assert!(!e && !t.contains("verified") && t.contains("does not mark which option is chosen"), "{t}");
+}
+
+#[test]
+fn a_list_that_marks_another_option_or_a_value_that_is_no_part_of_the_label_is_not_the_choice() {
+    // the page kept Canada, which shows the same "+ 1"
+    let mut r = page(Widget { options: DIAL.to_vec(), displays: Some(dial_code), takes_choice: false, chosen: Some("Canada +1"), value: "+ 1".into(), ..Widget::default() });
+    let (t, e) = choose(&mut r, "United States");
+    assert!(e && t.starts_with("error: verify_failed") && t.contains("marks another option as chosen"), "{t}");
+    // an unmarked list and a value that did not change prove nothing
+    let mut r = page(Widget { options: DIAL.to_vec(), displays: Some(dial_code), takes_choice: false, marks: false, value: "+ 1".into(), ..Widget::default() });
+    let (t, e) = choose(&mut r, "United States");
+    assert!(e && t.starts_with("error: verify_failed"), "{t}");
+}
+
+#[test]
+fn an_option_already_chosen_is_not_pressed_again() {
+    let mut r = page(Widget { value: "California".into(), chosen: Some("California"), ..Widget::default() });
+    let (t, e) = choose(&mut r, "California");
+    assert!(!e && t.contains("already chosen"), "{t}");
+    assert_eq!(dbg(&*r.seen.borrow()), dbg(&vec![click("0.0"), key("Escape")]), "a list that keeps several would take it back");
+}
+
+#[test]
+fn a_label_the_filter_does_not_find_as_typed_is_tried_by_its_beginning_but_must_still_fit_whole() {
+    let degrees = vec![("Bachelor\u{2019}s Degree", false), ("Master\u{2019}s Degree", false), ("Mastery Certificate", false)];
+    let mut r = page(Widget { typeahead: true, opens_on_press: false, options: degrees.clone(), ..Widget::default() });
+    let (t, e) = choose(&mut r, "Master's");
+    assert!(!e && r.w.borrow().value == "Master\u{2019}s Degree", "{t}");
+    assert!(t.contains("typed \"Master\""), "{t}");
+    // what was typed fits an option that what was asked for does not: refused, listed, and the box is as it was
+    let mut r = page(Widget { typeahead: true, opens_on_press: false, options: degrees, ..Widget::default() });
+    let (t, e) = choose(&mut r, "Bachelor of Science");
+    assert!(e && t.starts_with("error: invalid_input: no option") && t.contains("s Degree"), "{t}");
+    assert_eq!((r.w.borrow().value.as_str(), r.w.borrow().filter.as_str(), r.w.borrow().open), ("Select...", "", false), "nothing chosen, nothing left typed or open");
+    assert!(pressed_options(&r).is_empty());
 }

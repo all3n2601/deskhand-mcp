@@ -324,6 +324,63 @@ await put(`<form onsubmit="return false"><label for="cn3">Card number</label><in
 check("the outline does not show the value of a combobox input labelled Card number", !JSON.stringify(await snap()).includes("4242 4242"));
 check("... nor does the form snapshot", !JSON.stringify((await run({ cmd: "form" })).ok).includes("4242 4242"));
 
+// ---- a page that draws itself again: the control asked about is an element, not a position ----
+const keyed = async (key, extra = {}) => run({ cmd: "dropdown", el: "99.99", wait_ms: 0, done: false, key, ...extra });
+const combo = (id, label) => `<div class="w"><label for="${id}">${label}</label><input ${id.startsWith("x") ? "" : `id="${id}"`} role="combobox" aria-expanded="false" aria-label="${label}"></div>`;
+await put(`<div id="set">${combo("c1", "Country")}${combo("c2", "Country")}${combo("c3", "Degree")}</div>`);
+const keyOfNth = async (label, nth = 0) => (await snap()).filter((x) => x.role === "AXPopUpButton" && x.title === label)[nth]?.key;
+const [k1, k2, k3] = [await keyOfNth("Country"), await keyOfNth("Country", 1), await keyOfNth("Degree")];
+check("each control has a name of its own, look-alikes too, with its markup id; it is not shown text", k1 && k2 && k3 && new Set([k1, k2, k3]).size === 3 && k2.endsWith("#c2"), [k1, k2, k3].join(" "));
+await evaluate(`{ const s = document.getElementById("set"); s.prepend(...[1, 2, 3].map((i) => Object.assign(document.createElement("button"), { textContent: "New " + i }))); s.append(s.querySelector(".w")); } true`);
+const went = (await keyed(k2)).ok;
+check("a control that moved is found by its name, and the answer says where it is now", went?.kind === "custom" && (await snap()).find((x) => x.id === went.control)?.key === k2, JSON.stringify(went));
+await keyed(k2);
+await evaluate(`{ const o = document.getElementById("c2").closest(".w"); o.outerHTML = o.outerHTML; } true`);
+const remade = (await keyed(k2)).ok;
+check("made again with the same id, it is the same control", remade?.key?.endsWith("#c2") && remade.key !== k2, JSON.stringify(remade));
+await evaluate(`{ for (const i of ["c1", "c2"]) document.getElementById(i).removeAttribute("id"); } true`);
+const anon = await keyOfNth("Country");
+await keyed(anon);
+await evaluate(`{ for (const w of [...document.querySelectorAll("#set .w")]) w.outerHTML = w.outerHTML; } true`);
+check("made again with nothing to tell it from its double, it is not found: never one of two", (await keyed(anon)).err === "not_found");
+check("a name this page never gave is not found", (await keyed("nope.1")).err === "not_found");
+
+// ---- a press is a whole press, and the page hears of the focus it gives ----
+await put(`<input id="fa"><input id="fb" role="combobox" aria-expanded="false" aria-label="Heard">`);
+await evaluate(`{ window.__ev = []; const b = document.getElementById("fb"); for (const t of ["pointerdown", "mousedown", "focus", "focusin", "pointerup", "mouseup", "click"]) b.addEventListener(t, () => window.__ev.push(t)); document.getElementById("fa").focus(); } true`);
+await run({ cmd: "click", el: await idOf("AXPopUpButton", "Heard") });
+const ev = await evaluate(`JSON.stringify(window.__ev)`);
+check("a press on a dropdown is what a mouse sends, with focus as the button goes down, each once", ev === JSON.stringify(["pointerdown", "mousedown", "focus", "focusin", "pointerup", "mouseup", "click"]), ev);
+
+// ---- what a control that keeps several shows, and which options are marked ----
+await put(`<div class="select__control"><div><div class="select__multi-value">Red<button type="button" aria-label="Remove Red">x</button></div><div class="select__multi-value">Blue<button type="button" aria-label="Remove Blue">x</button></div></div><input id="mv" role="combobox" aria-label="Colours" aria-expanded="false"></div>`);
+const mv = await drop(await idOf("AXPopUpButton", "Colours"));
+check("the choices a multi-select keeps are its value, without their remove buttons", mv.value === "Red Blue", JSON.stringify(mv));
+await put(`<button type="button" id="mk" aria-haspopup="listbox" aria-expanded="true" aria-controls="mkl" aria-activedescendant="mo1">Marks</button><ul role="listbox" id="mkl"><li role="option" id="mo1" aria-selected="true">Under the keyboard</li><li role="option" id="mo2" aria-selected="true">Chosen</li><li role="option" id="mo3" class="x__option--is-selected">Also chosen</li><li role="option" id="mo4" aria-selected="false">Not</li></ul>`);
+const mk = await drop(await idOf("AXButton", "Marks"));
+check("an option is marked chosen by its class or ARIA, and not for being the one the keyboard is on", mk.options.filter((o) => o.selected).map((o) => o.label).join("|") === "Chosen|Also chosen", JSON.stringify(mk.options));
+
+// ---- a named group is in the outline; what is written in is a field, whatever its role ----
+await put(`<div role="group" aria-label="Cover letter"><button type="button">Attach</button></div><div role="group" aria-label="Passcode" contenteditable="true">my secret words</div>`);
+const g = await snap();
+const group = g.find((x) => x.role === "AXGroup" && x.title === "Cover letter");
+check("a named group holds its controls", group?.children.some((x) => x.role === "AXButton" && x.title === "Attach"), JSON.stringify(group));
+check("an editable element that calls itself a group is a field: its text is not read as the page's words", !g.some((x) => x.role === "AXGroup" && x.title === "Passcode") && !JSON.stringify(g).includes("my secret words"));
+
+// ---- the button beside a file input ----
+const token = "0123456789abcdef-0123456789abcdef";
+const mark = async (label, nth = 0) => run({ cmd: "file_mark", el: (await snap()).filter((x) => x.role === "AXButton" && x.title === label)[nth]?.id, count: 1, token });
+const box = (name, inner) => `<div class="f"><p>${name}</p><div>${inner}</div></div>`;
+await put(box("Resume", `<div><button type="button">Attach</button><input type="file" style="display:none" id="f1"></div><button type="button">Enter by hand</button>`) + box("Cover letter", `<div><button type="button">Attach</button><input type="file" style="display:none" id="f2"></div>`));
+check("Attach stands for the one file input it is beside", !(await mark("Attach", 1)).err);
+check("a button that says nothing about a file stands for none", (await mark("Enter by hand")).err === "unsupported");
+await evaluate(`document.getElementById("f2").remove(); true`);
+check("with its own input gone, Attach is not taken for the button of another field", (await mark("Attach", 1)).err === "unsupported");
+await put(box("Files", `<button type="button">Upload</button><input type="file"><input type="file">`));
+check("beside two inputs it stands for neither", (await mark("Upload")).err === "unsupported");
+await put(`<form onsubmit="return false"><div><button>Upload application</button><input type="file"></div></form>`);
+check("a button that would submit its form stands for no input", (await mark("Upload application")).err === "unsupported");
+
 // a very long list of options must not make a snapshot slow (it was quadratic)
 for (const n of [2000, 8000]) {
   await put(`<form onsubmit="return false"><button type="button" aria-haspopup="listbox" aria-expanded="true">Big list</button><div class="rs__menu" id="big"></div></form>`);

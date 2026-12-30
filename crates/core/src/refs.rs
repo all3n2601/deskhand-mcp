@@ -399,4 +399,35 @@ mod tests {
         t.new_call();
         assert_ne!(t.called("Chrome", "0.7"), "e3");
     }
+
+    #[test]
+    fn a_bare_position_is_one_of_the_read_that_was_shown() {
+        let mut t = RefTable::default();
+        t.note_read("Chrome", false, &page(None, &[("School", "s"), ("Degree", "d")]));
+        assert_eq!(t.aim_position("0.1", "Chrome"), Aim::At("0.1".into()), "nothing was shown yet: as it is");
+        t.note_shown("Chrome");
+        t.note_read("Chrome", false, &page(Some("1 chosen"), &[("School", "s"), ("Degree", "d")]));
+        assert_eq!(t.aim_position("0.1", "Chrome"), Aim::At("0.2".into()));
+        t.positions_turned(true);
+        assert_eq!(t.aim_position("0.1", "Chrome"), Aim::At("0.1".into()), "turned already");
+        t.positions_turned(false);
+        t.note_read("Chrome", false, &page(None, &[("School", "s")]));
+        assert!(matches!(t.aim_position("0.1", "Chrome"), Aim::Lost { .. }));
+        assert_eq!(t.aim_position("0.7", "Chrome"), Aim::At("0.7".into()), "never shown: the engine says what is there");
+    }
+
+    #[test]
+    fn what_changed_on_a_page_is_told_against_the_read_the_number_was_given_to() {
+        let mut t = RefTable::default();
+        let many: Vec<(String, String)> = (0..30).map(|i| (format!("Question number {i}"), format!("k{i}"))).collect();
+        let list = |skip: usize| many.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, (l, k))| (l.as_str(), k.as_str())).collect::<Vec<_>>();
+        let mut first = page(None, &list(99));
+        first.note = Some("hint: this app is a browser".into());
+        let TreeRead::Full { version: Some(v), tree } = t.number("Chrome", false, first, None) else { panic!("a whole read") };
+        assert_eq!(tree.note.as_deref(), Some("hint: this app is a browser"), "said with the read");
+        t.note_read("Chrome", false, &page(Some("on the way"), &list(99))); // a read nobody was shown changes no number
+        let TreeRead::Delta { base, delta, .. } = t.number("Chrome", false, page(None, &list(3)), Some(Base::Version(v))) else { panic!("only what changed") };
+        assert_eq!((base, delta.removed.len(), delta.changed.len(), delta.added.len()), (v, 1, 0, 0), "{delta:?}");
+        assert!(t.read_numbered("Chrome", v).is_some());
+    }
 }

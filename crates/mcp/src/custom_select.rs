@@ -366,7 +366,6 @@ pub(crate) fn select<B: Backend>(b: &mut B, app: &str, id: &str, key: Option<Str
             state = match d.list_for(want) { Ok(s) => s, Err(e) => return failed(e, "reading its list", &d.done) };
             if found(&state) { break; }
             if !notice(&state) && !loading(&state) && !state.options.is_empty() { seen.clone_from(&state.options); }
-            if state.options.is_empty() { break; } // no list at all: typing less does not open one
         }
     }
     if state.options.is_empty() {
@@ -470,6 +469,42 @@ mod tests {
         assert_eq!(picked(&o, "rado"), Some("Colorado".into()), "contains");
         assert!(matches!(choose(&o, "Carolina"), Pick::Ambiguous(h) if h.len() == 2), "two contain it");
         assert!(matches!(choose(&o, "C"), Pick::Ambiguous(h) if h.len() == 2), "a prefix two share is ambiguous even if one contains it too");
+    }
+
+    #[test]
+    fn quotes_dashes_and_a_cut_label_are_read_as_the_page_means_them() {
+        let o = opts(&["Master\u{2019}s Degree", "Post\u{2013}doc", "I can start within four weeks", "Loading\u{2026}"]);
+        assert_eq!(picked(&o, "master's degree"), Some("Master\u{2019}s Degree".into()));
+        assert_eq!(picked(&o, &meant("Master\\u{27}s")), Some("Master\u{2019}s Degree".into()), "as this program prints an apostrophe");
+        assert_eq!(picked(&o, "post-doc"), Some("Post\u{2013}doc".into()));
+        assert_eq!(picked(&o, "I can start within\u{2026}"), Some("I can start within four weeks".into()));
+        assert_eq!(picked(&o, "Loading\u{2026}"), Some("Loading\u{2026}".into()), "a label that really ends so");
+        assert_eq!(choose(&o, "\u{2026}"), Pick::Missing, "nothing but the cut names nothing");
+        assert_eq!(meant("a\\u{zz} b\\u{0} \\u{"), "a\\u{zz} b\\u{0} \\u{", "what is no character is left as it is");
+        let two = opts(&["Don't", "Don\u{2019}t"]);
+        assert!(matches!(choose(&two, "Don't"), Pick::Ambiguous(h) if h.len() == 2), "never one of two that read the same");
+    }
+
+    #[test]
+    fn what_is_typed_gets_shorter_and_never_too_short() {
+        assert_eq!(queries("Master's"), ["Master's", "Master"]);
+        assert_eq!(queries("Boston, Massachusetts, United States"), ["Boston, Massachusetts, United States", "Boston"]);
+        assert_eq!(queries("New York"), ["New York", "New"]);
+        assert_eq!(queries("No"), ["No"]);
+        assert_eq!(queries("I can start\u{2026}"), ["I can start"], "\"I\" would find everything");
+    }
+
+    #[test]
+    fn a_short_form_is_whole_words_of_the_label_in_order() {
+        for (v, l) in [("+ 1", "United States +1"), ("+1", "United States +1"), ("US", "US (United States)"), ("Bachelor", "Bachelor\u{2019}s Degree")] { assert!(short_form(v, l), "{v} / {l}"); }
+        for (v, l) in [("+ 4", "United Kingdom +44"), ("Select...", "United States +1"), ("", "x"), ("...", "x"), ("States United", "United States"), ("United States of America", "United States")] { assert!(!short_form(v, l), "{v} / {l}"); }
+    }
+
+    #[test]
+    fn a_line_that_says_there_is_nothing_is_not_an_option() {
+        let s = |l: &[&str]| DropdownState { options: opts(l), ..Default::default() };
+        for l in ["No options", "No results found.", "Type to search\u{2026}", "Please enter 2 or more characters"] { assert!(notice(&s(&[l])), "{l}"); }
+        assert!(!notice(&s(&["No"])) && !notice(&s(&["None"])) && !notice(&s(&["No options", "Yes"])) && !notice(&s(&[])));
     }
 
     #[test]
