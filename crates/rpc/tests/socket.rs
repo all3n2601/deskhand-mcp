@@ -987,3 +987,34 @@ fn what_a_client_calls_itself_by_goes_on_as_a_hash_and_is_never_logged() {
     let said = format!("{:?}", log.records());
     assert!(said.contains("session.open") && !said.contains(secret) && !said.contains(&named[0].1), "{said}");
 }
+
+#[test]
+fn a_client_calls_itself_the_same_at_every_reconnect_and_no_two_clients_do() {
+    let path = std::env::temp_dir().join(format!("dh-token-again-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = bind(&path).unwrap();
+    // three connections, each cut at its first `tree`: what each called itself by
+    let daemon = std::thread::spawn(move || {
+        (0..3).map(|_| {
+            let s = listener.accept().unwrap();
+            let mut out = s.try_clone().unwrap();
+            let mut token = None;
+            for line in BufReader::new(s).lines() {
+                let Ok(line) = line else { break };
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if req["method"] == "session.open" { token = req["params"]["client_token"].as_str().map(String::from); }
+                if req["method"] == "tree" { break; }
+                writeln!(out, "{}", serde_json::json!({"jsonrpc": "2.0", "id": req["id"], "result": {"session": "s"}})).unwrap();
+            }
+            token.expect("every session names its client")
+        }).collect::<Vec<_>>()
+    });
+    let mut c = Client::connect_named(&path, "agent").unwrap();
+    assert!(c.tree("TextEdit").is_err()); // cut off
+    let _ = c.tree("TextEdit"); // on a new connection
+    let mut other = Client::connect_named(&path, "agent").unwrap();
+    let _ = other.tree("TextEdit");
+    let t = daemon.join().unwrap();
+    assert!(t[0].len() >= 32 && t[0] == t[1] && t[0] != t[2], "{t:?}");
+    let _ = std::fs::remove_file(&path);
+}

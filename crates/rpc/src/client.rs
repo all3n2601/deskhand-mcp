@@ -87,7 +87,18 @@ pub struct Client {
 }
 
 #[derive(Clone)]
-struct Target { path: PathBuf, name: String, allow: Option<Vec<String>>, deny: Vec<String> }
+struct Target {
+    path: PathBuf, name: String, allow: Option<Vec<String>>, deny: Vec<String>,
+    /// What this client calls itself by to the daemon (`session.open`, `client_token`, protocol 0.15.0): a secret made once and sent again
+    /// at every reconnect, so that the browser tabs it had come back to it and to nobody else. Never logged. `None`: no random numbers.
+    token: Option<String>,
+}
+
+fn new_token() -> Option<String> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).ok()?;
+    Some(b.iter().map(|x| format!("{x:02x}")).collect())
+}
 
 impl Client {
     /// The names this client has given to elements (see `deskhand_core::RefTable`).
@@ -113,8 +124,9 @@ impl Client {
 
     /// Open a session that is narrower than the daemon's policy.
     pub fn connect_with(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String]) -> Result<Self, ErrorCode> {
-        let mut c = Self::open(path, name, allow, deny)?;
-        c.target = Some(Target { path: path.to_path_buf(), name: name.to_string(), allow: allow.map(<[String]>::to_vec), deny: deny.to_vec() });
+        let token = new_token();
+        let mut c = Self::open(path, name, allow, deny, token.as_deref())?;
+        c.target = Some(Target { path: path.to_path_buf(), name: name.to_string(), allow: allow.map(<[String]>::to_vec), deny: deny.to_vec(), token });
         Ok(c)
     }
 
@@ -122,14 +134,14 @@ impl Client {
     /// `resume` (lifting a stop). The daemon refuses it on a connection that has a session, which is how an
     /// agent's MCP bridge always connects. Every other call on this connection says `no_session`.
     pub fn connect_bare(path: &Path) -> Result<Self, ErrorCode> {
-        Self::open_inner(path, "", None, &[], false)
+        Self::open_inner(path, "", None, &[], false, None)
     }
 
-    fn open(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String]) -> Result<Self, ErrorCode> {
-        Self::open_inner(path, name, allow, deny, true)
+    fn open(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String], token: Option<&str>) -> Result<Self, ErrorCode> {
+        Self::open_inner(path, name, allow, deny, true, token)
     }
 
-    fn open_inner(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String], session: bool) -> Result<Self, ErrorCode> {
+    fn open_inner(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String], session: bool, token: Option<&str>) -> Result<Self, ErrorCode> {
         CONNECT_FAILURE.with(|c| *c.borrow_mut() = None);
         let stream = Stream::connect(path).map_err(|e| {
             CONNECT_FAILURE.with(|c| *c.borrow_mut() = Some((e.kind(), e.to_string())));
@@ -156,7 +168,7 @@ impl Client {
         c.call("hello", json!({"protocol_version": PROTOCOL_VERSION}))?;
         // the client's own pid goes with the session so a quit never takes the app that runs this process (zoom and quit_app)
         if session {
-            let v = c.call("session.open", json!({"name": name, "allow": allow, "deny": deny, "pid": std::process::id()}))?;
+            let v = c.call("session.open", json!({"name": name, "allow": allow, "deny": deny, "pid": std::process::id(), "client_token": token}))?;
             c.session = v["session"].as_str().map(String::from);
         }
         Ok(c)
@@ -291,7 +303,7 @@ impl Client {
     /// (the first action takes them again); subscriptions are not carried over.
     fn reconnect(&mut self) -> Result<(), ErrorCode> {
         let Some(t) = self.target.clone() else { return Err(ErrorCode::Unavailable) };
-        let mut fresh = Self::open(&t.path, &t.name, t.allow.as_deref(), &t.deny)?;
+        let mut fresh = Self::open(&t.path, &t.name, t.allow.as_deref(), &t.deny, t.token.as_deref())?;
         // swap the connections: `fresh` now holds the dead one, and dropping it shuts that socket down
         std::mem::swap(&mut self.writer, &mut fresh.writer);
         std::mem::swap(&mut self.responses, &mut fresh.responses);
