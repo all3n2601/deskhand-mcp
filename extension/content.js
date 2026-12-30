@@ -731,7 +731,7 @@
     if (stale) return stale;
     if (option || dropKind(el) === "custom") return pressDropdown(el, option);
     const was = leafOf(el.ownerDocument);
-    el.click();
+    toldFocus(el.ownerDocument, () => el.click());
     if (leafOf(el.ownerDocument) === was) focusField(el); // unless the page's own handler moved focus (a picker, a dialog)
     return { ok: {} };
   }
@@ -742,8 +742,8 @@
   function pressDropdown(el, option) {
     const doc = el.ownerDocument, r = el.getBoundingClientRect();
     const at = { bubbles: true, cancelable: true, composed: true, view: doc.defaultView, clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2), button: 0 };
-    const pointer = (type, buttons) => el.dispatchEvent(new PointerEvent(type, { ...at, buttons, button: type === "pointermove" ? -1 : 0, pointerId: 1, pointerType: "mouse", isPrimary: true }));
-    const mouse = (type, buttons) => el.dispatchEvent(new MouseEvent(type, { ...at, buttons, detail: type === "mousemove" ? 0 : 1 }));
+    const pointer = (type, buttons) => toldFocus(doc, () => el.dispatchEvent(new PointerEvent(type, { ...at, buttons, button: type === "pointermove" ? -1 : 0, pointerId: 1, pointerType: "mouse", isPrimary: true })));
+    const mouse = (type, buttons) => toldFocus(doc, () => el.dispatchEvent(new MouseEvent(type, { ...at, buttons, detail: type === "mousemove" ? 0 : 1 })));
     const was = leafOf(doc);
     if (option) { pointer("pointerover", 0); mouse("mouseover", 0); pointer("pointermove", 0); mouse("mousemove", 0); }
     pointer("pointerdown", 1);
@@ -752,30 +752,31 @@
     if (el.isConnected) { pointer("pointerup", 0); mouse("mouseup", 0); }
     if (!el.isConnected) return { ok: {} }; // it was chosen as the button went down, and is gone
     if (option && dropFull(el).label !== option) return { err: "conflict" };
-    el.click();
+    toldFocus(doc, () => el.click());
     if (!keepsFocus && leafOf(doc) === was) focusField(el);
     return { ok: {} };
   }
 
-  // `el.focus()` in a window that is not in front moves the active element and tells the page nothing: no focus event is sent until the
-  // person comes to the window, and a widget that opens or validates on focus never does. So the page is told: the events the browser
-  // held back, and only when it did.
-  function giveFocus(el) {
-    const doc = el.ownerDocument, was = leafOf(doc);
-    let told = false;
-    const heard = () => { told = true; };
-    el.addEventListener("focus", heard, true);
-    el.focus({ preventScroll: true });
-    el.removeEventListener("focus", heard, true);
-    if (told || was === el || leafOf(doc) !== el) return;
-    if (was && was !== doc.body && was !== doc.documentElement) tellBlur(was, el);
-    el.dispatchEvent(new FocusEvent("focus", { composed: true, relatedTarget: was }));
-    el.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true, relatedTarget: was }));
+  // In a window that is not in front, a focus given by a script moves the active element and tells the page nothing: no focus event is
+  // sent until the person comes to the window, and a widget that opens, loads or validates on focus never does. So whatever `act` does
+  // (a focus of ours, or the page's own answer to a press), the page is told afterwards what the browser held back, and only that.
+  function toldFocus(doc, act) {
+    const was = leafOf(doc);
+    const heard = new Set();
+    const note = (e) => { heard.add(e.type); if (e.type === "focus") heard.add(e.composedPath?.()[0] ?? e.target); };
+    const root = doc.defaultView ?? doc;
+    for (const t of ["focus", "blur"]) root.addEventListener(t, note, true);
+    let out;
+    try { out = act(); } finally { for (const t of ["focus", "blur"]) root.removeEventListener(t, note, true); }
+    const now = leafOf(doc);
+    if (now === was) return out;
+    const nowhere = (e) => !e || e === doc.body || e === doc.documentElement;
+    const tell = (el, type, other) => el.dispatchEvent(new FocusEvent(type, { composed: true, bubbles: type.startsWith("focusi") || type.startsWith("focuso"), relatedTarget: nowhere(other) ? null : other }));
+    if (!nowhere(was) && was.isConnected && !heard.has("blur")) { tell(was, "blur", now); tell(was, "focusout", now); }
+    if (!nowhere(now) && !heard.has(now) && leafOf(doc) === now) { tell(now, "focus", was); tell(now, "focusin", was); }
+    return out;
   }
-  function tellBlur(was, to) {
-    was.dispatchEvent(new FocusEvent("blur", { composed: true, relatedTarget: to }));
-    was.dispatchEvent(new FocusEvent("focusout", { bubbles: true, composed: true, relatedTarget: to }));
-  }
+  const giveFocus = (el) => toldFocus(el.ownerDocument, () => el.focus({ preventScroll: true }));
 
   // A click moves focus, as a person's does; a scripted `click()` alone does not, and then text meant for the field that was
   // clicked would go to the one that still had focus. The clicked control takes focus (a text field with its caret at the
@@ -787,14 +788,7 @@
     giveFocus(el);
     if (leafOf(doc) !== el) {
       const was = leafOf(doc);
-      if (was && was !== doc.body && was !== doc.documentElement) {
-        let told = false;
-        const heard = () => { told = true; };
-        was.addEventListener("blur", heard, true);
-        was.blur();
-        was.removeEventListener("blur", heard, true);
-        if (!told && leafOf(doc) !== was) tellBlur(was, null);
-      }
+      if (was && was !== doc.body && was !== doc.documentElement) toldFocus(doc, () => was.blur());
       return;
     }
     const tag = el.tagName;
@@ -2280,6 +2274,9 @@
   const openOption = (el) => (dropRole(el) === "option" || reactOption(el)) && !inActionArea(el) && !commandLike(el) && el.getClientRects().length > 0 && dropLabel(el) !== "";
   // whether the list marks an option as chosen (its class, as react-select has it, or ARIA)
   const dropChosen = (o) => /(^|\s)[\w-]*(is-selected|--selected)(\s|$)/.test(o.getAttribute("class") || "") || o.getAttribute("aria-selected") === "true" || o.getAttribute("aria-checked") === "true";
+  // An option that only the keyboard is on is `aria-selected` in some lists (a combobox's active descendant): that is not a choice.
+  const dropMarkedChosen = (o, el) => dropChosen(o) && (/(^|\s)[\w-]*(is-selected|--selected)(\s|$)/.test(o.getAttribute("class") || "") || o.getAttribute("aria-checked") === "true"
+    || !((o.id && el.getAttribute("aria-activedescendant") === o.id) || o.hasAttribute("data-highlighted") || o.hasAttribute("data-active") || /focus|highlight|active/i.test(o.getAttribute("class") || "")));
   // the options a list shows now
   const optionsIn = (c) => structOptions(c).opts.filter((o) => shownEl(o) && dropLabel(o));
   const dropDisabled = (o) => o.getAttribute("aria-disabled") === "true" || o.hasAttribute("disabled") || (typeof o.matches === "function" && o.matches(":disabled"))
@@ -2461,7 +2458,7 @@
       if (f.long) x.long = true;
       if (dropDisabled(o)) x.disabled = true;
       if (dropSubmits(o)) x.submits = true;
-      if (dropChosen(o)) x.selected = true;
+      if (dropMarkedChosen(o, el)) x.selected = true;
       out.options.push(x);
     }
     out.more = Math.max(0, opts.length - out.options.length);

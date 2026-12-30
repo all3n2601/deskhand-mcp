@@ -121,7 +121,7 @@ loc = await idOf("AXPopUpButton", "Location");
 await drop(loc);
 await run({ cmd: "click", el: loc });
 const r0 = await drop(loc, 300);
-check("a scripted click does not open a list that opens on mousedown (the daemon then types)", !r0.open && r0.options.length === 0, JSON.stringify(r0));
+check("a press opens a list that opens on mousedown, as a mouse does", r0.open && r0.options.length > 0, JSON.stringify(r0));
 check("typing into it is allowed: it is not a secret", (await run({ cmd: "set", el: loc, value: "Ala" })).ok?.verified === true);
 const r1 = await drop(loc, 1000);
 check("the filtered list in the portal is found", r1.open && labels(r1) === "Alabama|Alaska", JSON.stringify(r1));
@@ -224,7 +224,7 @@ p1 = await pinReq(tier, "Ohio");
 await evaluate(`{ const li = document.querySelectorAll("#tier-list li")[1]; const n = document.createElement("li"); n.setAttribute("role", "option"); n.textContent = "Delete"; li.replaceWith(n); } true`);
 await snap();
 const c1r = await run({ cmd: "click", el: p1.pinned });
-check("a press of a pinned option the page replaced is refused (its element is gone)", c1r.err === "not_found" && (await pressed()) === null, JSON.stringify(c1r));
+check("a press of a pinned option the page replaced is refused (its place names another option)", c1r.err === "conflict" && (await pressed()) === null, JSON.stringify(c1r));
 await evaluate(`{ const li = document.querySelectorAll("#tier-list li")[1]; const n = document.createElement("li"); n.setAttribute("role", "option"); n.textContent = "Ohio"; li.replaceWith(n); n.addEventListener("click", () => { window.__pressed = "Ohio"; }); } true`);
 p1 = await pinReq(tier, "Ohio");
 // an option is put before it and the ids are read again (the engine's own read before a press): the id now names another option

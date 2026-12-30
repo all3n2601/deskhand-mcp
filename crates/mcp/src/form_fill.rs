@@ -280,13 +280,14 @@ pub(crate) fn run<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
         text.push_str(&format!("\nstopped at {}: {words}\n{kept_line}\nnot tried: {}", names[fills[*i].at], list(untried)));
     }
     if let Some(line) = &ready { text.push_str(&format!("\n{line}")); }
+    let kept_all = ok && same_page; // (`now` is given away below)
     if return_state {
-        match &now {
-            Ok(v) => { b.refs().note_shown(app); text.push_str("\n\n"); text.push_str(&v.render()); }
+        match now {
+            Ok(v) => { let v = v.named(b, app); text.push_str("\n\n"); text.push_str(&v.render()); }
             Err(e) => text.push_str(&format!("\n\n(no fresh read: {})", e.text)),
         }
     }
-    if ok && same_page { ToolResult::ok(text) } else { ToolResult::err(text) }
+    if kept_all { ToolResult::ok(text) } else { ToolResult::err(text) }
 }
 
 /// Why the run stopped, and what that means for the field it stopped at. One instruction, never two that disagree: a

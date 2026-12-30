@@ -22,7 +22,7 @@ export async function run(c) {
     const before = acts();
     const { r, v } = await choose("combobox", /PopUpButton "Location"/, "calif", `document.querySelector("#loc .rs__single-value")?.textContent`);
     assert(v === "California", `the control shows ${v}`);
-    assert(acts() - before >= 3, `each step is in the audit log (press, type, press): ${acts() - before} act lines`);
+    assert(acts() - before >= 2, `each step is in the audit log (press the control, press the option): ${acts() - before} act lines`);
     return `${r.text.split("\n")[0]}; ${acts() - before} act lines in the audit log`;
   });
   await check("typeahead: one call, the box holds the label and the list is closed", async () => {
