@@ -73,6 +73,11 @@ struct Browser {
     log: Mutex<Vec<Value>>,
     /// Move the visible tab here the moment a picture has been taken.
     move_after_capture: Mutex<Option<String>>,
+    /// The extension showed the tab for the picture and put the person's tab back: Some(true) says so in the answer, Some(false) does not.
+    put_back_after_capture: Mutex<Option<bool>>,
+    /// The extension says in its hello that it understands `hold`; the tabs it was told to hold (kept for a lease, nobody's).
+    holds: bool,
+    kept: Mutex<HashSet<i64>>,
     /// Every command that sends input (click, key, type, set, append) is answered as the extension answers one whose handler opened a dialog.
     input_opens_dialog: Mutex<bool>,
     /// What the page answers to a `set`.
@@ -177,7 +182,7 @@ impl Browser {
         let landed = |t: &FakeTab| json!({"id": id, "ok": {"tab": t.id, "url": t.url, "title": t.title, "loading": false}});
         match v["cmd"].as_str().unwrap_or("") {
             "click" | "key" | "type" | "secret" | "set" | "append" if *self.input_opens_dialog.lock().unwrap() => json!({"id": id, "ok": {"dialog": true}}),
-            "tabs" => json!({"id": id, "ok": self.tabs.lock().unwrap().iter().map(|t| json!({"tab": t.id, "title": t.title, "url": t.url, "active": t.active, "showing": t.active})).collect::<Vec<_>>()}),
+            "tabs" => json!({"id": id, "ok": self.tabs.lock().unwrap().iter().map(|t| json!({"tab": t.id, "title": t.title, "url": t.url, "active": t.active, "showing": t.active, "held": self.kept.lock().unwrap().contains(&t.id)})).collect::<Vec<_>>()}),
             "snapshot" => match self.tabs.lock().unwrap().iter().find(|t| t.id == tab) {
                 Some(t) => {
                     let mut ok = json!({"id": "", "role": "AXWebArea", "title": t.title, "value": t.url, "children": [
@@ -217,6 +222,7 @@ impl Browser {
                 if v["expect_url"].as_str().is_some_and(|u| u != cur.url) { return err("not_found"); }
                 if v["show"] != false { for t in tabs.iter_mut() { t.active = t.id == tab; } }
                 self.owned.lock().unwrap().insert(tab);
+                self.kept.lock().unwrap().remove(&tab);
                 let mut cur = cur;
                 if let Some(to) = self.select_lands_at.lock().unwrap().clone() { cur.url = to; }
                 landed(&cur)
@@ -228,6 +234,10 @@ impl Browser {
                 json!({"id": id, "ok": {}})
             }
             "release" => { self.owned.lock().unwrap().remove(&tab); json!({"id": id, "ok": {}}) }
+            "hold" => {
+                if self.owned.lock().unwrap().remove(&tab) { self.kept.lock().unwrap().insert(tab); }
+                json!({"id": id, "ok": {}})
+            }
             "revert" => {
                 if !self.is_owned(tab) { return err("not_found"); }
                 if v["close"] == true {
@@ -247,6 +257,10 @@ impl Browser {
                 if !t.active { return err("not_found"); }
                 if let Some(to) = self.move_after_capture.lock().unwrap().take() { t.url = to; }
                 if let Some(c) = self.shot_err.lock().unwrap().clone() { return err(&c); }
+                if let Some(says) = *self.put_back_after_capture.lock().unwrap() {
+                    t.active = false;
+                    return json!({"id": id, "ok": {"png_b64": "iVBORw0KGgo=", "width": 640, "height": 480, "restored": says}});
+                }
                 if let Some(r) = self.shot_reply.lock().unwrap().clone() { return json!({"id": id, "ok": r}); }
                 json!({"id": id, "ok": {"png_b64": "iVBORw0KGgo=", "width": 640, "height": 480}})
             }
@@ -379,7 +393,7 @@ impl Browser {
 fn fake_extension(rig: &Rig, browser: &Arc<Browser>) -> Stream {
     let s = connect_host(&rig.path);
     let mut w = s.try_clone().unwrap();
-    writeln!(w, "{}", json!({"type": "hello", "browser": "chrome"})).unwrap();
+    writeln!(w, "{}", if browser.holds { json!({"type": "hello", "browser": "chrome", "hold": 1}) } else { json!({"type": "hello", "browser": "chrome"}) }).unwrap();
     let br = Arc::clone(browser);
     let mut reply = s.try_clone().unwrap();
     std::thread::spawn(move || {
@@ -401,9 +415,14 @@ fn fake_extension(rig: &Rig, browser: &Arc<Browser>) -> Stream {
 /// A rig with the person's two tabs: `mine` (active, https://a.test/) and `theirs` (https://b.test/).
 struct Setup { rig: Rig, br: Arc<Browser>, p: BrowserPlatform, mine: i64, theirs: i64, _w: Stream }
 
-fn setup(name: &str, sites: SitePolicy) -> Setup {
+fn setup(name: &str, sites: SitePolicy) -> Setup { setup_with(name, sites, Browser::default()) }
+
+/// The same, with an extension that understands `hold`.
+fn setup_holding(name: &str, sites: SitePolicy) -> Setup { setup_with(name, sites, Browser { holds: true, ..Browser::default() }) }
+
+fn setup_with(name: &str, sites: SitePolicy, browser: Browser) -> Setup {
     let rig = Rig::new(name, sites);
-    let br = Arc::new(Browser::default());
+    let br = Arc::new(browser);
     let mine = br.add("Mine", "https://a.test/home", true);
     let theirs = br.add("Theirs", "https://b.test/inbox", false);
     let w = fake_extension(&rig, &br);
@@ -1133,6 +1152,19 @@ fn a_picture_needs_the_visible_tab_at_an_allowed_address() {
 }
 
 #[test]
+fn a_picture_of_a_tab_in_the_persons_window_is_kept_when_the_extension_put_their_tab_back() {
+    let s = setup("shot-group", allow(&["a.test", "new.test"]));
+    let opened = tab_of(open(&s.p, "https://new.test/")).id;
+    // the tab was shown for the picture and the person's tab is front again: it says so, and the picture stands
+    *s.br.put_back_after_capture.lock().unwrap() = Some(true);
+    assert!(matches!(cap(&s.p, BrowserOp::Screenshot { max_side: None }), Ok(CapResult::Image(_))));
+    assert_eq!(s.br.cmds("screenshot").last().unwrap()["tab"], opened);
+    // a tab that stopped showing without that word is still not vouched for
+    *s.br.put_back_after_capture.lock().unwrap() = Some(false);
+    assert_eq!(cap(&s.p, BrowserOp::Screenshot { max_side: None }).unwrap_err(), ErrorCode::Conflict);
+}
+
+#[test]
 fn a_tab_of_the_persons_that_is_not_showing_is_never_photographed() {
     let s = setup("shot-theirs", allow(&["a.test", "b.test"]));
     // the person's other tab, taken over but then left behind another one: we do not switch their tabs for a picture
@@ -1491,7 +1523,7 @@ fn a_current_tab_that_is_gone_is_never_replaced_by_the_persons_own() {
 #[test]
 fn an_extension_that_does_not_say_which_tab_is_showing_is_read_by_active() {
     use deskhand_browser::bridge::Tab;
-    let old = Tab { tab: 1, title: String::new(), url: String::new(), active: true, loading: false, showing: None };
+    let old = Tab { tab: 1, title: String::new(), url: String::new(), active: true, loading: false, showing: None, held: false };
     assert!(old.is_showing());
     assert!(!Tab { active: false, ..old.clone() }.is_showing());
     assert!(!Tab { showing: Some(false), ..old }.is_showing(), "when it says, it decides");
@@ -3236,4 +3268,58 @@ fn through_the_engine_the_app_binding_and_the_site_binding_both_have_to_allow_it
     let before = typed_secrets(&s).len();
     assert_eq!(hub.act(&sid, "Google Chrome", &Action::TypeSecret { name: "nosite".into() }).unwrap_err(), ErrorCode::PolicyBlocked);
     assert_eq!(typed_secrets(&s).len(), before, "nothing was sent for it");
+}
+
+// ---------------------------------------------------------------- tabs kept for a lease
+
+/// The commands of this name the extension has received; a `notify` is not answered, so it is waited for a moment.
+fn commands(s: &Setup, cmd: &str) -> Vec<Value> {
+    let t0 = Instant::now();
+    while s.br.cmds(cmd).is_empty() && t0.elapsed() < Duration::from_millis(300) { std::thread::sleep(Duration::from_millis(5)); }
+    s.br.cmds(cmd)
+}
+
+#[test]
+fn a_session_that_ends_has_its_tab_kept_when_the_extension_can_hold_it() {
+    let s = setup_holding("hold", allow(&["a.test", "new.test"]));
+    let opened = tab_of(open(&s.p, "https://new.test/form")).id;
+    cap(&s.p, BrowserOp::ReleaseTab { tab: opened }).unwrap();
+    let held = commands(&s, "hold");
+    assert_eq!(held.len(), 1, "told to hold");
+    assert_eq!((held[0]["tab"].as_i64(), held[0]["lease_s"].as_u64()), (Some(opened), Some(900)));
+    assert!(s.br.cmds("close").is_empty(), "not closed");
+    assert!(s.br.tabs.lock().unwrap().iter().any(|t| t.id == opened), "still open");
+}
+
+#[test]
+fn an_extension_that_cannot_hold_is_told_to_close_as_before() {
+    let s = setup("hold-old", allow(&["a.test", "new.test"]));
+    let opened = tab_of(open(&s.p, "https://new.test/form")).id;
+    cap(&s.p, BrowserOp::ReleaseTab { tab: opened }).unwrap();
+    assert_eq!(commands(&s, "close").len(), 1);
+    assert!(s.br.cmds("hold").is_empty());
+}
+
+#[test]
+fn a_tab_an_earlier_session_left_is_listed_as_kept_and_a_select_makes_it_the_agents_again() {
+    let s = setup_holding("hold-select", allow(&["a.test", "b.test", "new.test"]));
+    let opened = tab_of(open(&s.p, "https://new.test/form")).id;
+    cap(&s.p, BrowserOp::ReleaseTab { tab: opened }).unwrap();
+    // a new session (no memory of it) sees the tab, marked
+    let listed = tabs_of(&s.p).into_iter().find(|t| t.id == opened).unwrap();
+    assert_eq!(listed.owner, Some(TabOwner::Held), "{listed:?}");
+    // nothing but a select reaches it
+    assert_eq!(cap(&s.p, BrowserOp::CloseTab { tab: opened }).unwrap_err(), ErrorCode::NotFound);
+    let taken = tab_of(cap(&s.p, BrowserOp::SelectTab { tab: opened, show: false }));
+    assert_eq!(taken.owner, Some(TabOwner::Created), "closed with the session again, not a person's tab taken over");
+    // and a person's tab that is not held is still only adopted
+    let mine = tab_of(cap(&s.p, BrowserOp::SelectTab { tab: s.mine, show: false }));
+    assert_eq!(mine.owner, Some(TabOwner::Adopted));
+}
+
+#[test]
+fn the_lease_is_fifteen_minutes_unless_the_daemon_is_told_otherwise() {
+    use deskhand_browser::bridge::tab_lease_secs;
+    // (the environment is not touched here: other tests read it)
+    if std::env::var_os("DESKHAND_TAB_LEASE_SECS").is_none() { assert_eq!(tab_lease_secs(), 900); }
 }

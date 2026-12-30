@@ -64,7 +64,7 @@ function makeBrowser(opts = {}) {
   const chrome = {
     runtime: { id: "fakeextid", connectNative: () => makePort(), onStartup: { addListener: (f) => b.startupListeners.push(f) }, onInstalled: { addListener: (f) => b.installedListeners.push(f) }, getManifest: () => ({ version: "0.1.0" }), getURL: (p) => "chrome-extension://fakeextid/" + p, get lastError() { return b.lastErrorMsg ? { message: b.lastErrorMsg } : null; }, onMessage: { addListener: (f) => b.runtimeListeners.push(f) } },
     tabs: {
-      query: async (q = {}) => [...tabs.values()].filter((t) => q.windowId === undefined || t.windowId === q.windowId).map((t) => ({ ...t })),
+      query: async (q = {}) => [...tabs.values()].filter((t) => (q.windowId === undefined || t.windowId === q.windowId) && (q.active === undefined || t.active === q.active)).map((t) => ({ ...t })),
       get: async (id) => { if (b.getDelay) await new Promise((r) => realSetTimeout(r, b.getDelay)); if (!tabs.has(id)) throw new Error("No tab with id: " + id); return { ...tabs.get(id) }; },
       create: async ({ url, active, windowId }) => { if (b.createFails) throw new Error("Tabs cannot be created right now"); const id = b.add({ url: "", active: !!active, status: "loading", pendingUrl: url, windowId: windowId ?? 1, ...(b.createPinned ? { pinned: true } : {}) }); if (active) for (const t of tabs.values()) if (t.windowId === (windowId ?? 1)) t.active = t.id === id; land(id, url); return { ...tabs.get(id) }; },
       update: async (id, props) => {
@@ -79,7 +79,7 @@ function makeBrowser(opts = {}) {
       onActivated: { addListener() {} },
       onRemoved: { addListener: (f) => b.tabGone.push(f) },
     },
-    storage: { local: { get: async (k) => (b.switchOn ? { [k]: true } : {}) }, onChanged: { addListener: (f) => b.storageListeners.push(f) } },
+    storage: { local: { get: async (k) => (k === "tabMode" ? (b.tabMode ? { tabMode: b.tabMode } : {}) : b.switchOn ? { [k]: true } : {}) }, onChanged: { addListener: (f) => b.storageListeners.push(f) } },
     get debugger() { return debuggerApi; },
   };
   const debuggerApi = {
@@ -131,6 +131,30 @@ function makeBrowser(opts = {}) {
       return [{ result: r, frameId: target?.frameIds?.[0] ?? 0 }];
     } },
   });
+  if (opts.groups) { // a Chrome that has tab groups
+    b.groups = new Map(); b.groupLog = []; b.groupGone = []; b.sessionStore = JSON.parse(JSON.stringify(opts.session ?? {}));
+    let nextGroup = 900;
+    chrome.tabs.group = async ({ groupId, tabIds, createProperties }) => {
+      const ids = [].concat(tabIds);
+      if (groupId === undefined) { if (b.groupFails) throw new Error("cannot group"); groupId = ++nextGroup; b.groups.set(groupId, { id: groupId, windowId: createProperties?.windowId ?? tabs.get(ids[0]).windowId, title: "", color: "grey" }); }
+      else if (!b.groups.has(groupId)) throw new Error("No group with id: " + groupId);
+      for (const id of ids) tabs.get(id).groupId = groupId;
+      b.groupLog.push(["group", groupId, ids]);
+      return groupId;
+    };
+    chrome.tabs.ungroup = async (id) => { const ids = [].concat(id); for (const i of ids) if (tabs.has(i)) tabs.get(i).groupId = -1; b.groupLog.push(["ungroup", ids]); };
+    chrome.tabGroups = {
+      get: async (g) => { if (!b.groups.has(g)) throw new Error("No group with id: " + g); return { ...b.groups.get(g) }; },
+      update: async (g, p) => { Object.assign(b.groups.get(g), p); },
+      onRemoved: { addListener: (f) => b.groupGone.push(f) },
+    };
+    chrome.windows.getLastFocused = async () => { if (b.noNormalWindow) throw new Error("No last-focused window"); return { id: b.personWindow ?? 1, type: "normal" }; };
+    chrome.storage.session = {
+      set: async (o) => { Object.assign(b.sessionStore, JSON.parse(JSON.stringify(o))); },
+      get: async (k) => (k in b.sessionStore ? { [k]: JSON.parse(JSON.stringify(b.sessionStore[k])) } : {}),
+      remove: async (k) => { delete b.sessionStore[k]; },
+    };
+  }
   b.realTimeout = setTimeout;
   b.preAttached = opts.preAttached ?? []; b.notMine = opts.notMine ? new Set(opts.notMine) : undefined;
   b.startupListeners = []; b.installedListeners = []; b.runtimeListeners = []; b.tabGone = []; b.tabUpdated = updated; b.windowGone = []; b.switchOn = false; b.storageListeners = []; b.attached = new Set(); b.dbgLog = []; b.eventListeners = []; b.detachListeners = []; b.attachFails = false;
@@ -254,7 +278,7 @@ async function ask(b, msg) {
   b.log.removed.length = 0;
   for (const f of b.listeners.disconnect) f();
   await sleep(20);
-  check("when the daemon goes away the tabs the agent opened are closed", b.log.removed.includes(c1) && b.log.removed.includes(c2) && !b.tabs.has(c1) && !b.tabs.has(c2));
+  check("when the daemon goes away the tabs the agent opened are kept, not closed (they are held for a lease)", !b.log.removed.includes(c1) && !b.log.removed.includes(c2) && b.tabs.has(c1) && b.tabs.has(c2));
   check("and the person's tabs, adopted or not, stay open", b.tabs.has(keepAdopted) && b.tabs.has(mine) && !b.log.removed.includes(keepAdopted) && !b.log.removed.includes(mine));
   check("a tab opened before the disconnect cannot be closed afterwards (ownership was cleared)", (await ask(b, { cmd: "close", tab: keepAdopted })).err === "not_found");
 }
@@ -323,6 +347,202 @@ async function ask(b, msg) {
   const id = b.add({ url: "https://s.test/", title: "s", active: true });
   b.pageAnswer = async () => ({ ok: { shown: false } });
   check("a plain no gives a picture", (await ask(b, { cmd: "screenshot", tab: id, expect_url: "https://s.test/" })).ok !== undefined && b.log.captured.length === 1);
+}
+
+// ---- the agent's tabs as a tab group in the person's own window ----
+{
+  const b = makeBrowser({ groups: true });
+  const mine = b.add({ url: "https://mine.test/", title: "mine", active: true });
+  let r = await ask(b, { cmd: "open_tab", url: "https://a.test/one" });
+  const t1 = r.ok?.tab;
+  check("with tab groups the agent's tab opens in the person's window, in the background, and no window is made", b.log.windows.length === 0 && b.tabs.get(t1)?.windowId === 1 && b.tabs.get(t1).active === false && b.tabs.get(mine).active === true, JSON.stringify(r));
+  const g = b.tabs.get(t1).groupId;
+  check("it is in a group named Deskhand, coloured", b.groups.get(g)?.title === "Deskhand" && typeof b.groups.get(g)?.color === "string" && b.groups.get(g).color !== "grey", JSON.stringify([...b.groups.values()]));
+  const t2 = (await ask(b, { cmd: "open_tab", url: "https://a.test/two" })).ok.tab;
+  check("the next tab joins the same group, and there is one group", b.tabs.get(t2).groupId === g && b.groups.size === 1);
+  check("the person's own tab is not in it and still showing", b.tabs.get(mine).groupId !== g && b.tabs.get(mine).active === true);
+  check("what the worker holds is kept in session storage", await until(() => JSON.stringify(b.sessionStore.ownedTabs?.created) === JSON.stringify([t1, t2])), JSON.stringify(b.sessionStore));
+  await ask(b, { cmd: "release", tab: t1 });
+  check("a tab the daemon lets go of is out of the group, still open, and no longer kept", b.tabs.has(t1) && b.tabs.get(t1).groupId === -1 && b.tabs.get(t2).groupId === g && await until(() => JSON.stringify(b.sessionStore.ownedTabs?.created) === JSON.stringify([t2])), JSON.stringify([b.groupLog, b.sessionStore]));
+  await ask(b, { cmd: "close", tab: t2 });
+  b.port().drop();
+  check("a person's tab is never closed when the daemon goes away", b.tabs.has(mine) && b.tabs.has(t1));
+}
+{
+  // the group stays when the daemon goes away: the tabs are held for the lease
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  b.port().drop();
+  check("the tabs of the group stay, in the group, when the daemon goes away", b.tabs.has(t) && !b.log.removed.includes(t) && b.tabs.get(t).groupId > 0);
+}
+{
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  b.tabMode = "window";
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  check("when the person chose a window of its own, there is one and no group", b.log.windows.length === 1 && b.tabs.get(t).windowId !== 1 && b.groups.size === 0 && b.tabs.get(t).groupId === undefined);
+}
+{
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  b.noNormalWindow = true;
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  check("with no window of the person's to put it in, it uses a window of its own", b.log.windows.length === 1 && b.tabs.get(t).windowId !== 1 && b.groups.size === 0);
+}
+{
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  b.groupFails = true;
+  const r = await ask(b, { cmd: "open_tab", url: "https://a.test/one" });
+  check("a browser that will not group the tab still gives the agent its tab, in the person's window", r.ok?.tab && b.tabs.get(r.ok.tab).windowId === 1 && b.tabs.get(r.ok.tab).groupId === undefined && b.log.windows.length === 0, JSON.stringify(r));
+}
+{
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  const t1 = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  const g1 = b.tabs.get(t1).groupId;
+  b.groups.delete(g1); b.groupGone.forEach((f) => f({ id: g1 })); // the person dismissed the group
+  const t2 = (await ask(b, { cmd: "open_tab", url: "https://a.test/two" })).ok.tab;
+  check("a dismissed group is made again for the next tab", b.tabs.get(t2).groupId !== g1 && b.groups.get(b.tabs.get(t2).groupId)?.title === "Deskhand");
+}
+{
+  // a picture: the agent's tab is shown for it, then what the person was looking at comes back
+  const b = makeBrowser({ groups: true });
+  b.pageAnswer = async () => ({ ok: { shown: false } });
+  const mine = b.add({ url: "https://mine.test/", title: "mine", active: true });
+  const other = b.add({ url: "https://other.test/", title: "other" });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  let r = await ask(b, { cmd: "screenshot", tab: t, expect_url: "https://a.test/one" });
+  check("a picture of the agent's background tab is taken, and the person's tab is showing again afterwards", r.ok?.png_b64 && b.log.captured.length === 1 && b.tabs.get(mine).active === true && b.tabs.get(t).active === false, JSON.stringify(r).slice(0, 200));
+  // the person switched tabs while it was taken: that choice stays
+  const real = b.tabs;
+  Object.defineProperty(b, "png", { get() { for (const x of real.values()) x.active = x.id === other; return Buffer.from("X").toString("base64"); } });
+  r = await ask(b, { cmd: "screenshot", tab: t, expect_url: "https://a.test/one" });
+  check("a tab the person switched to meanwhile is not switched back from", b.tabs.get(other).active === true && b.tabs.get(mine).active === false, JSON.stringify(r).slice(0, 200));
+}
+{
+  const b = makeBrowser({ groups: true });
+  b.pageAnswer = async () => ({ ok: { shown: false } });
+  const mine = b.add({ url: "https://mine.test/", title: "mine" });
+  const front = b.add({ url: "https://front.test/", title: "front", active: true });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  const taken = b.log.captured.length;
+  check("a tab of the person's that is not showing is still never brought forward for a picture", (await ask(b, { cmd: "screenshot", tab: mine, expect_url: "https://mine.test/" })).err === "not_found" && b.log.captured.length === taken && b.tabs.get(front).active === true);
+  // a tab in the agent's group that the daemon did not open (the person dragged theirs in) is not the agent's either
+  const dragged = b.add({ url: "https://dragged.test/", title: "dragged" });
+  await b.ctx.chrome.tabs.group({ groupId: b.tabs.get(t).groupId, tabIds: [dragged] });
+  const moved = (await ask(b, { cmd: "open_tab", url: "https://a.test/moved" })).ok.tab;
+  b.tabs.get(moved).groupId = -1; // the person dragged it out of the group and into their own tabs
+  check("nor one of the agent's that the person has taken out of the group", (await ask(b, { cmd: "screenshot", tab: moved, expect_url: "https://a.test/moved" })).err === "not_found" && b.log.captured.length === taken && b.tabs.get(front).active === true);
+  check("nor a person's tab that was dragged into the group", (await ask(b, { cmd: "screenshot", tab: dragged, expect_url: "https://dragged.test/" })).err === "not_found" && b.log.captured.length === taken && b.tabs.get(front).active === true);
+}
+{
+  // a worker stopped and started again: what it opened is held for the lease, still in the group, and the next session can take it over
+  const b = makeBrowser({ groups: true, orphans: [{ url: "https://left.test/", id: 1 }], session: { ownedTabs: { created: [100, 999], lease_ms: 600000 } } });
+  b.tabs.get(100).groupId = 900;
+  await sleep(30);
+  check("tabs an earlier worker opened are held when the worker starts: still open and in the group", b.tabs.has(100) && !b.log.removed.includes(100) && b.tabs.get(100).groupId === 900);
+  check("a tab that is gone is not held", !JSON.stringify(b.sessionStore.ownedTabs?.held ?? []).includes("999"), JSON.stringify(b.sessionStore));
+  check("what is held is remembered, with the lease", JSON.stringify(b.sessionStore.ownedTabs?.held?.map((e) => e[0])) === "[100]" && b.sessionStore.ownedTabs.lease_ms === 600000, JSON.stringify(b.sessionStore));
+  const listed = (await ask(b, { cmd: "tabs" })).ok.find((t) => t.tab === 100);
+  check("the tab list says it is held", listed?.held === true, JSON.stringify(listed));
+}
+{
+  // tabs kept for a lease: the daemon says how long, a drop holds them, the next session takes them over, the lease ends them
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  b.port().deliver({ type: "ready", ping: 1, tab_lease_s: 2 });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/form" })).ok.tab;
+  const adoptedTab = b.add({ url: "https://theirs.test/", title: "theirs" });
+  await ask(b, { cmd: "select", tab: adoptedTab, expect_url: "https://theirs.test/" });
+  b.port().drop();
+  await sleep(20);
+  check("a drop keeps the tab the agent opened and lets go of the one it took over", b.tabs.has(t) && b.tabs.has(adoptedTab) && !b.log.removed.length && (await ask(b, { cmd: "close", tab: adoptedTab })).err === "not_found");
+  check("the keeping is remembered with the lease the daemon named", JSON.stringify(b.sessionStore.ownedTabs?.held?.map((e) => e[0])) === JSON.stringify([t]) && b.sessionStore.ownedTabs.lease_ms === 2000, JSON.stringify(b.sessionStore.ownedTabs));
+  check("what the agent held is not the agent's now: a command that writes to it, or closes it, is refused", (await ask(b, { cmd: "close", tab: t })).err === "not_found" && (await ask(b, { cmd: "navigate", tab: t, url: "https://a.test/x" })).err === "not_found");
+  check("the tab list says it is held", (await ask(b, { cmd: "tabs" })).ok.find((x) => x.tab === t)?.held === true);
+  // the next session takes it over: it is the agent's again, and held again when that session goes
+  const back = await ask(b, { cmd: "select", tab: t, expect_url: "https://a.test/form", show: false });
+  check("a select takes a held tab over", back.ok !== undefined && (await ask(b, { cmd: "tabs" })).ok.find((x) => x.tab === t)?.held === false && b.tabs.has(t));
+  check("and it is the agent's again, so it can be closed by it", (await ask(b, { cmd: "close", tab: t })).ok !== undefined && !b.tabs.has(t));
+}
+{
+  // the lease ends: a tab still in the group is closed, one the person moved out of it is left alone
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  b.port().deliver({ type: "ready", ping: 1, tab_lease_s: 1 });
+  const stay = (await ask(b, { cmd: "open_tab", url: "https://a.test/stay" })).ok.tab;
+  const goes = (await ask(b, { cmd: "open_tab", url: "https://a.test/goes" })).ok.tab;
+  b.port().drop();
+  b.tabs.get(stay).groupId = -1; // the person took it out of the group and into their own tabs
+  check("when the lease ends the tab that is still in the group is closed", await until(() => b.log.removed.includes(goes), 4000) && !b.tabs.has(goes));
+  check("and the one the person took out of the group is left open", b.tabs.has(stay) && !b.log.removed.includes(stay));
+  check("and nothing is held any more", await until(() => (b.sessionStore.ownedTabs?.held ?? []).length === 0), JSON.stringify(b.sessionStore.ownedTabs));
+}
+{
+  // a lease of 0 is the old behaviour: the tabs go with the daemon
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  b.port().deliver({ type: "ready", ping: 1, tab_lease_s: 0 });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  b.port().drop();
+  await sleep(20);
+  check("a lease of 0 closes the tabs with the daemon", !b.tabs.has(t) && b.log.removed.includes(t));
+}
+{
+  // the daemon ends a session: `hold` keeps the tab it opened for the lease, lets go of one it took over, and closes at lease 0
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  const u = (await ask(b, { cmd: "open_tab", url: "https://a.test/two" })).ok.tab;
+  const theirs = b.add({ url: "https://theirs.test/", title: "theirs" });
+  await ask(b, { cmd: "select", tab: theirs, expect_url: "https://theirs.test/" });
+  await ask(b, { cmd: "hold", tab: t, lease_s: 60 });
+  await ask(b, { cmd: "hold", tab: theirs, lease_s: 60 });
+  await ask(b, { cmd: "hold", tab: u, lease_s: 0 });
+  check("hold keeps what the agent opened, in its group", b.tabs.has(t) && b.tabs.get(t).groupId > 0 && !b.log.removed.includes(t));
+  check("it is held: listed so, and no longer the agent's", (await ask(b, { cmd: "tabs" })).ok.find((x) => x.tab === t)?.held === true && (await ask(b, { cmd: "close", tab: t })).err === "not_found");
+  check("hold lets go of one the agent took over, without closing it", b.tabs.has(theirs) && !b.log.removed.includes(theirs) && (await ask(b, { cmd: "close", tab: theirs })).err === "not_found");
+  check("hold with no lease closes the tab", !b.tabs.has(u) && b.log.removed.includes(u));
+  check("a tab the agent never had cannot be held", (await ask(b, { cmd: "hold", tab: 424242, lease_s: 60 })).ok !== undefined && !b.sessionStore.ownedTabs?.held?.some((e) => e[0] === 424242));
+  // a release hands a held tab to the person: it is not closed when the lease ends
+  await ask(b, { cmd: "release", tab: t });
+  check("releasing a held tab makes it the person's: out of the group, not held", b.tabs.get(t).groupId === -1 && !(b.sessionStore.ownedTabs?.held ?? []).some((e) => e[0] === t));
+}
+{
+  // Clean up lets go of the tabs an earlier session left, and says how many
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  await ask(b, { cmd: "hold", tab: t, lease_s: 60 });
+  const r = await b.ctx.cleanUp();
+  check("Clean up counts and lets go of a held tab, closing nothing", r.released === 1 && b.tabs.has(t) && b.tabs.get(t).groupId === -1 && !b.log.removed.length, JSON.stringify(r));
+}
+{
+  // a lease that ended while the worker was stopped is closed when it starts
+  const b = makeBrowser({ groups: true, orphans: [{ url: "https://late.test/", id: 1 }], session: { ownedTabs: { created: [], held: [[100, 1]], lease_ms: 600000 } } });
+  b.tabs.get(100).groupId = 900;
+  b.groups.set(900, { title: "Deskhand", color: "blue" });
+  check("a lease that ended while the worker was stopped is closed when it starts", await until(() => b.log.removed.includes(100)), JSON.stringify(b.log.removed));
+}
+{
+  // the history of the link, for the options page
+  const b = makeBrowser({ groups: true });
+  await sleep(10);
+  b.port().deliver({ type: "ready", ping: 1, tab_lease_s: 900 });
+  b.port().drop();
+  await sleep(20);
+  const evs = (b.sessionStore.linkLog ?? []).map((e) => e.ev);
+  check("the link's history is kept: start, ready with the lease, port closed", evs.includes("worker started") && evs.includes("ready") && evs.includes("port closed"), JSON.stringify(b.sessionStore.linkLog));
+  check("and carries nothing from a page", (b.sessionStore.linkLog ?? []).every((e) => Object.keys(e).every((k) => ["t", "ev", "why", "lease_s", "n"].includes(k))), JSON.stringify(b.sessionStore.linkLog));
+}
+{
+  // a browser without tab groups (Firefox): the window of its own, as before
+  const b = makeBrowser();
+  b.add({ url: "https://mine.test/", active: true });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  check("a browser with no tab groups opens the agent's tab in a window of its own", b.log.windows.length === 1 && b.tabs.get(t).windowId !== 1);
 }
 
 
@@ -1310,7 +1530,7 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   // the worker was stopped: the browser closed the port; the alarm (which wakes the worker) reconnects at once
   const mine = (await ask(b, { cmd: "open_tab", url: "https://made.test/" })).ok.tab;
   b.port().drop();
-  check("when the port drops, the tabs the agent opened are closed", b.log.removed.includes(mine));
+  check("when the port drops, the tabs the agent opened are kept for the lease, not closed", !b.log.removed.includes(mine) && b.tabs.has(mine));
   b.fireAlarm("deskhand-keepalive");
   check("the alarm reconnects without waiting for the backoff", b.ports.length === 2 && hellos(b).length === 2);
   await sleep(60);
@@ -1400,7 +1620,7 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   const t0 = Date.now();
   check("a daemon that stops answering is given up on", await until(() => first.disconnected), "never disconnected");
   check("its port is disconnected and a new one is opened with a new hello", await until(() => b.ports.length === 2 && hellos(b).length === 2), `ports ${b.ports.length}`);
-  check("what the agent opened is closed, the person's tab is left alone", b.log.removed.includes(mine) && !b.log.removed.includes(theirs) && b.tabs.has(theirs));
+  check("what the agent opened is kept, the person's tab is left alone", !b.log.removed.includes(mine) && b.tabs.has(mine) && !b.log.removed.includes(theirs) && b.tabs.has(theirs));
   console.log(`     (gave up after ${Date.now() - t0} ms at 50x speed: about ${Math.round((Date.now() - t0) * 50 / 1000)} s for real)`);
   check("the old port is never written to again", (() => { try { first.postMessage({}); return false; } catch { return true; } })() && !first.sent.some((m, i) => i > 0 && m.type === "hello"));
 }
@@ -1661,7 +1881,7 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   b.log.removed.length = 0;
   b.port().drop();
   await sleep(20);
-  check("#55: on disconnect only the tab it opened is closed, not the pinned one", b.log.removed.length === 1 && b.log.removed[0] === r.ok.tab && b.tabs.has(pinnedId) && b.tabs.has(person), JSON.stringify(b.log.removed));
+  check("#55: on disconnect nothing is closed: the tab it opened is held, the pinned one is untouched", b.log.removed.length === 0 && b.tabs.has(r.ok.tab) && b.tabs.has(pinnedId) && b.tabs.has(person), JSON.stringify(b.log.removed));
 }
 {
   // a tab that is not pinned but has something in it (a restored one) is not the agent's either, and is left where it is; a blank unpinned
@@ -1676,7 +1896,7 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   b.log.removed.length = 0;
   b.port().drop();
   await sleep(20);
-  check("#55: on disconnect only the tab it opened goes", b.log.removed.length === 1 && b.log.removed[0] === r.ok.tab, JSON.stringify(b.log.removed));
+  check("#55: on disconnect the tab it opened is held and nothing else is touched", b.log.removed.length === 0 && b.tabs.has(r.ok.tab), JSON.stringify(b.log.removed));
 }
 {
   // defence in depth: a tab that comes back pinned is never claimed

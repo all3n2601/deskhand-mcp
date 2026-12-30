@@ -63,6 +63,24 @@ pub fn parse_hello_line(line: &[u8]) -> Option<(&'static str, bool)> {
     Some((name, pings))
 }
 
+/// Whether the extension that sent this `hello` understands `hold` (keeping a tab for a lease instead of closing it). One that
+/// does not is told to `close`, as before.
+pub fn hello_holds(line: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(line).ok().and_then(|h| h.get("hold").and_then(Value::as_u64)).is_some_and(|v| v >= 1)
+}
+
+/// How long the extension keeps the tabs an ended session opened, in seconds (`DESKHAND_TAB_LEASE_SECS`). Unset: 15 minutes.
+/// `0`: closed at once, as before there was a lease. Anything else is held between a minute and a day.
+pub fn tab_lease_secs() -> u64 { tab_lease_from(std::env::var("DESKHAND_TAB_LEASE_SECS").ok().as_deref()) }
+
+fn tab_lease_from(raw: Option<&str>) -> u64 {
+    match raw.map(str::trim) {
+        Some("0") => 0,
+        Some(r) => r.parse::<u64>().map_or(900, |n| n.clamp(60, 86_400)),
+        None => 900,
+    }
+}
+
 /// Error returned when parsing a bridge message line from a native host.
 #[derive(Debug)]
 pub enum BridgeLineError {
@@ -195,6 +213,9 @@ pub struct Tab {
     /// The browser says the tab is still loading a page.
     #[serde(default)]
     pub loading: bool,
+    /// The extension is keeping the tab for a while: an earlier session opened it (`hold`, or the link to the daemon dropped).
+    #[serde(default)]
+    pub held: bool,
 }
 
 impl Tab {
@@ -218,6 +239,8 @@ struct Agent {
 /// One connected browser.
 pub struct Conn {
     pub name: String,
+    /// The extension keeps a tab for a lease when told `hold` (it said so in its `hello`).
+    holds: bool,
     /// Lines for the host go through a queue to a thread that does the (possibly blocking) write, so a host that has
     /// stopped reading never holds a caller, the reader or any lock.
     out: SyncSender<String>,
@@ -403,10 +426,14 @@ impl Conn {
         match owner {
             TabOwner::Created => { mine.adopted.remove(&tab); mine.created.insert(tab); }
             TabOwner::Adopted => if !mine.created.contains(&tab) { mine.adopted.insert(tab); },
+            TabOwner::Held => {} // a listing's word, nobody's claim
         }
     }
 
     /// Forget `tab` for `session` (closed, released, or reverted).
+    /// Whether a tab of an ended session may be kept for a lease rather than closed: the extension understands it, and the lease is not 0.
+    pub fn keeps_tabs(&self) -> bool { self.holds && tab_lease_secs() > 0 }
+
     pub fn forget(&self, session: &str, tab: i64) {
         let mut a = lock(&self.agent);
         if let Some(mine) = a.get_mut(session) {
@@ -905,8 +932,10 @@ impl BrowserBridge {
         done.store(true, Ordering::Relaxed);
         if timed_out.load(Ordering::Relaxed) { return; }
         let Some((name, pings)) = parse_hello_line(&hello_bytes) else { return };
+        let holds = hello_holds(&hello_bytes);
         let conn = Arc::new(Conn {
             name: name.to_string(),
+            holds,
             out: spawn_writer(writer),
             shutdown,
             pending: Mutex::new(HashMap::new()),
@@ -928,7 +957,7 @@ impl BrowserBridge {
         if let Some(old) = old { old.close(); }
         lock(&self.shared.gone).remove(name);
         // `ping: 1` tells the extension the daemon answers its pings, so its watchdog may act on silence
-        conn.send_line(format!("{}\n", json!({"type": "ready", "ping": 1})));
+        conn.send_line(format!("{}\n", json!({"type": "ready", "ping": 1, "tab_lease_s": tab_lease_secs()})));
         if pings {
             let c = Arc::clone(&conn);
             let tick = Duration::from_millis((self.timing.ping_every_ms / 4).clamp(5, 250));
@@ -973,5 +1002,30 @@ mod name_tests {
             let (name, _) = super::parse_hello_line(line.as_bytes()).unwrap();
             assert_eq!(bridge_name(name), Some(hello.1), "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::{hello_holds, tab_lease_from};
+
+    #[test]
+    fn the_lease_is_fifteen_minutes_zero_means_close_at_once_and_the_rest_is_bounded() {
+        assert_eq!(tab_lease_from(None), 900);
+        assert_eq!(tab_lease_from(Some("0")), 0);
+        assert_eq!(tab_lease_from(Some(" 0 ")), 0);
+        assert_eq!(tab_lease_from(Some("5")), 60, "a lease shorter than a minute is a minute");
+        assert_eq!(tab_lease_from(Some("120")), 120);
+        assert_eq!(tab_lease_from(Some("999999999")), 86_400);
+        assert_eq!(tab_lease_from(Some("soon")), 900, "unreadable: the default, not 0 (a typo must not close the tabs)");
+        assert_eq!(tab_lease_from(Some("-1")), 900);
+    }
+
+    #[test]
+    fn an_extension_says_it_can_hold_in_its_hello() {
+        assert!(hello_holds(br#"{"type":"hello","browser":"chrome","hold":1}"#));
+        assert!(!hello_holds(br#"{"type":"hello","browser":"chrome"}"#));
+        assert!(!hello_holds(br#"{"type":"hello","browser":"chrome","hold":0}"#));
+        assert!(!hello_holds(b"not json"));
     }
 }

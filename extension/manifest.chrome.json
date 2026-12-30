@@ -16,6 +16,7 @@
     "scripting",
     "storage",
     "tabs",
+    "tabGroups",
     "debugger",
     "alarms"
   ],

@@ -1071,7 +1071,7 @@ fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, E
             Ok(CapResult::Tabs { tabs: tabs.iter().map(|t| {
                 // a forbidden tab is a number and nothing else: no title, no address, not even the host
                 let ok = conn.sites().allows_url(&t.url);
-                TabInfo { id: t.tab, title: ok.then(|| t.title.clone()), url: ok.then(|| t.url.clone()), active: t.active, owner: conn.owner_of(session, t.tab), loading: ok && t.loading, current: conn.current_tab(session) == Some(t.tab) }
+                TabInfo { id: t.tab, title: ok.then(|| t.title.clone()), url: ok.then(|| t.url.clone()), active: t.active, owner: conn.owner_of(session, t.tab).or(t.held.then_some(TabOwner::Held)), loading: ok && t.loading, current: conn.current_tab(session) == Some(t.tab) }
             }).collect() })
         }
         BrowserOp::OpenTab { url } => {
@@ -1099,7 +1099,8 @@ fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, E
                 conn.notify(json!({"cmd": "release", "tab": tab})); // the extension adopted it before we could judge: undo that
                 return Err(ErrorCode::PolicyBlocked);
             }
-            conn.claim(session, *tab, TabOwner::Adopted);
+            // a tab an earlier session left is the agent's again (and closed with it), not a person's tab taken over
+            conn.claim(session, *tab, if t.held { TabOwner::Created } else { TabOwner::Adopted });
             conn.set_current(session, *tab);
             Ok(CapResult::Tab(TabInfo { id: *tab, title: Some(landed.title), url: Some(landed.url), active: t.active || *show, owner: conn.owner_of(session, *tab), loading: landed.loading, current: false }))
         }
@@ -1124,9 +1125,12 @@ fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, E
         }
         BrowserOp::ReleaseTab { tab } => {
             match conn.owner_of(session, *tab) {
+                // the session is over: what it opened is kept for a lease (its page and half-filled form stay for the next session
+                // to take over) when the extension can and the lease is not 0; otherwise closed
+                Some(TabOwner::Created) if conn.keeps_tabs() => conn.notify(json!({"cmd": "hold", "tab": tab, "lease_s": crate::bridge::tab_lease_secs()})),
                 Some(TabOwner::Created) => conn.notify(json!({"cmd": "close", "tab": tab})),
                 Some(TabOwner::Adopted) => conn.notify(json!({"cmd": "release", "tab": tab})),
-                None => {}
+                Some(TabOwner::Held) | None => {}
             }
             conn.forget(session, *tab);
             Ok(CapResult::Done { summary: format!("let go of tab {tab}"), verified: false })
@@ -1460,8 +1464,10 @@ fn screenshot(conn: &Conn, session: &str, max_side: Option<u32>) -> Result<CapRe
     // the page moved, or somewhere not allowed: the picture is thrown away and the refusal says why
     if !now.is_some_and(|x| x.url == t.url && conn.sites().allows_url(&x.url)) { return Err(ErrorCode::PolicyBlocked); }
     // another session showed one of its tabs in the shared agent window between the capture and this look: not a policy
-    // matter, and the picture cannot be vouched for
-    if !now.is_some_and(Tab::is_showing) { return Err(ErrorCode::Conflict); }
+    // matter, and the picture cannot be vouched for. When the extension put the person's tab back before it answered
+    // (a tab in the person's window, shown only for the picture), the agent's tab is no longer showing by design
+    let restored = r.get("restored").and_then(Value::as_bool).unwrap_or(false);
+    if !restored && !now.is_some_and(Tab::is_showing) { return Err(ErrorCode::Conflict); }
     let png = str_of(&r, "png_b64");
     let dim = |k: &str| r.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
     let (Some(w), Some(h)) = (dim("width"), dim("height")) else { return Err(ErrorCode::Unavailable) };

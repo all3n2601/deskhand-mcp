@@ -111,6 +111,7 @@ export async function createStack(opts) {
     ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"), XDG_DATA_HOME: join(home, ".local/share"),
     DESKHAND_BRIDGE: bridge,
     TMPDIR: tmp, TEMP: tmp, TMP: tmp, // the browser's own scratch folders (Linux: org.chromium.Chromium.*, left behind by a killed browser) go with the work directory
+    DESKHAND_TAB_LEASE_SECS: "0", // tabs go with their session, so no scenario leaves one behind for the next (the tab-lease scenario turns it on)
     DESKHAND_NO_INDICATOR: "1", // the on-screen "an app is being used" pill is a window: a test run shows none (macOS)
   };
   if (isWin) { env.LOCALAPPDATA = join(home, "AppData/Local"); env.APPDATA = join(home, "AppData/Roaming"); for (const d of [env.LOCALAPPDATA, env.APPDATA]) mkdirSync(d, { recursive: true }); }
