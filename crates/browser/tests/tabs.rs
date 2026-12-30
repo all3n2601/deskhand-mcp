@@ -3382,6 +3382,37 @@ fn the_lease_is_fifteen_minutes_unless_the_daemon_is_told_otherwise() {
     if std::env::var_os("DESKHAND_TAB_LEASE_SECS").is_none() { assert_eq!(tab_lease_secs(), 900); }
 }
 
+/// A desktop backend with a note of its own at hand, as Linux without an accessibility bus has after any look at the running apps.
+struct Noted;
+const DESKTOP_NOTE: &str = "the accessibility bus is unavailable";
+impl Platform for Noted {
+    fn tree(&self, _: &str) -> Result<deskhand_core::Node, ErrorCode> { Err(ErrorCode::NotFound) }
+    fn act(&self, _: &str, _: &deskhand_core::Action) -> Result<deskhand_core::Outcome, ErrorCode> { Err(ErrorCode::NotFound) }
+    fn unavailable_detail(&self, _: &str) -> Option<String> { Some(DESKTOP_NOTE.into()) }
+    fn live_source(&self) -> Option<Arc<dyn deskhand_core::LiveSource>> { Some(Arc::new(Noted)) }
+}
+impl deskhand_core::LiveSource for Noted {
+    fn serves(&self, _: &str) -> bool { true }
+    fn tree_view(&self, _: &str, _: bool) -> Result<deskhand_core::Node, ErrorCode> { Err(ErrorCode::NotFound) }
+    fn unavailable_detail(&self, _: &str) -> Option<String> { Some(DESKTOP_NOTE.into()) }
+}
+
+#[test]
+fn why_a_page_refused_is_the_browsers_to_say_whatever_the_desktop_has_noted() {
+    let s = setup("noted", SitePolicy::allow_all());
+    let c = Composite { inner: Noted, browser: s.rig.platform() };
+    let live = c.live_source().unwrap();
+    let refuse = || assert_eq!(s.p.type_secret("Chrome", &secret_for(&["a.test"])).unwrap_err(), ErrorCode::NotFound);
+    refuse();
+    let why = c.unavailable_detail("Chrome").unwrap();
+    assert!(why.contains("browser_open_tab") && !why.contains(DESKTOP_NOTE), "{why}");
+    refuse();
+    let why = live.unavailable_detail("Chrome").unwrap();
+    assert!(why.contains("browser_open_tab") && !why.contains(DESKTOP_NOTE), "{why}");
+    // the browser has nothing to say: the desktop's note is the call's
+    assert_eq!(c.unavailable_detail("TextEdit").as_deref(), Some(DESKTOP_NOTE));
+}
+
 #[test]
 fn a_missing_page_element_under_the_desktop_name_of_an_attached_browser_says_where_the_page_is() {
     let s = setup("composite-alias", SitePolicy::allow_all());

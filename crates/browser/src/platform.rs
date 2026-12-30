@@ -372,7 +372,8 @@ impl deskhand_core::LiveSource for CompositeLive {
     fn unavailable_detail(&self, app: &str) -> Option<String> {
         // only a call that went to the browser leaves a note for it (the bridge writes it as the call fails), and asking forgets it
         let browser = self.browser.unavailable_detail(app).map(|d| running_hint(&self.browser, &self.inner.apps().unwrap_or_default(), app, d));
-        with_page_hint(&self.browser, app, self.inner.unavailable_detail(app).or(browser))
+        // (first: the desktop backend may have one too, from looking at the running apps on the way, and it is not why the page refused)
+        with_page_hint(&self.browser, app, browser.or(self.inner.unavailable_detail(app)))
     }
     fn scope(&self, session: &str) { self.browser.set_session(Some(session)); self.inner.scope(session); }
     fn can_quit(&self, app: &str) -> bool { self.attached(app) || (!self.in_the_gap(app) && self.inner.can_quit(app)) }
@@ -573,7 +574,8 @@ impl<P: Platform> Platform for Composite<P> {
         // Only a call that went to the browser leaves a note for it (the bridge writes it as the call fails); one that went to
         // `inner` leaves none, so asking is harmless, and asking always forgets the note so it cannot outlive its call.
         let browser = self.browser.unavailable_detail(app).map(|d| running_hint(&self.browser, &self.inner.apps().unwrap_or_default(), app, d));
-        with_page_hint(&self.browser, app, self.inner.unavailable_detail(app).or(browser))
+        // (first: the desktop backend may have one too, from looking at the running apps on the way, and it is not why the page refused)
+        with_page_hint(&self.browser, app, browser.or(self.inner.unavailable_detail(app)))
     }
     fn unsupported_detail(&self, action: &Action) -> Option<String> { self.inner.unsupported_detail(action) }
     fn empty_tree_cause(&self, app: &str) -> Option<deskhand_core::EmptyTreeCause> {
