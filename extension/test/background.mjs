@@ -520,6 +520,14 @@ async function ask(b, msg) {
   check("Clean up counts and lets go of a held tab, closing nothing", r.released === 1 && b.tabs.has(t) && b.tabs.get(t).groupId === -1 && !b.log.removed.length, JSON.stringify(r));
 }
 {
+  // Clean up pressed the moment a worker starts: what that worker kept is let go of too, not held over it
+  const b = makeBrowser({ groups: true, orphans: [{ url: "https://left.test/", id: 1 }], session: { ownedTabs: { created: [100], lease_ms: 600000 } } });
+  b.tabs.get(100).groupId = 900;
+  const r = await b.ctx.cleanUp(); // no wait: the restore is still reading the tabs
+  await sleep(30);
+  check("Clean up right after the worker started lets go of what it kept (counted, ungrouped, not held again)", r.released === 1 && b.tabs.get(100).groupId === -1 && !(b.sessionStore.ownedTabs?.held ?? []).length && b.tabs.has(100), JSON.stringify([r, b.sessionStore]));
+}
+{
   // a lease that ended while the worker was stopped is closed when it starts
   const b = makeBrowser({ groups: true, orphans: [{ url: "https://late.test/", id: 1 }], session: { ownedTabs: { created: [], held: [[100, 1]], lease_ms: 600000 } } });
   b.tabs.get(100).groupId = 900;

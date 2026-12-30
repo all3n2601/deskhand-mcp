@@ -188,7 +188,7 @@ function planWindows({ work, useRealHome, home, env }) {
 export function processEnvs(plan, { bridge }) {
   return {
     install: { ...plan.env },
-    daemon: { ...plan.env },
+    daemon: { ...plan.env, DESKHAND_TAB_LEASE_SECS: "0" }, // the tab goes with its session, as the checks here expect (a lease keeps it 15 minutes)
     browser: { ...plan.env, MOZ_HEADLESS: "1", DESKHAND_BRIDGE: bridge },
     mcp: { ...plan.env },
     doctor: { ...plan.env },

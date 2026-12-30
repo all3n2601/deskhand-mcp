@@ -407,6 +407,7 @@ const DEFAULT_LEASE_MS = 15 * 60 * 1000;
 let leaseMs = DEFAULT_LEASE_MS;
 const held = new Map();
 let sweepTimer = null;
+let cleanups = 0; // how many times the person's Clean up has run: what a restore began before one is not held after it
 let reaping = Promise.resolve(); // what was kept before this worker started is read before anything new is written over it
 function rememberOwned() {
   const state = { created: [...created], held: [...held], lease_ms: leaseMs };
@@ -417,6 +418,7 @@ async function restoreHeld() {
   try { was = (await api.storage.session?.get(OWNED_KEY))?.[OWNED_KEY]; } catch (_) { return; }
   if (!was) return;
   if (Number.isFinite(was.lease_ms) && was.lease_ms >= 0) leaseMs = was.lease_ms;
+  const generation = cleanups;
   const now = Date.now();
   const ids = new Map();
   for (const id of Array.isArray(was.created) ? was.created : []) ids.set(id, now + leaseMs); // it was the agent's when the worker stopped
@@ -424,6 +426,8 @@ async function restoreHeld() {
   for (const [id, until] of ids) {
     if (!Number.isInteger(id) || created.has(id) || adopted.has(id)) continue;
     try { await api.tabs.get(id); } catch (_) { continue; } // gone
+    // a command, or the person's Clean up, may have come in while the tab was looked up: it is not held over that
+    if (created.has(id) || adopted.has(id) || released.has(id) || generation !== cleanups) continue;
     held.set(id, leaseMs > 0 ? until : 0);
   }
   rememberOwned();
@@ -744,11 +748,14 @@ void detachAttached();
 // The daemon is not told (that needs a protocol change), so the extension itself refuses it: every command that writes to a released tab or
 // asks for a credential on it answers not_found, as for a closed tab, until a `select` takes the tab over again (`released`, `WRITES`).
 async function cleanUp() {
+  await reaping; // what the worker kept when it was stopped is read first, so that it is let go of too
+  cleanups++;
   const prompting = prompts.size;
   for (const id of [...prompts.keys()]) finishPrompt(id, { cancelled: true });
   const mine = new Set([...created, ...adopted]);
   const kept = [...held.keys()]; // what an earlier session left: let go too
   held.clear();
+  rememberOwned(); // what is kept on disk goes too, or a worker that starts again would hold them again
   scheduleSweep();
   for (const id of [...created, ...kept]) ungroup(id); // left open, the person's from here
   for (const id of mine) { released.add(id); letGo(id); }
