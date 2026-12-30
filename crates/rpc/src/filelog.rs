@@ -388,16 +388,11 @@ pub fn default_audit_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("DESKHAND_AUDIT") {
         return Some(PathBuf::from(p));
     }
-    state_dir().map(|d| d.join("audit.jsonl"))
-}
-
-/// The person's own folder for what deskhand keeps, wherever the audit log was told to go.
-pub fn state_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| {
             std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Local"))
         })?;
-        return Some(dir.join("deskhand"));
+        return Some(dir.join("deskhand").join("audit.jsonl"));
     }
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     let dir = if cfg!(target_os = "macos") {
@@ -405,7 +400,7 @@ pub fn state_dir() -> Option<PathBuf> {
     } else {
         std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/state")).join("deskhand")
     };
-    Some(dir)
+    Some(dir.join("audit.jsonl"))
 }
 
 /// Decide whether an in-memory log ends with a torn `AuditRecord` tail that should be truncated.

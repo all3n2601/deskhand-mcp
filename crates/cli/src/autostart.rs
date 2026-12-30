@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 /// How long a freshly started daemon has to answer.
 const START_WAIT: Duration = Duration::from_secs(15);
 
+/// What the names of the daemon's own settings start with.
+const OWN_SETTINGS: &[&str] = &["DESKHAND_", "OTEL_"];
+
 /// Whether the daemon this server starts is given the environment variable `name`.
 ///
 /// The daemon belongs to every session, so it must not carry the identity of the one that happened to start it. Agent hosts mark each
@@ -32,13 +35,14 @@ const START_WAIT: Duration = Duration::from_secs(15);
 /// other agent lost its daemon, mid-form, with SIGKILL and no word in the log. It is also not the place for a session's API keys.
 /// So it gets a list of what it uses (where things are, the display and accessibility bus, its own settings), not what is left after a
 /// list of known marks: the next host's mark has a name nobody here knows.
+/// Every one of the daemon's own settings (`OWN_SETTINGS`) is kept, and is part of its `fingerprint`.
 fn daemon_keeps(name: &str) -> bool {
     const KEEP: &[&str] = &[
         "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "TZ", "__CF_USER_TEXT_ENCODING",
         "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "DESKTOP_SESSION",
         "RUST_BACKTRACE",
     ];
-    KEEP.contains(&name) || ["LC_", "XDG_", "DESKHAND_", "OTEL_"].iter().any(|p| name.starts_with(p))
+    KEEP.contains(&name) || ["LC_", "XDG_"].iter().chain(OWN_SETTINGS).any(|p| name.starts_with(p))
 }
 
 /// Flags whose value is not a path. Any other flag's value may be one, and a relative path means another file in another folder.
@@ -52,14 +56,14 @@ const NOT_PATHS: &[&str] = &[
 /// What decides a daemon's rules, as a hash: its flags in order, the settings it reads from the environment, and the folder it runs in
 /// when one of them is a relative path. Two that are equal start the same daemon. (`--socket` is left out: both ends know the socket.)
 pub fn fingerprint(flags: &[String]) -> String {
-    let mut env: Vec<(String, String)> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
-        .filter(|(k, _)| k != "DESKHAND_SOCKET" && (k.starts_with("DESKHAND_") || ["HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"].contains(&k.as_str())))
-        .collect();
-    env.sort();
-    fingerprint_of(flags, &env, &std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default())
+    fingerprint_in(flags, std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())), &std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default())
 }
 
-fn fingerprint_of(flags: &[String], env: &[(String, String)], cwd: &str) -> String {
+fn fingerprint_in(flags: &[String], env: impl Iterator<Item = (String, String)>, cwd: &str) -> String {
+    let mut env: Vec<(String, String)> = env
+        .filter(|(k, _)| k != "DESKHAND_SOCKET" && (OWN_SETTINGS.iter().any(|p| k.starts_with(p)) || ["HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"].contains(&k.as_str())))
+        .collect();
+    env.sort();
     let relative = |v: &str| v.split(',').any(|p| !Path::new(p.trim()).is_absolute());
     let in_flags = flags.windows(2).any(|w| w[0].starts_with("--") && !w[1].starts_with("--") && !NOT_PATHS.contains(&w[0].as_str()) && relative(&w[1]));
     let in_env = env.iter().any(|(k, v)| (k.ends_with("_DIR") || k == "DESKHAND_AUDIT" || k == "DESKHAND_BRIDGE") && relative(v));
@@ -238,7 +242,7 @@ mod tests {
     #[test]
     fn a_fingerprint_is_of_the_rules_not_of_how_they_are_spelled_in_one_folder() {
         let f = |flags: &[&str], env: &[(&str, &str)], cwd: &str| {
-            fingerprint_of(&flags.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>(), cwd)
+            fingerprint_in(&flags.iter().map(|s| s.to_string()).collect::<Vec<_>>(), env.iter().map(|(k, v)| (k.to_string(), v.to_string())), cwd)
         };
         // the usual case: agents in different projects with one configuration
         assert_eq!(f(&["--browser-bridge", "--allow", "Google Chrome"], &[], "/a"), f(&["--browser-bridge", "--allow", "Google Chrome"], &[], "/b"));
@@ -248,6 +252,9 @@ mod tests {
         assert_ne!(f(&["--upload-dirs", "/x,up"], &[], "/a"), f(&["--upload-dirs", "/x,up"], &[], "/b"));
         assert_ne!(f(&["--a-flag-of-tomorrow", "p"], &[], "/a"), f(&["--a-flag-of-tomorrow", "p"], &[], "/b"));
         assert_ne!(f(&[], &[("DESKHAND_AUDIT", "log")], "/a"), f(&[], &[("DESKHAND_AUDIT", "log")], "/b"));
+        assert_ne!(f(&[], &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://a")], "/a"), f(&[], &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://b")], "/a"));
+        // what a session leaves in the environment is not a setting, so another session's server still knows the daemon
+        assert_eq!(f(&[], &[("CLAUDE_SESSION", "1"), ("TMPDIR", "/x")], "/a"), f(&[], &[("CLAUDE_SESSION", "2")], "/a"));
         // the same flags, other settings; and flags that only join to the same text
         assert_ne!(f(&[], &[("DESKHAND_AUDIT", "/x")], "/a"), f(&[], &[("DESKHAND_AUDIT", "/y")], "/a"));
         assert_ne!(f(&["--deny", "A", "B"], &[], "/a"), f(&["--deny", "A B"], &[], "/a"));

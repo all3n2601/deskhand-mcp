@@ -131,20 +131,13 @@ fn say_why_when_signalled() {
 #[cfg(not(unix))]
 fn say_why_when_signalled() {}
 
-/// Where the stop of the daemon at `sock` is kept: named after the socket, which is what an agent reaches a daemon by, in the person's own
-/// folder. Not beside the audit log: a daemon started on this socket with another `--audit` has to find it too.
+/// Where the stop of the daemon at `sock` is kept: beside the socket, which is what an agent reaches a daemon by, in a folder `bind` has
+/// checked. Nothing else decides it (no flag, no environment variable), so no other way of starting a daemon there misses it.
 fn stop_file(sock: &std::path::Path) -> PathBuf {
     let dir = sock.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let real = dir.join(sock.file_name().unwrap_or_default());
-    let name = format!("stopped-{}", &deskhand_core::sha256::hex(real.as_os_str().as_encoded_bytes())[..16]);
-    let Some(state) = deskhand_rpc::state_dir() else { return dir.join(name) };
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    if let Err(e) = b.create(&state) { eprintln!("warning: cannot create {}: {e}", state.display()); }
-    state.join(name)
+    let mut name = sock.file_name().unwrap_or_default().to_os_string();
+    name.push(".stopped");
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).join(name)
 }
 
 /// The daemon's flags as `--start-daemon` would be given them after `--`: without the command and `--socket <path>`.

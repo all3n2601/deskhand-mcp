@@ -26,16 +26,11 @@ impl Home {
     fn mcp(&self, extra: &[&str]) -> Mcp {
         let mut c = bin();
         c.args(["mcp", "--daemon", "--socket"]).arg(&self.sock).args(["--start-daemon", "--", "--fake", "--audit"]).arg(&self.audit).args(extra);
-        c.env("DESKHAND_AUDIT", &self.audit).env("DESKHAND_NO_INDICATOR", "1").env("HOME", &self.dir).env_remove("XDG_STATE_HOME");
+        c.env("DESKHAND_AUDIT", &self.audit).env("DESKHAND_NO_INDICATOR", "1");
         Mcp::spawn(c)
     }
     /// Where the person's stop of the daemon on this socket is kept.
-    fn stop_file(&self) -> PathBuf {
-        let real = std::fs::canonicalize(&self.dir).unwrap().join("d.sock");
-        let state = self.dir.join(if cfg!(target_os = "macos") { "Library/Application Support/deskhand" } else { ".local/state/deskhand" });
-        std::fs::create_dir_all(&state).unwrap();
-        state.join(format!("stopped-{}", &deskhand_core::sha256::hex(real.to_str().unwrap().as_bytes())[..16]))
-    }
+    fn stop_file(&self) -> PathBuf { self.dir.join("d.sock.stopped") }
     fn log(&self) -> String { std::fs::read_to_string(self.dir.join("daemon.log")).unwrap_or_default() }
 }
 
@@ -326,10 +321,10 @@ fn a_stop_by_the_person_outlives_the_daemon_and_only_a_resume_lifts_it() {
 
 /// Another audit log is not a way round a stop: it belongs to the socket.
 #[test]
-fn a_stop_holds_for_a_daemon_started_on_the_socket_with_another_audit_log() {
+fn a_stop_holds_for_a_daemon_started_on_the_socket_with_another_audit_log_and_home() {
     let h = Home::new();
     std::fs::write(h.stop_file(), "").unwrap();
-    let mut d = bin().args(["daemon", "--fake", "--socket"]).arg(&h.sock).arg("--audit").arg(h.dir.join("other.jsonl")).env("HOME", &h.dir).env_remove("XDG_STATE_HOME").stderr(Stdio::piped()).spawn().unwrap();
+    let mut d = bin().args(["daemon", "--fake", "--socket"]).arg(&h.sock).arg("--audit").arg(h.dir.join("other.jsonl")).env("HOME", &h.dir).stderr(Stdio::piped()).spawn().unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1));
     let _ = d.kill();
     let mut said = String::new();
