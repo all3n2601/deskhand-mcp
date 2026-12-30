@@ -1035,3 +1035,49 @@ Calculator and TextEdit, opened with `open -g`, driven through `deskhand mcp --s
 | minimized, restored, hidden, shown again | a different sum in each | 72, 42, 63, 32, all right |
 
 Not tried here: another Space and a second display with real apps, Safari, an Electron app.
+
+## Browser tabs under window states and link loss, macOS, 30 December 2026
+
+Chrome for Testing 160.0.8195.19 with throwaway profiles and an own daemon, socket and audit log, on macOS 27.3. "Before" is 0.13.6 (`6a313be`) driven by the same scenarios. In each window state: open tab, navigate, read, read_tree, press, fill, select option, press key, screenshot, form snapshot, `wait_for_selector` (met and timed out), content drawn in `requestAnimationFrame` ("frame"), content drawn by an `IntersectionObserver` ("lazy").
+
+`cargo build -p deskhand-cli && node extension/test/e2e/run.mjs --headed --only window-states` (29 of 29; with `DESKHAND_E2E_DEBUGGER=1`, the debugger switch on for the whole matrix, 29 of 29). It opens windows, in the background. "Said" means that it cannot be done in that state and the answer says so.
+
+| State | Before | After, debugger off | After, debugger on |
+| --- | --- | --- | --- |
+| tab in the background | frame and lazy never came | all work | all work |
+| tab in front; torn off into its own window | all work | all work | all work |
+| window minimized (tab behind, tab in front, during a call) | no screenshot, frame or lazy | screenshot, frame and lazy: said; the rest works | all work |
+| covered by another app | frame and lazy never came | screenshot, frame and lazy: said; the rest works | all work |
+| app hidden | no screenshot, frame or lazy | screenshot: said; the rest works | all work |
+| fullscreen, another Space in front | frame and lazy never came | all work | all work |
+| hidden past the browser's grace | no screenshot, frame or lazy | all work | all work |
+| the person switches tabs | no screenshot, frame or lazy | frame and lazy: said; the rest works | all work |
+| moved to another window, out of the group, group collapsed, tabs dragged, several windows | no screenshot, frame or lazy | all work | all work |
+| discarded | nearly nothing worked | all work (loaded again; what was typed is gone) | all work |
+| frozen, crashed | nearly nothing worked; the person's page was read instead | all work | all work |
+| the person closes the window | the person's page was read instead | said; a new tab works | the same |
+| no window open | `unavailable` | said after 14 s; works once there is a window | the same |
+| only an incognito window | not run | a tab opens in a new ordinary window | the same |
+| `target=_blank` | not run | the new tab is the agent's | the same |
+| popup by `window.open` | not run | the browser blocks it | the browser blocks it |
+| `alert`, `beforeunload` | not run | nothing hangs | the dialog is named at once and can be answered |
+| browser quit and started again (lease on, last session restored) | not run | the tab is the agent's again; a call made meanwhile waited 1 s | not run with the lease on |
+
+`node extension/test/e2e/run.mjs --only link-loss` (15 of 15; the whole headless suite 130 of 130). First call afterwards:
+
+| Link loss | Before | After |
+| --- | --- | --- |
+| native host killed (then read, tab list, select, press) | `unavailable` or `not_found` in about 0.1 s | works after 0.05 to 0.5 s, a press runs once |
+| native host killed five times in a row | `unavailable` | works after 0.15 s |
+| daemon killed mid-form; away for 20 s; ended by SIGTERM | `not_found` in about 0.1 s | same tab, text still there, after 0.6 s; 0.2 s; 3.9 s |
+| service worker stopped | `unavailable` | works after 5.5 s |
+| extension reloaded | aimed at the person's page (`policy_blocked`) | works after 0.06 s |
+| everything stopped for 50 s (SIGSTOP) | aimed at the person's page (`policy_blocked`) | works after 0.06 s |
+| two agents, daemon killed | the tab was not given back | each its own, and neither can take the other's |
+| a new client process | not run | given nothing; the kept tab is taken over by choosing it |
+
+Firefox 162.0.2 (a downloaded copy, throwaway profile, headless): `node extension/test/firefox.mjs <binary>`, 29 of 29.
+
+Mutation checks (the rule broken, a test seen to fail, the rule put back): the owner of a tab ignored by the daemon; one hash for every client; the 120 s reserve removed, and kept for a session seen to end; the ping before a call removed; `replaced` not sent; the owner ignored in the extension's `reclaim`; a tab restored from disk whatever its address; a child tab adopted whatever its address; the retry reset always, and never; the extra alarms never set, and never cleared.
+
+Not run: a real sleep of the machine (only the 50 s stop above and a fake clock), Memory Saver itself (`tabs.discard` and a freeze over DevTools instead), Chrome and Edge as people have them, headed windows on Windows and Linux, window states in Firefox. `gates-live.mjs` (12 of 14) and `viewer.mjs` fail in the same way on 0.13.6.

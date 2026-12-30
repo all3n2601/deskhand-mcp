@@ -217,17 +217,35 @@ export async function run(c) {
     });
   }
   // ---- the browser is quit and started again ----
-  await special("the browser is quit and started again", async (s, e) => {
-    await c.quitBrowser();
-    const during = tool("browser_tabs", {}, 60_000);
-    await delay(500);
-    await c.startBrowser(["--restore-last-session"]);
-    const r = await during;
-    assert(!r.error, () => `a call made while the browser was coming back: ${r.text.slice(0, 260)} (${r.ms} ms)`);
-    assert((await c.waitUp()) !== null, "the extension never attached again");
-    const again = (await tool("browser_tabs")).text.split("\n").find((l) => l.includes(s.url)) ?? "(the tab was not restored)";
-    await openWorks(e);
-    return `the tab after the restart: ${again}; the call waited ${r.ms} ms`;
+  // with the lease a person has: this harness runs without one (no scenario leaves a tab behind), and then nothing is kept
+  await special("the browser is quit and started again", async (_s, e) => {
+    c.env.DESKHAND_TAB_LEASE_SECS = "900";
+    await c.killDaemon("SIGKILL"); await c.startDaemon();
+    assert((await c.waitUp()) !== null, "the extension never attached to the new daemon");
+    try {
+      const url = c.url("/e2e/states.html?kept=1");
+      assert(!(await tool("browser_open_tab", { url })).error, "setup open_tab");
+      await delay(1000); // what is written to disk is written a moment later
+      await c.quitBrowser();
+      const during = tool("browser_tabs", {}, 60_000);
+      await delay(500);
+      await c.startBrowser(["--restore-last-session"]);
+      const r = await during;
+      assert(!r.error, () => `a call made while the browser was coming back: ${r.text.slice(0, 260)} (${r.ms} ms)`);
+      assert((await c.waitUp()) !== null, "the extension never attached again");
+      // the browser opens its last pages a moment after the extension starts, which looks for them again after 1.5 and 4 s
+      const look = async () => (await tool("browser_tabs")).text.split("\n").find((l) => l.includes(url));
+      const back = await until(async () => /yours: you opened it/.test((await look()) ?? ""), 9000);
+      const again = (await look()) ?? "(the tab was not restored)";
+      assert(back, `the tab is not the agent's again: ${again}`);
+      const page = await tool("browser_read");
+      assert(page.text.includes(url), `the agent goes on in another page: ${page.text.slice(0, 200)}`);
+      await openWorks(e);
+      return `the tab after the restart: ${again}; the call waited ${r.ms} ms`;
+    } finally {
+      c.env.DESKHAND_TAB_LEASE_SECS = "0";
+      await c.killDaemon("SIGKILL"); await c.startDaemon(); await c.waitUp();
+    }
   });
 
   writeFileSync(join(c.artifacts, "matrix.json"), JSON.stringify(matrix, null, 1));
