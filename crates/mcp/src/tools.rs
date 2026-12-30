@@ -2531,3 +2531,26 @@ mod window_wait_tests {
         assert_eq!(window_wait_seconds(u64::MAX), 30.0);
     }
 }
+
+#[cfg(test)]
+mod lost_daemon_tests {
+    use super::*;
+    use deskhand_core::{Engine, FakePlatform, Policy};
+
+    fn page(labels: &[&str]) -> Node {
+        let mut t = Node::new("", "AXApplication").with_children(labels.iter().map(|l| Node::new("", "AXPopUpButton").with_title(*l)).collect());
+        t.assign_ids();
+        t
+    }
+
+    /// The daemon goes away in the middle of a call, and the read the call's position is one in goes with it (`RefTable::forget`): the
+    /// position is not then taken for one in the page as it is now, where another control may stand.
+    #[test]
+    fn a_position_whose_read_was_lost_with_the_daemon_is_not_one_in_the_new_page() {
+        let mut b = crate::Local(Engine::new(FakePlatform::with_tree("Chrome", page(&["Shade", "Color"])), Policy::deny(vec![])));
+        b.refs().note_read("Chrome", false, &page(&["Color"]));
+        assert_eq!(where_now(&mut b, "Chrome", "0").unwrap().0, "1", "with the read: found again where it is now");
+        b.refs().forget();
+        assert_eq!(where_now(&mut b, "Chrome", "0").unwrap_err(), ErrorCode::NotFound);
+    }
+}
