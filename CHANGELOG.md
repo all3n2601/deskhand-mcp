@@ -8,6 +8,8 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+## [0.13.7] - 2026-12-30
+
 - **The daemon outlives the session that started it, also in T3 Code.** T3 Code ends a session by killing every process whose *environment* carries the session's marker, so a daemon that inherited it died with the session however it was detached (the fix of 0.13.6 was not enough). The daemon is now started with a short list of variables (home, user, path, language, display, `DESKHAND_*`, `OTEL_*`) and none of the session's. A secret or setting the daemon used to pick up from another variable of the session has to come from a flag or the policy file.
 - **A daemon that dies is started again.** A server run with `--start-daemon` only started one when it began; if the daemon died later, every call answered `unavailable` for the rest of the session. The next call now starts it again, once however many servers lost it, with the same flags. A server that had attached to a daemon with *other* flags or `DESKHAND_*` / `OTEL_*` settings (or a relative path from another folder) does not replace it: that could swap stricter rules for looser ones.
 - **A read the daemon went away under is asked again, an action is not** (it may have happened). Element names from before the restart are dropped and answer as stale instead of pointing somewhere else.
@@ -423,7 +425,8 @@ First release of Deskhand as its own project: published to npm as [`deskhand-mcp
 - **"Chrome's native host is not connected" while a host was still alive.** Chrome's extension opens one native host per registered name, and the bridge remembered only the newest connection, so dropping it reported no host even if the older one was connected. The bridge now tracks every live host and fails only the calls that were waiting on the one that dropped.
 - **A native host that hung before running.** A host Chrome launched from a binary under `~/Desktop`, `~/Documents` or `~/Downloads` could block in macOS's protected-folder check before `main`. `install-native-host` now copies the binary to `~/Library/Application Support/deskhand/deskhand` and the wrappers run the copy.
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.6...HEAD
+[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.7...HEAD
+[0.13.7]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.7
 [0.13.6]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.6
 [0.13.5]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.5
 [0.13.4]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.4
