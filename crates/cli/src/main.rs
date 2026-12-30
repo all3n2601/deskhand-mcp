@@ -177,7 +177,7 @@ fn run_daemon<P: Platform + Send + 'static>(platform: P, cli: &Cli) -> Result<()
     let defaults = AuditOptions::default();
     let log = FileLog::open_with(&log_path, AuditOptions { max_bytes: cli.audit_max_bytes.unwrap_or(defaults.max_bytes), keep: cli.audit_keep.unwrap_or(defaults.keep) })?;
     let listener = bind(&path).map_err(|e| format!("cannot start daemon: {e}"))?;
-    eprintln!("deskhand daemon listening on {} (audit log: {})", path.display(), log_path.display());
+    eprintln!("deskhand daemon listening on {} (audit log: {}; daemon pid {})", path.display(), log_path.display(), std::process::id());
     if cli.policy_has_ask() && !cli.approver_prompt && !cli.approver_notify {
         // a closed stderr (a supervisor that stopped reading) must not take the daemon down with a failed print
         let _ = std::io::Write::write_all(&mut std::io::stderr(), b"approvals: ask rules are on. Anything they hold waits for a person: run `deskhand approvals --watch --daemon` (or an approval app); with nobody connected it is refused (approval_denied)\n");

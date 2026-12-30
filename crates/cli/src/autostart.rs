@@ -24,18 +24,44 @@ use std::time::{Duration, Instant};
 /// How long a freshly started daemon has to answer.
 const START_WAIT: Duration = Duration::from_secs(15);
 
+/// Whether the daemon this server starts is given the environment variable `name`.
+///
+/// The daemon belongs to every session, so it must not carry the identity of the one that happened to start it. Agent hosts mark each
+/// process of a session through its environment and, when the session ends, kill whatever still carries the mark (T3 Code reads it back
+/// with `ps -E`, Linux hosts from `/proc/<pid>/environ`): neither a session of its own nor a second fork hides from that, and every
+/// other agent lost its daemon, mid-form, with SIGKILL and no word in the log. It is also not the place for a session's API keys.
+/// So it gets a list of what it uses (where things are, the display and accessibility bus, its own settings), not what is left after a
+/// list of known marks: the next host's mark has a name nobody here knows.
+fn daemon_keeps(name: &str) -> bool {
+    const KEEP: &[&str] = &[
+        "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "TZ", "__CF_USER_TEXT_ENCODING",
+        "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "DESKTOP_SESSION",
+        "RUST_BACKTRACE",
+    ];
+    KEEP.contains(&name) || ["LC_", "XDG_", "DESKHAND_", "OTEL_"].iter().any(|p| name.starts_with(p))
+}
+
 /// Connect to the daemon at `sock`; with `--start-daemon`, start one first if nothing is listening there.
 pub fn connect_or_start(cli: &Cli, sock: &Path) -> Result<Client, String> {
     if let Ok(c) = Client::connect_named(sock, "mcp") {
         if !cli.daemon_args.is_empty() {
             eprintln!("note: a daemon is already running at {}: the flags after `--` apply only to a daemon this server starts, so it keeps the rules it was started with", sock.display());
         }
-        return Ok(c);
+        return Ok(restarting(c, cli, sock));
     }
     if !cli.start_daemon {
         return Err(unreachable(sock, "mcp"));
     }
-    start(cli, sock)
+    start(cli, sock).map(|c| restarting(c, cli, sock))
+}
+
+/// With `--start-daemon`, a daemon that ends while this server runs is started again by the next call that finds it gone, exactly as
+/// it would have been at the start (same lock, same flags). Without this the server stayed attached to nothing: every call answered
+/// `unavailable` until some other session happened to start a daemon.
+fn restarting(c: Client, cli: &Cli, sock: &Path) -> Client {
+    if !cli.start_daemon { return c; }
+    let (cli, sock) = (cli.clone(), sock.to_path_buf());
+    c.on_daemon_gone(move || start(&cli, &sock).map_err(|e| eprintln!("the daemon is gone and could not be started again: {e}")).ok())
 }
 
 fn unreachable(sock: &Path, name: &str) -> String {
@@ -100,6 +126,7 @@ fn start(cli: &Cli, sock: &Path) -> Result<Client, String> {
     cmd.arg("daemon");
     if let Some(s) = &cli.socket { cmd.arg("--socket").arg(s); }
     cmd.args(&cli.daemon_args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    cmd.env_clear().envs(std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(daemon_keeps)));
     // Detached twice over. Its own session: a signal to this server's group (a client that closes, a terminal that hangs up) does not
     // reach it. And a second fork, so that it is nobody's child: launchd (pid 1) adopts it at once. A client that ends a session by
     // killing everything that descends from the session's process (found by parent pid) then cannot find the daemon, which was

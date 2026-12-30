@@ -64,6 +64,8 @@ pub struct Client {
     held_windows: std::collections::HashMap<String, HashSet<String>>,
     /// How to open the session again if the daemon goes away (set once the first connection works).
     target: Option<Target>,
+    /// How to get a daemon back when a reconnect finds nobody listening (`on_daemon_gone`).
+    revive: Option<Revive>,
     /// The connection died: the next call opens a new one first.
     broken: bool,
     /// Set by a reconnect. The new session has read nothing, so the engine has no earlier read to check
@@ -85,6 +87,9 @@ pub struct Client {
     /// R7.6: the last failed call was refused because the person took the app or window back (`error.data.holder` = `person`).
     last_person: bool,
 }
+
+/// Starts a daemon in place of one that is gone and connects to it; `None` when it could not.
+type Revive = Box<dyn Fn() -> Option<Client> + Send>;
 
 #[derive(Clone)]
 struct Target { path: PathBuf, name: String, allow: Option<Vec<String>>, deny: Vec<String> }
@@ -108,6 +113,13 @@ impl Client {
     /// are not the ones it has been building up.
     pub fn without_reconnect(mut self) -> Self {
         self.target = None;
+        self
+    }
+
+    /// When a reconnect finds no daemon, call `f` to start one and use the connection it gives. Only for a client that opened a plain
+    /// named session (`connect_named`): `f`'s session takes the place of this one's.
+    pub fn on_daemon_gone(mut self, f: impl Fn() -> Option<Client> + Send + 'static) -> Self {
+        self.revive = Some(Box::new(f));
         self
     }
 
@@ -152,7 +164,7 @@ impl Client {
                 }
             }
         });
-        let mut c = Self { writer, responses, events, next_id: 1, held: HashSet::new(), held_windows: Default::default(), target: None, broken: false, reconnected: false, refs: Default::default(), read_since_reconnect: HashSet::new(), last_detail: None, last_approval: None, approval_id: None, session: None, last_person: false };
+        let mut c = Self { writer, responses, events, next_id: 1, held: HashSet::new(), held_windows: Default::default(), target: None, revive: None, broken: false, reconnected: false, refs: Default::default(), read_since_reconnect: HashSet::new(), last_detail: None, last_approval: None, approval_id: None, session: None, last_person: false };
         c.call("hello", json!({"protocol_version": PROTOCOL_VERSION}))?;
         // the client's own pid goes with the session so a quit never takes the app that runs this process (zoom and quit_app)
         if session {
@@ -291,7 +303,10 @@ impl Client {
     /// (the first action takes them again); subscriptions are not carried over.
     fn reconnect(&mut self) -> Result<(), ErrorCode> {
         let Some(t) = self.target.clone() else { return Err(ErrorCode::Unavailable) };
-        let mut fresh = Self::open(&t.path, &t.name, t.allow.as_deref(), &t.deny)?;
+        let mut fresh = match Self::open(&t.path, &t.name, t.allow.as_deref(), &t.deny) {
+            Ok(c) => c,
+            Err(e) => self.revive.as_ref().and_then(|f| f()).ok_or(e)?,
+        };
         // swap the connections: `fresh` now holds the dead one, and dropping it shuts that socket down
         std::mem::swap(&mut self.writer, &mut fresh.writer);
         std::mem::swap(&mut self.responses, &mut fresh.responses);

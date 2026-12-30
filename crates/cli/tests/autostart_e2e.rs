@@ -208,3 +208,64 @@ fn a_daemon_that_is_signalled_says_so_in_its_log_and_the_next_start_keeps_the_ol
     let log = h.log();
     assert!(log.contains("stopped by SIGTERM") && log.matches("--- started by deskhand mcp").count() == 2, "both starts are in it: {log}");
 }
+
+fn started_pid(log: &str) -> Vec<String> {
+    log.match_indices("daemon pid ").map(|(i, m)| log[i + m.len()..].chars().take_while(char::is_ascii_digit).collect()).collect()
+}
+
+/// An agent host ends a session by killing every process that carries the session's mark in its environment, wherever it was forked to.
+#[test]
+fn the_daemon_does_not_carry_the_environment_of_the_session_that_started_it() {
+    let h = Home::new();
+    let mut c = bin();
+    c.args(["mcp", "--daemon", "--socket"]).arg(&h.sock).args(["--start-daemon", "--", "--fake", "--audit"]).arg(&h.audit);
+    c.env("DESKHAND_AUDIT", &h.audit).env("DESKHAND_NO_INDICATOR", "1");
+    c.env("CLAUDE_CODE_SESSION_ID", "mark-one").env("T3CODE_THREAD_ID", "mark-two").env("A_HOST_NOBODY_KNOWS", "mark-three").env("ANTHROPIC_API_KEY", "mark-four");
+    let mut m = Mcp::spawn(c);
+    assert_eq!(m.handshake(), Some(60));
+    let (ok, err) = m.finish();
+    assert!(ok, "{err}");
+    let pid: String = err.split("(pid ").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect();
+    let env = if cfg!(target_os = "linux") {
+        String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/environ")).unwrap()).replace('\0', " ")
+    } else {
+        String::from_utf8_lossy(&Command::new("ps").args(["-E", "-ww", "-o", "command=", "-p", &pid]).output().unwrap().stdout).into_owned()
+    };
+    assert!(env.contains("DESKHAND_NO_INDICATOR=1") && env.contains("HOME="), "the environment can be read, and what the daemon uses is there: {env}");
+    assert!(!env.contains("mark-"), "nothing of the session is: {env}");
+}
+
+#[test]
+fn a_daemon_killed_under_a_running_server_is_started_again_by_the_next_call() {
+    let h = Home::new();
+    let mut m = h.mcp(&[]);
+    assert_eq!(m.handshake(), Some(60));
+    let read = |m: &mut Mcp| m.request("tools/call", json!({"name": "read_tree", "arguments": {"app": "TextEdit"}})).unwrap();
+    assert_ne!(read(&mut m)["result"]["isError"], true);
+    for round in 1..=3 {
+        let pid = started_pid(&h.log()).pop().unwrap();
+        assert!(Command::new("kill").args(["-KILL", &pid]).status().unwrap().success());
+        while Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success() { std::thread::sleep(std::time::Duration::from_millis(10)); }
+        let r = read(&mut m);
+        assert_ne!(r["result"]["isError"], true, "round {round}: the call that found it gone is answered by a new one: {r}");
+        assert_eq!(started_pid(&h.log()).len(), round + 1, "one start a round: {}", h.log());
+    }
+    let (ok, err) = m.finish();
+    assert!(ok, "{err}");
+}
+
+#[test]
+fn several_servers_that_lose_the_daemon_at_once_start_one() {
+    let h = Home::new();
+    let mut servers: Vec<Mcp> = (0..4).map(|_| h.mcp(&[])).collect();
+    for m in servers.iter_mut() { assert_eq!(m.handshake(), Some(60)); }
+    let pid = started_pid(&h.log()).pop().unwrap();
+    assert!(Command::new("kill").args(["-KILL", &pid]).status().unwrap().success());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let threads: Vec<_> = servers.into_iter().map(|mut m| std::thread::spawn(move || {
+        let r = m.request("tools/call", json!({"name": "read_tree", "arguments": {"app": "TextEdit"}})).unwrap();
+        (r["result"]["isError"] != true, m.finish())
+    })).collect();
+    for t in threads { let (answered, (ok, err)) = t.join().unwrap(); assert!(answered && ok, "{err}"); }
+    assert_eq!(started_pid(&h.log()).len(), 2, "the first start and one restart: {}", h.log());
+}
