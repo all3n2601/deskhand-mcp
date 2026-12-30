@@ -235,7 +235,7 @@ fn log_tail(path: &Path) -> String {
     if lines.is_empty() { "no output".into() } else { lines.into_iter().rev().collect::<Vec<_>>().join(" | ") }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

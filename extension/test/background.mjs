@@ -609,6 +609,10 @@ async function ask(b, msg) {
   check("the answer to the click names it, and not the address", r.ok?.opened === child && r.ok.opens === undefined, JSON.stringify(r));
   const second = open(link); await sleep(40);
   check("one click, one tab: a second at the same address is the person's", !(await isAgents(second)));
+  // the person's tab may still be waiting for its address when the agent clicks a link to the same one: it was there before the click
+  const waiting = open(link); await sleep(4);
+  r = await ask(b, { cmd: "click", tab: t, el: "1" }); await sleep(40);
+  check("a tab made before the click is the person's, even when it is still being looked at", !(await isAgents(waiting)) && r.ok?.opened === undefined, JSON.stringify(r));
   p = ask(b, { cmd: "click", tab: t, el: "1" });
   const strangers = [open("https://elsewhere.test/", { openerTabId: t }), open("chrome://newtab/", { openerTabId: t }), open(link, { pinned: true })];
   r = await p; await sleep(40);

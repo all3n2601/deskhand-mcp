@@ -730,18 +730,19 @@ async function waitDrawn(msg) {
 const CHILD_MS = 5000;
 const CHILD_LOOKS = 20, CHILD_LOOK_MS = 50; // a new tab has no address yet when the browser announces it
 const lastInput = new Map(); // tab -> when the agent last sent it input
-const opening = new Map();   // tab -> { url, t }: what it is about to open
+const opening = new Map();   // tab -> { url, t, since }: what it is about to open, and when it was sent the input that does
 const childOf = new Map();   // tab -> { t, child }: the last tab it opened
 const showingIn = new Map(); // window -> the tab showing in it, to put back
 const recently = (id) => created.has(id) && owners.has(id) && Date.now() - (lastInput.get(id) ?? 0) <= CHILD_MS;
-function expectChild(id, url) { if (isWeb(url) && recently(id)) opening.set(id, { url, t: Date.now() }); }
-async function openedBy(id) {
+function expectChild(id, url) { if (isWeb(url) && recently(id)) opening.set(id, { url, t: Date.now(), since: lastInput.get(id) }); }
+async function openedBy(id, made) {
   for (let i = 0; i < CHILD_LOOKS; i++) {
     if (![...lastInput.keys()].some(recently)) return null; // the agent did nothing lately: not its doing
     const t = await api.tabs.get(id).catch(() => null);
     if (!t) return null;
     for (const [from, o] of opening) {
       if (!recently(from) || Date.now() - o.t > CHILD_MS) { opening.delete(from); continue; }
+      if (made < o.since) continue; // it was there before the input: the person's
       if (t.pendingUrl === o.url || t.url === o.url) { opening.delete(from); return from; }
     }
     await afterMs(CHILD_LOOK_MS);
@@ -750,8 +751,9 @@ async function openedBy(id) {
 }
 async function adoptChild(t) {
   if (t.pinned || created.has(t.id)) return;
+  const made = Date.now();
   const before = showingIn.get(t.windowId); // now: the browser says next that the new tab is showing
-  const from = await openedBy(t.id);
+  const from = await openedBy(t.id, made);
   if (from === null || created.has(t.id) || adopted.has(t.id)) return;
   owners.set(t.id, owners.get(from));
   created.add(t.id);
@@ -765,10 +767,11 @@ async function adoptChild(t) {
   childOf.set(from, { t: Date.now(), child: t.id });
   await attach(t.id);
 }
+const expects = (id, sentAt) => (opening.get(id)?.t ?? 0) >= sentAt; // not one an earlier click still waits for
 // After a click: the tab it opened, once the browser has made it. Not waited for when nothing says that one is coming.
 async function childAfter(id, sentAt) {
   const got = () => { const c = childOf.get(id); return c && c.t >= sentAt && created.has(c.child) ? c.child : null; };
-  for (let i = 0; i < CHILD_LOOKS && got() === null && (opening.has(id) || i < 2); i++) await afterMs(CHILD_LOOK_MS);
+  for (let i = 0; i < CHILD_LOOKS && got() === null && (expects(id, sentAt) || i < 2); i++) await afterMs(CHILD_LOOK_MS);
   return got();
 }
 api.tabs.onCreated?.addListener((t) => { adoptChild(t).catch(() => {}); });
@@ -1911,7 +1914,7 @@ async function onCommand(msg, from = port) {
         const opens = r.ok.opens;
         delete r.ok.opens; // for this worker only: an address nobody has judged
         if (typeof opens === "string") expectChild(msg.tab, opens);
-        if (typeof opens === "string" || opening.has(msg.tab)) { const child = await childAfter(msg.tab, sentAt); if (child !== null) r.ok.opened = child; }
+        if (typeof opens === "string" || expects(msg.tab, sentAt)) { const child = await childAfter(msg.tab, sentAt); if (child !== null) r.ok.opened = child; }
       }
       // a click, key, text, value or append during which a dialog (alert, confirm, prompt) opened: most likely its own handler's, so it took effect,
       // the page is held behind the dialog, and nothing could be read back. Not a refusal; the answer says so, and that it is not known (below)
