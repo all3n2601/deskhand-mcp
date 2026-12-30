@@ -84,8 +84,17 @@ fn start(cli: &Cli, sock: &Path) -> Result<Client, String> {
     if let Ok(c) = Client::connect_named(sock, "mcp") { return Ok(c); }
 
     let log_path = dir.join("daemon.log");
-    let log = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&log_path)
-        .map_err(|e| format!("cannot open {}: {e}", log_path.display()))?;
+    // appended to, not overwritten: the log of the daemon that just ended is what says why it did. Kept to a megabyte, then started again.
+    let big = std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 1 << 20);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    if big { opts.write(true).truncate(true); } else { opts.append(true); }
+    let mut log = opts.open(&log_path).map_err(|e| format!("cannot open {}: {e}", log_path.display()))?;
+    {
+        use std::io::Write;
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let _ = writeln!(log, "--- started by deskhand mcp (pid {}) at unix time {at}", std::process::id());
+    }
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this program to start the daemon with: {e}"))?;
     let mut cmd = Command::new(&exe);
     cmd.arg("daemon");

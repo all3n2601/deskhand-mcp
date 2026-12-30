@@ -107,6 +107,30 @@ fn run_shadow_report(path: &std::path::Path) -> Result<(), String> {
 }
 // ---- end shadow policy ----
 
+/// A daemon that is ended by a signal says which one, on its log, before it goes: it used to vanish with nothing written, and a log
+/// that stops at "listening" cannot tell a kill from a crash from a clean exit. (SIGKILL cannot be caught: a log with no line after
+/// the last start is that, or a crash.) Only async-signal-safe calls in the handler: one write and `_exit`.
+#[cfg(unix)]
+fn say_why_when_signalled() {
+    extern "C" fn on(sig: libc::c_int) {
+        let msg: &[u8] = match sig {
+            libc::SIGTERM => b"daemon: stopped by SIGTERM (something asked it to end)\n",
+            libc::SIGHUP => b"daemon: stopped by SIGHUP (its terminal or session hung up)\n",
+            libc::SIGINT => b"daemon: stopped by SIGINT (Ctrl-C)\n",
+            libc::SIGQUIT => b"daemon: stopped by SIGQUIT\n",
+            _ => b"daemon: stopped by a signal\n",
+        };
+        // SAFETY: write and _exit are async-signal-safe
+        unsafe { libc::write(2, msg.as_ptr().cast(), msg.len()); libc::_exit(128 + sig); }
+    }
+    for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+        // SAFETY: the handler is an extern "C" fn that does nothing but the two calls above
+        unsafe { libc::signal(sig, on as *const () as libc::sighandler_t); }
+    }
+}
+#[cfg(not(unix))]
+fn say_why_when_signalled() {}
+
 fn run_daemon<P: Platform + Send + 'static>(platform: P, cli: &Cli) -> Result<(), String> {
     // ---- r4.2 approvals, prompt mode: the daemon asks the person itself, and denies the app that shows the dialog to every session
     let patched;
@@ -631,6 +655,7 @@ fn main() -> ExitCode {
     }
 
     if cli.command == Command::Daemon {
+        say_why_when_signalled();
         let r = if cli.fake { run_daemon(FakePlatform::new("TextEdit"), &cli) } else { run_daemon(desktop(), &cli) };
         return match r {
             Ok(()) => ExitCode::SUCCESS,
