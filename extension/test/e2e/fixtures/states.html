@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>states fixture</title></head>
+<body>
+  <!-- The page of the window-state matrix: one of each control the tools act on, and parts that a page draws only when it thinks it is
+       seen (IntersectionObserver, requestAnimationFrame) or a little later (a timer). -->
+  <h1>States</h1>
+  <form onsubmit="return false">
+    <label>Full name <input id="name"></label>
+    <label>Color <select id="color"><option value="">Pick</option><option value="r">Red</option><option value="g">Green</option></select></label>
+    <button type="button" id="count">Count up</button> <output id="n">0</output>
+  </form>
+  <a id="blank" href="/e2e/blank.html?child=1" target="_blank">Open child</a>
+  <button type="button" id="pop">Pop out</button>
+  <button type="button" id="alerter">Show alert</button>
+  <p id="key"></p><div id="slot"></div>
+  <div style="height:1500px"></div><div id="io" style="min-height:10px"></div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    $("count").onclick = () => { $("n").textContent = String(Number($("n").textContent) + 1); };
+    $("pop").onclick = () => { window.__pop = window.open("/e2e/blank.html?popup=1", "pop", "width=300,height=300"); };
+    $("alerter").onclick = () => alert("hello from the page");
+    addEventListener("keydown", (e) => { $("key").textContent = e.key; });
+    setTimeout(() => { $("slot").innerHTML = '<p class="late">late part</p>'; }, 700);
+    requestAnimationFrame(() => requestAnimationFrame(() => { $("slot").insertAdjacentHTML("afterend", '<p class="raf">drawn by a frame</p>'); }));
+    new IntersectionObserver((es, o) => { if (es.some((e) => e.isIntersecting)) { o.disconnect(); $("slot").insertAdjacentHTML("afterend", '<p class="lazy">drawn when seen</p>'); } }).observe($("n"));
+    if (location.search.includes("unload")) addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = "x"; });
+  </script>
+</body></html>

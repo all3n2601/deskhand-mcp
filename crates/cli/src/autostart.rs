@@ -99,7 +99,7 @@ fn restarting(c: Client, cli: &Cli, sock: &Path) -> Client {
         return c;
     }
     let (cli, sock) = (cli.clone(), sock.to_path_buf());
-    c.on_daemon_gone(move || start(&cli, &sock).map_err(|e| eprintln!("the daemon is gone and could not be started again: {e}")).ok())
+    c.on_daemon_gone(move || start(&cli, &sock).map_err(|e| eprintln!("the daemon is gone and could not be started again: {e}")).is_ok())
 }
 
 fn unreachable(sock: &Path, name: &str) -> String {

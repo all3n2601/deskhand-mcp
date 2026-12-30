@@ -155,10 +155,10 @@ await check("a tab opens and its page is read", async () => {
 
 // ---- 1. a link that goes quiet with the port still open ----
 // The native host Chrome started for this profile is suspended (SIGSTOP): the port stays open and nothing gets through
-// either way. The daemon must call the connection silent and fail calls at once; the extension's watchdog must give
+// either way. The daemon must call the connection silent and let calls wait for the next one; the extension's watchdog must give
 // up on the port and connect again through a new host, and the next call must work.
 const hostPids = () => pidsMatching(join(work, "host"), hostName).filter((p) => p !== daemon.pid); // the daemon's own command line names the host (--bridge-host)
-await check("a link that goes quiet: calls fail at once saying it is reconnecting, then the watchdog reconnects", async () => {
+await check("a link that goes quiet: a call made meanwhile waits for the watchdog, which connects through a new host, and is served", async () => {
   const pids = hostPids();
   assert(pids.length === 1, "expected one host process, found " + JSON.stringify(pids));
   cleanups.push(() => { try { process.kill(pids[0], "SIGKILL"); } catch {} });
@@ -168,16 +168,14 @@ await check("a link that goes quiet: calls fail at once saying it is reconnectin
   assert(silentAt !== null, "never judged silent: " + doctor());
   const d = doctor();
   const r = await tool("browser_tabs");
-  assert(r.error, "a call over a quiet link succeeded?\n" + r.text);
-  assert(/reconnect/i.test(r.text), "the error does not say it is reconnecting:\n" + r.text);
-  assert(r.ms < 1500, `the call took ${r.ms} ms`);
+  assert(!r.error && r.ms < 25_000, `a call made while the link was quiet (${r.ms} ms):\n${r.text}`);
   const back = await until(async () => doctor().includes("answers pings") && !hostPids().every((p) => p === pids[0]), 60_000);
   assert(back !== null, "the extension never reconnected: " + doctor());
   const backAt = Math.round(performance.now() - t0);
   const after = await tool("browser_tabs");
   assert(!after.error, after.text);
   try { process.kill(pids[0], "SIGKILL"); } catch {}
-  return `judged silent ${silentAt} ms after the host stopped; a call then failed in ${r.ms} ms: "${r.text.replace(/\s+/g, " ").slice(0, 420)}"; doctor: "${d.trim()}"; reconnected through a new host ${backAt} ms after the stop; next call ${after.ms} ms`;
+  return `judged silent ${silentAt} ms after the host stopped; a call made then was served after ${r.ms} ms; doctor: "${d.trim()}"; reconnected through a new host ${backAt} ms after the stop; next call ${after.ms} ms`;
 });
 
 // ---- 2. a worker that is stopped ----

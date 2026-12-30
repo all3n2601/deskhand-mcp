@@ -53,6 +53,8 @@ pub struct RefTable {
     /// name in "only what changed" comes from a whole read this table has: an element's name is not its position's.
     views: Views,
     numbered: HashMap<(String, u64), u64>,
+    /// `forget` was called: a position in a page the model was not shown since is one in a page nobody here remembers.
+    forgotten: bool,
 }
 
 /// Where the element a ref stands for is now.
@@ -175,6 +177,7 @@ impl RefTable {
     /// as it is, for the engine to answer.
     pub fn aim_position(&self, path: &str, app: &str) -> Aim {
         if self.turned { return Aim::At(path.to_string()); }
+        if self.forgotten && !self.shown.contains_key(app) && !crate::browser_names(app).is_empty() { return Aim::Lost { menus: false, role: String::new(), title: String::new() }; }
         let at = |m: &HashMap<String, u64>| m.get(app).and_then(|n| self.frames.get(n).map(|f| (*n, f)));
         let (Some((then, a)), Some((now, b))) = (at(&self.shown), at(&self.latest)) else { return Aim::At(path.to_string()) };
         if then == now { return Aim::At(path.to_string()); }
@@ -227,8 +230,12 @@ impl RefTable {
     pub fn forget(&mut self) {
         let mut views = std::mem::take(&mut self.views);
         views.forget_kept();
-        *self = RefTable { next: self.next, next_frame: self.next_frame, views, ..Default::default() };
+        *self = RefTable { next: self.next, next_frame: self.next_frame, views, forgotten: true, ..Default::default() };
     }
+
+    /// Whether what was known of the page of `app` was dropped (`forget`) and it has not been read since: where an element of it is now cannot
+    /// be told, and its old position says nothing.
+    pub fn is_forgotten(&self, app: &str) -> bool { self.forgotten && !self.latest.contains_key(app) && !crate::browser_names(app).is_empty() }
 
     pub fn len(&self) -> usize {
         self.by_key.len()
@@ -252,9 +259,14 @@ mod tests {
         t.forget();
         assert_eq!(t.aim(&old, Some("Chrome")), Err(RefError::Unknown));
         assert!(t.latest_tree("Chrome").is_none());
-        // the same page, one control fewer: the old position is only a position, and the old number is no base
+        assert!(t.is_forgotten("Chrome") && !t.is_forgotten("Finder"), "a desktop app's position is all its name ever was");
+        assert_eq!(t.aim_position("0.0", "Finder"), Aim::At("0.0".into()));
+        // the same page, one control fewer: the old number is no base, and a position from before is not one in it until the model is shown it
         let TreeRead::Full { version: Some(w), .. } = t.number("Chrome", false, page(None, &list[1..]), Some(Base::Version(v))) else { panic!("a whole read again") };
         assert!(w > v);
+        assert!(!t.is_forgotten("Chrome"));
+        assert!(matches!(t.aim_position("0.0", "Chrome"), Aim::Lost { .. }), "read, but by a tool for itself");
+        t.note_shown("Chrome");
         assert_eq!(t.aim_position("0.0", "Chrome"), Aim::At("0.0".into()));
         assert_ne!(t.name("Chrome", "0.0"), old);
     }

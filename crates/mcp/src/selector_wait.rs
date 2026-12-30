@@ -94,6 +94,9 @@ pub(crate) fn wait<B: Backend>(b: &mut B, app: &str, w: &Wait) -> Readiness {
     Readiness::Timeout { last, waited_ms: start.elapsed().as_millis() as u64 }
 }
 
+/// Said when nothing came and the page is one the browser does not draw.
+const UNDRAWN: &str = "The tab is in the background, where the browser draws nothing: a page that fills itself in as it is drawn or scrolled (lazy lists, animations) may be waiting to be seen. browser_select_tab with show true puts it in front in its window (the person sees that), or ask the person to turn on the debugger switch in the deskhand extension's options, with which background pages are drawn. ";
+
 fn plural(n: u32, one: &str, many: &str) -> String { format!("{n} {}", if n == 1 { one } else { many }) }
 
 impl Readiness {
@@ -103,8 +106,9 @@ impl Readiness {
         match self {
             Readiness::Met { visible, waited_ms } => format!("readiness: met: {sel} matches {} (after {waited_ms} ms)", plural(*visible, "visible element", "visible elements")),
             Readiness::Timeout { last, waited_ms } => format!(
-                "readiness: TIMEOUT after {waited_ms} ms: {sel} matches {} and {} on the page now. Searched: the page and its open shadow roots (not frames, not closed shadow roots). {}",
+                "readiness: TIMEOUT after {waited_ms} ms: {sel} matches {} and {} on the page now. Searched: the page and its open shadow roots (not frames, not closed shadow roots). {}{}",
                 plural(last.visible, "visible element", "visible elements"), plural(last.hidden, "hidden one", "hidden ones"),
+                if last.undrawn { UNDRAWN } else { "" },
                 if acted { "The action was done and is not undone: look again with browser_form_snapshot or read_tree and the same wait_for_selector (or a better selector) before repeating it" }
                 else { "Nothing was changed: look again, or check the selector" }),
             Readiness::Failed(c) => format!("readiness: not checked: {}", match c {
@@ -174,7 +178,10 @@ mod tests {
     fn the_line_says_what_was_seen_and_that_a_timeout_undoes_nothing() {
         let w = Wait { selector: "#pay".into(), timeout_ms: 5000 };
         assert!(Readiness::Met { visible: 1, waited_ms: 340 }.line(&w, true).starts_with("readiness: met: \"#pay\" matches 1 visible element (after 340 ms)"));
-        let t = Readiness::Timeout { last: SelectorState { visible: 0, hidden: 2, waited_ms: 0 }, waited_ms: 5012 }.line(&w, true);
+        let t = Readiness::Timeout { last: SelectorState { visible: 0, hidden: 2, ..Default::default() }, waited_ms: 5012 }.line(&w, true);
+        assert!(!t.contains("background"), "{t}");
+        let u = Readiness::Timeout { last: SelectorState { undrawn: true, ..Default::default() }, waited_ms: 5012 }.line(&w, false);
+        assert!(u.contains("in the background") && u.contains("browser_select_tab with show true"), "{u}");
         assert!(t.starts_with("readiness: TIMEOUT after 5012 ms: \"#pay\" matches 0 visible elements and 2 hidden ones"), "{t}");
         assert!(t.contains("not frames, not closed shadow roots") && t.contains("not undone"), "{t}");
         assert!(Readiness::Timeout { last: SelectorState::default(), waited_ms: 1 }.line(&w, false).contains("Nothing was changed"));

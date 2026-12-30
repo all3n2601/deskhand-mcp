@@ -4,6 +4,7 @@
 //
 //   cargo build -p deskhand-cli && node extension/test/e2e/run.mjs
 //   node extension/test/e2e/run.mjs --only dropdowns,keys      (a few scenarios; --list names them)
+//   node extension/test/e2e/run.mjs --headed                   (the window-state matrix: real windows, macOS; see scenarios/20-window-states.mjs)
 //   DESKHAND_CHROME=<Chrome for Testing binary> DESKHAND_BIN=<deskhand> node extension/test/e2e/run.mjs
 //
 // Chrome for Testing comes from Playwright's cache (`npx playwright install chromium`); branded Chrome 137+ ignores --load-extension and is not used.
@@ -21,6 +22,7 @@ import { fixtureServer } from "./lib/fixtures.mjs";
 
 const args = process.argv.slice(2);
 const flag = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const headed = args.includes("--headed");
 const only = flag("--only")?.split(",").filter(Boolean);
 const scenarioFiles = readdirSync(join(e2eDir, "scenarios")).filter((f) => f.endsWith(".mjs")).sort();
 const names = scenarioFiles.map((f) => f.replace(/\.mjs$/, "").replace(/^\d+-/, ""));
@@ -61,10 +63,10 @@ const finish = async (code) => {
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => finish(130));
 process.on("uncaughtException", (e) => { say("uncaught: " + (e?.stack ?? e)); finish(1); });
 process.on("unhandledRejection", (e) => { say("unhandled rejection: " + (e?.stack ?? e)); finish(1); });
-setTimeout(() => { say("timed out after 12 minutes"); finish(1); }, 12 * 60_000).unref();
+setTimeout(() => { say("timed out"); finish(1); }, (headed ? 25 : 12) * 60_000).unref();
 
 try {
-  stack = await createStack({ artifacts, log: say, fixtures: fixtureServer(), register: (s) => { stack = s; } });
+  stack = await createStack({ artifacts, log: say, headed, fixtures: fixtureServer(), browserFlags: headed ? ["--enable-features=IntensiveWakeUpThrottling:grace_period_seconds/10"] : [], register: (s) => { stack = s; } });
 } catch (e) {
   say("could not start the stack: " + (e?.stack ?? e));
   await finish(1); // createStack has already stopped what it had started
@@ -89,6 +91,7 @@ for (let i = 0; i < scenarioFiles.length; i++) {
   const name = names[i];
   if (only && !only.includes(name)) continue;
   const mod = await import(pathToFileURL(join(e2eDir, "scenarios", scenarioFiles[i])).href); // a file: URL: a bare `F:\\...` path is no module address on Windows
+  if (!!mod.headed !== headed) { if (only) say(`\n== ${name}: skipped, it runs ${mod.headed ? "with" : "without"} --headed`); continue; } // window states need a browser with windows; everything else runs without
   if (mod.platforms && !mod.platforms.includes(process.platform)) { say(`\n== ${name}: skipped, only for ${mod.platforms.join(", ")} (this is ${process.platform})`); continue; }
   say(`\n== ${name}: ${mod.title} [${mod.rows}]`);
   // a scenario starts with no tab of the agent's open: two tabs at one address would make "the page" ambiguous when it is looked at

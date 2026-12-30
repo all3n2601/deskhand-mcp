@@ -58,6 +58,14 @@ use deskhand_core::lockhold::path;
 ///
 /// 0.15.0 (additive): `session.open` answers `started_with`, a fingerprint of the flags and settings the daemon was started with, so a client that
 /// would start a daemon in place of a lost one can tell whether it would be the same one. `null` from a daemon that was not told.
+///
+/// Also 0.15.0: `session.open` takes an optional `client_token`, a secret the client process makes up (random, 32 to 128 visible
+/// ASCII characters) and sends again when it opens its session anew. The daemon keeps only a hash of it, and never logs either. The browser
+/// tabs a session opened are marked with that hash, so that after the daemon was restarted or the link to the browser dropped they come
+/// back by themselves to the same client's next session, and to no other. Absent (an older client), or not of that form: the tabs wait to be
+/// taken over with `browser_select_tab`, as before. An older daemon ignores it. In browser answers a tab may carry `dialog: true` (a JavaScript
+/// dialog is open and holds the page) and a selector wait `undrawn: true` (the page is hidden and the browser does not draw it); both are
+/// left out when false.
 pub const PROTOCOL_VERSION: &str = "0.15.0";
 
 static STARTED_WITH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -201,7 +209,13 @@ struct OpenParams {
     /// add to what the kernel says about the peer, never replace it.
     #[serde(default)]
     pid: Option<u32>,
+    /// What the client process calls itself by, a secret of its own making (additive, optional; see 0.15.0 above). Hashed at once, never logged.
+    #[serde(default)]
+    client_token: Option<String>,
 }
+
+/// Whether a `client_token` is long enough to be a secret and short enough to keep: one that is not is ignored, not refused.
+fn good_token(t: &str) -> bool { (32..=128).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_graphic()) }
 
 #[derive(Deserialize)]
 struct LeaseParams {
@@ -402,6 +416,7 @@ fn outside_lock<P: Platform>(hub: &Mutex<Hub<P>>, conn: &ConnState, line: &str) 
     if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") { return None; }
     let id = obj.get("id")?.clone(); // a notification gets no answer, and takes the plain path
     let p = obj.get("params").cloned();
+    await_link(hub, obj.get("method").and_then(Value::as_str)?, p.as_ref());
     match obj.get("method").and_then(Value::as_str)? {
         "tree" => tree_outside_lock(hub, &sid, conn.peer_pid, id, p),
         "act" => act_probe_outside_lock(hub, &sid, id.clone(), p.clone()).or_else(|| act_outside_lock(hub, &sid, conn.peer_pid, id, p)),
@@ -417,6 +432,21 @@ fn outside_lock<P: Platform>(hub: &Mutex<Hub<P>>, conn: &ConnState, line: &str) 
         }
         _ => None,
     }
+}
+
+/// A call about a browser made while its extension is reconnecting (the daemon or the native host was restarted a moment ago) waits here
+/// for the link, for a bounded time and with no lock held, instead of failing at once. Every check of the call comes after, as always.
+/// Nothing is asked of the hub for any other app.
+fn await_link<P: Platform>(hub: &Mutex<Hub<P>>, method: &str, p: Option<&Value>) {
+    if !matches!(method, "tree" | "act" | "capability" | "plan") { return; }
+    let Some(p) = p else { return };
+    let Some(app) = p.get("app").and_then(Value::as_str).filter(|a| !deskhand_core::browser_names(a).is_empty()) else { return };
+    // opening, activating or quitting the browser is the desktop's: it needs no extension
+    if matches!(p.pointer("/action/type").and_then(Value::as_str), Some("launch" | "activate" | "quit" | "window" | "menu")) { return; }
+    let page = method == "capability";
+    if page && p.get("type").and_then(Value::as_str) != Some("browser") { return; } // a window, a menu, the clipboard: the desktop's too
+    let Some(src) = lock(hub, path::CAPABILITY_QUEUE).live_source() else { return };
+    src.await_link(app, page);
 }
 
 /// A `plan` (F5): what it is going to read of the app is read first without the hub lock (`plan_shared`), then judged under it.
@@ -630,6 +660,7 @@ fn dispatch<P: Platform>(hub: &mut Hub<P>, conn: &mut ConnState, id: Value, meth
             }
             match hub.open_session_with(&o.name, Policy::new(o.allow, o.deny), conn.peer_pid, o.pid) { // zoom and quit_app: the kernel's pid and the client's word, both written down
                 Ok(sid) => {
+                    if let Some(t) = o.client_token.as_deref().filter(|t| good_token(t)) { hub.bind_client(&sid, t); }
                     conn.session = Some(sid.clone());
                     conn.opened = Some(sid.clone());
                     ok(id, json!({"session": sid, "started_with": STARTED_WITH.get()}))

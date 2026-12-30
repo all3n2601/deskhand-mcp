@@ -26,6 +26,21 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 pub const RECONNECT_GRACE_MS: u64 = 60_000;
 /// After this long without a connection `doctor` stops saying the extension is reconnecting by itself.
 pub const STALE_DETACHED_MS: u64 = 10 * 60_000;
+/// How long a call made while the link to a browser is coming back waits for it (`BrowserBridge::await_link`). With the bridge's own
+/// `CALL_TIMEOUT` after it, it stays inside the 30 s an MCP client gives a call.
+pub const LINK_WAIT: Duration = Duration::from_secs(14);
+/// How long after a link dropped it is still worth waiting for: the extension's quick retries (about 31 s) and its alarm (every 30 s) are
+/// over by then, so a call made later fails at once, as one for a browser that was closed should.
+pub const LINK_HOPE_MS: u64 = 35_000;
+/// How long after this daemon started a kept tab waits for the client it is marked with, before another may take it over: that client may
+/// not have called since the last daemon ended, and its first call is what brings it back. One seen to end here is not waited for.
+pub const RESERVED_MS: u64 = 120_000;
+/// How many clients that are gone are remembered as such.
+const MAX_ENDED: usize = 1024;
+/// How long a ping before a call is waited for (see `BrowserBridge::answers`).
+const ANSWER_WAIT: Duration = Duration::from_millis(500);
+/// How old the note of which browsers were attached may be (`with_memory`) for a new daemon to expect them back.
+const SEEN_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 
 /// Maximum concurrent connections accepted by the browser bridge (audit B5).
 /// Bounds the threads spawned per connection (reader, writer, optional probe, handshake timer).
@@ -67,6 +82,11 @@ pub fn parse_hello_line(line: &[u8]) -> Option<(&'static str, bool)> {
 /// does not is told to `close`, as before.
 pub fn hello_holds(line: &[u8]) -> bool {
     serde_json::from_slice::<Value>(line).ok().and_then(|h| h.get("hold").and_then(Value::as_u64)).is_some_and(|v| v >= 1)
+}
+
+/// Whether the extension that sent this `hello` keeps, beside each tab, whose it is, and gives it back to that client (`reclaim`).
+pub fn hello_owns(line: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(line).ok().and_then(|h| h.get("owner").and_then(Value::as_u64)).is_some_and(|v| v >= 1)
 }
 
 /// How long the extension keeps the tabs an ended session opened, in seconds (`DESKHAND_TAB_LEASE_SECS`). Unset: 15 minutes.
@@ -133,8 +153,10 @@ fn note_unavailable(app: &str, detail: Option<String>) { LAST_UNAVAILABLE.with(|
 /// A call for `app` was refused because its connection ended a moment ago and the extension is reconnecting.
 pub(crate) fn note_gap(app: &str) {
     let name = bridge_name(app).unwrap_or(app);
-    note_unavailable(app, Some(format!("the deskhand extension in {app} disconnected a moment ago; it reconnects by itself{}, so try again shortly. Nothing was sent. `doctor` shows when it was last heard from",
-        if matches!(name, "Chrome" | "Chromium") { ", usually within 30 s" } else { "" })));
+    let chrome = matches!(name, "Chrome" | "Chromium");
+    note_unavailable(app, Some(format!("the deskhand extension in {app} disconnected a moment ago; it reconnects by itself{}, so try again shortly. Nothing was sent.{} `doctor` shows when it was last heard from",
+        if chrome { ", usually within 30 s" } else { "" },
+        if chrome { " (With no browser window open, or only incognito ones, the browser stops its extensions: open a window first.)" } else { "" })));
 }
 /// A browser operation named an app no extension is attached for. Says which browsers are attached, so the cause is not
 /// guessed: a wrong name looks the same as a missing extension from the code alone (`not_found` either way).
@@ -159,7 +181,22 @@ pub(crate) fn forget_unavailable() { LAST_UNAVAILABLE.with(|l| *l.borrow_mut() =
 /// What the bridge can say about the browser call that just failed `unavailable` on this thread (and forgets it).
 /// `None` when the last call on this thread did not go to the browser `app`, or the bridge has nothing to add.
 pub(crate) fn take_unavailable_detail(app: &str) -> Option<String> {
-    LAST_UNAVAILABLE.with(|l| l.borrow_mut().take()).filter(|(a, _)| a == app).and_then(|(_, d)| d)
+    // a browser goes by two names (`Chrome`, `Google Chrome`): a note left under one is about the other too
+    let same = |a: &str| a == app || bridge_name(a).is_some_and(|n| bridge_name(app) == Some(n));
+    LAST_UNAVAILABLE.with(|l| l.borrow_mut().take()).filter(|(a, _)| same(a)).and_then(|(_, d)| d)
+}
+
+/// Why the extension refused a command, when it says more than the code: one of a closed set of words (`why` in its answer), never text of a
+/// page's or the browser's.
+fn why_words(why: &str) -> Option<&'static str> {
+    Some(match why {
+        "reloaded" => "the browser had unloaded this page to save memory (or it had crashed), so it was loaded again just now: ids from before are gone, and what was typed into it may be too. Nothing was sent: read the page again, then retry",
+        "not_drawn" => "no picture was taken: the browser is not drawing this window (it is minimized, hidden, on another Space, or fully covered). The page itself still works in the background: browser_read, read_tree, browser_fill and the other page tools need no visible window. For a picture, ask the person to bring the window into view, or to turn on the debugger switch in the deskhand extension's options, with which pictures are taken in the background",
+        "closed" => "the tab is closed (the person closed it or its window, or the page closed itself): nothing was sent. browser_open_tab opens a new one",
+        "crashed" => "the page crashed and loading it again did not help: nothing was sent. browser_navigate to another address, or browser_open_tab",
+        "frozen" => "the browser froze this background tab and it did not wake up: nothing was sent. Try again, or ask the person to click on the tab",
+        _ => return None,
+    })
 }
 
 /// Which link of the chain (the daemon, the bridge socket, the browser's native host, the extension) a call that failed `unavailable`
@@ -174,6 +211,8 @@ enum Cause {
     NotQueued,
     /// Sent, and the connection stayed up, but no answer came within the call timeout.
     NoAnswer,
+    /// The extension answered, and said why (`why_words`).
+    Said(&'static str),
 }
 
 /// Where a failed call stopped.
@@ -197,6 +236,13 @@ pub fn bridge_path() -> PathBuf {
     deskhand_rpc::default_runtime_dir().join("deskhand-bridge.sock")
 }
 
+/// Where the daemon notes which browsers were attached, for the next one (`BrowserBridge::with_memory`): beside the bridge socket.
+pub fn memory_path(bridge: &std::path::Path) -> PathBuf {
+    let mut p = bridge.as_os_str().to_owned();
+    p.push(".seen");
+    PathBuf::from(p)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Tab {
     pub tab: i64,
@@ -216,13 +262,18 @@ pub struct Tab {
     /// The extension is keeping the tab for a while: an earlier session opened it (`hold`, or the link to the daemon dropped).
     #[serde(default)]
     pub held: bool,
+    /// Whose the tab is, as the daemon named the client when it had the tab opened or taken over (`client_owner`). `None`: a client without
+    /// a name, a tab that is not the agent's, or an extension that predates this.
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 impl Tab {
     pub fn is_showing(&self) -> bool { self.showing.unwrap_or(self.active) }
 }
 
-type Pending = Result<Value, String>;
+/// An answer of the extension: what it found, or its error code and (`why`) a word of its closed set that says more.
+type Pending = Result<Value, (String, Option<String>)>;
 
 /// The tabs one session works in (wave2/browser). A tab it opened is `created`; a tab of the person's that it
 /// took over with `select_tab` is `adopted`. `current` is the one `tree` reads and keys and navigation go to.
@@ -234,6 +285,9 @@ struct Agent {
     /// Requests for credentials still open (see `BrowserOp::RequestCredentials`): the ticket the extension gave, and the ids the
     /// agent knows the fields by, in the order they were asked for, and the origin the person was shown. Kept here so a session can only ask about its own.
     tickets: HashMap<String, (Vec<String>, String)>,
+    /// The tab the session was working in is not there for it any more, and why. Until it opens or selects another, what goes to "the tab I
+    /// am working in" is refused with these words: never sent to the person's own tab in its place.
+    lost: Option<String>,
 }
 
 /// One connected browser.
@@ -241,6 +295,23 @@ pub struct Conn {
     pub name: String,
     /// The extension keeps a tab for a lease when told `hold` (it said so in its `hello`).
     holds: bool,
+    /// The extension keeps whose each tab is (`hello_owns`).
+    owns: bool,
+    /// The extension answers pings.
+    pings: bool,
+    /// How many messages it has sent.
+    said: AtomicU64,
+    /// Which client each session is of (`Platform::session_opened`), shared by every connection of the bridge.
+    owners: Owners,
+    /// The clients whose last session ended while this daemon ran, shared likewise, and when (on `clock`) this daemon's bridge was made.
+    ended: Arc<Mutex<HashSet<String>>>,
+    since: u64,
+    /// The sessions that have been given back their client's tabs on this connection (`settle`).
+    settled: Mutex<HashSet<String>>,
+    /// Whose each tab is, as of the last tab list.
+    tab_owners: Mutex<HashMap<i64, String>>,
+    /// The tab each session was working in when the connection before this one ended.
+    before: HashMap<String, i64>,
     /// Lines for the host go through a queue to a thread that does the (possibly blocking) write, so a host that has
     /// stopped reading never holds a caller, the reader or any lock.
     out: SyncSender<String>,
@@ -262,6 +333,9 @@ pub struct Conn {
     live: Mutex<Liveness>,
     clock: SharedClock,
 }
+
+/// Session id -> what its client is called (`client_owner`).
+type Owners = Arc<Mutex<HashMap<String, String>>>;
 
 /// The clock liveness is judged by: the system's monotonic clock, or a hand-moved one in tests.
 pub type SharedClock = Arc<dyn Clock + Send + Sync>;
@@ -296,6 +370,7 @@ impl Conn {
         let when = if matches!(self.name.as_str(), "Chrome" | "Chromium") { "usually within 30 s, " } else { "" };
         let name = &self.name;
         match cause {
+            Cause::Said(words) => Some(words.to_string()),
             // `Silent` is also what `health` says of a connection that is up but quiet, whichever way the call failed
             Cause::Silent => {
                 let Health::Silent { for_ms } = self.health() else { return None };
@@ -345,7 +420,11 @@ impl Conn {
     pub fn call(&self, cmd: Value) -> Result<Value, ErrorCode> {
         forget_unavailable();
         self.exchange(cmd).map_err(|(code, phase, cause)| {
-            if code == ErrorCode::Unavailable { note_unavailable(&self.name, cause.and_then(|c| self.detail_for(phase, c))); }
+            match cause {
+                Some(Cause::Said(words)) => note_unavailable(&self.name, Some(words.to_string())),
+                _ if code == ErrorCode::Unavailable => note_unavailable(&self.name, cause.and_then(|c| self.detail_for(phase, c))),
+                _ => {}
+            }
             code
         })
     }
@@ -370,7 +449,7 @@ impl Conn {
         lock(&self.pending).remove(&id);
         match r {
             Ok(Ok(v)) => Ok(v),
-            Ok(Err(code)) => Err((ErrorCode::from_code(&code).unwrap_or(ErrorCode::Unsupported), Phase::AfterSend, None)),
+            Ok(Err((code, why))) => Err((ErrorCode::from_code(&code).unwrap_or(ErrorCode::Unsupported), Phase::AfterSend, why.as_deref().and_then(why_words).map(Cause::Said))),
             Err(_) => Err((ErrorCode::Unavailable, Phase::AfterSend, Some(if self.alive() { Cause::NoAnswer } else { Cause::Closed }))),
         }
     }
@@ -379,6 +458,7 @@ impl Conn {
     pub fn tabs(&self) -> Result<Vec<Tab>, ErrorCode> {
         let v = self.call(json!({"cmd": "tabs"}))?;
         let tabs: Vec<Tab> = serde_json::from_value(v).map_err(|_| ErrorCode::Unavailable)?;
+        self.note_owners(&tabs);
         *lock(&self.tabs) = tabs.clone();
         Ok(tabs)
     }
@@ -387,7 +467,99 @@ impl Conn {
     /// address right before acting on it.
     pub fn fetch_tabs(&self) -> Result<Vec<Tab>, ErrorCode> {
         let v = self.call(json!({"cmd": "tabs"}))?;
-        serde_json::from_value(v).map_err(|_| ErrorCode::Unavailable)
+        let tabs: Vec<Tab> = serde_json::from_value(v).map_err(|_| ErrorCode::Unavailable)?;
+        self.note_owners(&tabs);
+        Ok(tabs)
+    }
+
+    // ---- whose a tab is, across connections and daemons ----
+    // A session owns a tab here, in this connection's memory, which is gone when the daemon or the link is. The extension keeps the tab,
+    // marked with what the daemon called the client that had it opened. `settle` puts the two together again: the tabs come back to the
+    // session whose client has the same name, which nobody can have without the client's secret, and to no other.
+
+    /// What `session`'s client is called, for the extension to mark its tabs with (null: it gave no name).
+    pub(crate) fn owner_tag(&self, session: &str) -> Option<String> { self.owns.then(|| lock(&self.owners).get(session).cloned()).flatten() }
+
+    /// Remember whose each tab is, and look again at what is a session's when the list shows a tab of its client's that it does not have
+    /// yet (one its page opened, one kept from an earlier session of the same client that has only now ended).
+    fn note_owners(&self, tabs: &[Tab]) {
+        let of: HashMap<i64, String> = tabs.iter().filter_map(|t| Some((t.tab, t.owner.clone()?))).collect();
+        let sessions: Vec<(String, String)> = lock(&self.owners).iter().map(|(s, o)| (s.clone(), o.clone())).collect();
+        for (s, o) in sessions {
+            if of.iter().any(|(t, x)| *x == o && self.owner_of(&s, *t).is_none()) { lock(&self.settled).remove(&s); }
+        }
+        *lock(&self.tab_owners) = of;
+    }
+
+    /// Give `session` back the tabs that are its client's: called before anything is done for it. Asks the browser once per connection (and
+    /// again when `note_owners` saw one that is missing); a session whose client gave no name has nothing to be given.
+    pub(crate) fn settle(&self, session: &str) {
+        if lock(&self.settled).contains(session) { return; }
+        if let Some(tag) = self.owner_tag(session) {
+            self.take_over_from_earlier_session(session, &tag);
+            let Ok(v) = self.exchange(json!({"cmd": "reclaim", "owner": tag})) else { return }; // asked again by the next call
+            for tab in v.get("tabs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_i64) { self.claim(session, tab, TabOwner::Created); }
+            if self.current_tab(session).is_none() {
+                if let Some(c) = v.get("current").and_then(Value::as_i64).filter(|c| self.owner_of(session, *c).is_some()) { self.set_current(session, c); }
+                else if let Some(l) = v.get("lost").and_then(Value::as_i64) { self.set_lost(session, let_go_words(l, v.get("open").and_then(Value::as_bool) == Some(true))); }
+            }
+        }
+        // the tab it was working in over the connection before this one did not come back (one of the person's it had taken over, or no name)
+        if let Some(b) = self.before.get(session) {
+            let mut a = lock(&self.agent);
+            let mine = a.entry(session.to_string()).or_default();
+            if mine.current.is_none() && mine.lost.is_none() { mine.lost = Some(let_go_words(*b, true)); }
+        }
+        lock(&self.settled).insert(session.to_string());
+    }
+
+    /// The same client process has opened a new session while its earlier one is not closed yet (it gave up on a connection): what the
+    /// earlier one had is the new one's.
+    fn take_over_from_earlier_session(&self, session: &str, tag: &str) {
+        let earlier: Vec<String> = lock(&self.owners).iter().filter(|(s, o)| *s != session && *o == tag).map(|(s, _)| s.clone()).collect();
+        let mut a = lock(&self.agent);
+        for s in earlier {
+            let Some(old) = a.remove(&s) else { continue };
+            let mine = a.entry(session.to_string()).or_default();
+            mine.created.extend(old.created);
+            mine.adopted.extend(old.adopted);
+            if mine.current.is_none() { mine.current = old.current; }
+        }
+    }
+
+    fn set_lost(&self, session: &str, why: String) {
+        let mut a = lock(&self.agent);
+        let mine = a.entry(session.to_string()).or_default();
+        if mine.current.is_none() { mine.lost = Some(why); }
+    }
+
+    /// The tab `session` is working in, given the tabs there are now. `Err` with the reason noted when the one it was working in is gone.
+    pub(crate) fn working(&self, session: &str, tabs: &[Tab]) -> Result<Option<i64>, ErrorCode> {
+        self.prune(tabs);
+        self.chosen(session)
+    }
+
+    /// The tab `session` chose, without looking whether it is still there. `Err`, with the reason noted, when it is known to be gone.
+    pub(crate) fn chosen(&self, session: &str) -> Result<Option<i64>, ErrorCode> {
+        let known = lock(&self.agent).get(session).map(|m| (m.current, m.lost.clone())).unwrap_or_default();
+        match known {
+            (None, Some(why)) => { note_not_adopted(&self.name, why); Err(ErrorCode::NotFound) }
+            (c, _) => Ok(c),
+        }
+    }
+
+    /// The session is over: what is still its own is kept for the lease or let go, without waiting, and it is forgotten.
+    pub(crate) fn end_session(&self, session: &str) {
+        let tag = self.owner_tag(session);
+        // the same client may already have its next session: then everything is that one's
+        let next = tag.as_ref().and_then(|t| lock(&self.owners).iter().find(|(s, o)| *s != session && *o == t).map(|(s, _)| s.clone()));
+        if let (Some(n), Some(t)) = (&next, &tag) { self.take_over_from_earlier_session(n, t); }
+        let mine = lock(&self.agent).remove(session).unwrap_or_default();
+        for tab in &mine.created { self.notify(if self.keeps_tabs() { json!({"cmd": "hold", "tab": tab, "lease_s": tab_lease_secs()}) } else { json!({"cmd": "close", "tab": tab}) }); }
+        for tab in &mine.adopted { self.notify(json!({"cmd": "release", "tab": tab})); }
+        // tabs its pages opened that no call of its has seen yet
+        if let (Some(t), None) = (tag, next) { self.notify(json!({"cmd": "end", "owner": t, "lease_s": tab_lease_secs()})); }
+        lock(&self.settled).remove(session);
     }
 
     pub fn sites(&self) -> &SitePolicy { &self.sites }
@@ -415,8 +587,23 @@ impl Conn {
     }
 
     /// Whether some session other than `session` has `tab` as its own.
+    /// A tab marked as another client's counts too while that client has a session here, even before it has been given it back, and for a
+    /// while (`RESERVED_MS`) when this daemon has not seen that client yet.
     pub fn owned_by_other(&self, session: &str, tab: i64) -> bool {
-        lock(&self.agent).iter().any(|(s, t)| s != session && (t.created.contains(&tab) || t.adopted.contains(&tab)))
+        if lock(&self.agent).iter().any(|(s, t)| s != session && (t.created.contains(&tab) || t.adopted.contains(&tab))) { return true; }
+        let Some(tag) = lock(&self.tab_owners).get(&tab).cloned() else { return false };
+        let owners = lock(&self.owners);
+        owners.get(session) != Some(&tag) && (owners.values().any(|o| *o == tag) || self.reserved(&tag))
+    }
+
+    fn reserved(&self, tag: &str) -> bool { self.now().saturating_sub(self.since) < RESERVED_MS && !lock(&self.ended).contains(tag) }
+
+    /// Why `tab` cannot be taken over by `session` now though nobody here has it, if that is so.
+    pub(crate) fn note_reserved(&self, tab: i64) {
+        let Some(tag) = lock(&self.tab_owners).get(&tab).cloned() else { return };
+        if lock(&self.owners).values().any(|o| *o == tag) || !self.reserved(&tag) { return; }
+        let left = RESERVED_MS.saturating_sub(self.now().saturating_sub(self.since)).div_ceil(1000);
+        note_not_adopted(&self.name, format!("tab {tab} was opened by another agent, which may still come back for it: deskhand was started again a moment ago. If it has not in {left} s, browser_select_tab can take the tab over"));
     }
 
     /// Record `tab` as `session`'s. A tab it created stays created even if it is selected later.
@@ -461,11 +648,15 @@ impl Conn {
     /// The open request of `session`, if any.
     pub fn open_tickets(&self, session: &str) -> Vec<String> { lock(&self.agent).get(session).map(|m| m.tickets.keys().cloned().collect()).unwrap_or_default() }
 
-    pub fn set_current(&self, session: &str, tab: i64) { lock(&self.agent).entry(session.to_string()).or_default().current = Some(tab); }
+    pub fn set_current(&self, session: &str, tab: i64) {
+        let mut a = lock(&self.agent);
+        let mine = a.entry(session.to_string()).or_default();
+        (mine.current, mine.lost) = (Some(tab), None);
+    }
 
-    /// `session` no longer has a tab it is working in (its lease lapsed); the tabs stay its own.
+    /// `session` no longer has a tab it is working in (it gave up its lease, or the person took it back); the tabs stay its own.
     pub fn clear_current(&self, session: &str) {
-        if let Some(mine) = lock(&self.agent).get_mut(session) { mine.current = None; }
+        if let Some(mine) = lock(&self.agent).get_mut(session) { (mine.current, mine.lost) = (None, None); }
     }
 
     /// Drop tabs the browser no longer has (the person closed them), so a reused id is never mistaken
@@ -476,7 +667,7 @@ impl Conn {
         for mine in a.values_mut() {
             mine.created.retain(live);
             mine.adopted.retain(live);
-            if mine.current.is_some_and(|c| !live(&c)) { mine.current = None; }
+            if let Some(c) = mine.current.filter(|c| !live(c)) { mine.current = None; mine.lost = Some(closed_words(c)); }
         }
         lock(&self.xroutes).retain(|t, _| live(t));
     }
@@ -489,6 +680,13 @@ impl Conn {
 
     /// The frames of another origin `tab` was last read with, and the number of the page's own nodes at that read.
     pub(crate) fn xroutes(&self, tab: i64) -> Option<(usize, Vec<crate::xframes::XFrame>)> { lock(&self.xroutes).get(&tab).cloned() }
+
+    /// The tab each session is working in, or was over the connection before if it has done nothing since.
+    fn working_tabs(&self) -> HashMap<String, i64> {
+        let mut m = self.before.clone();
+        for (s, a) in lock(&self.agent).iter() { if let Some(c) = a.current { m.insert(s.clone(), c); } else if a.lost.is_none() { m.remove(s); } }
+        m
+    }
 
     /// The tab list as of the last `tabs()` call (what element ids in the last tree refer to).
     pub fn known_tabs(&self) -> Vec<Tab> { lock(&self.tabs).clone() }
@@ -522,6 +720,7 @@ impl Conn {
 
     fn handle(&self, msg: Value) {
         let now = self.now();
+        self.said.fetch_add(1, Ordering::SeqCst);
         match msg.get("type").and_then(Value::as_str) {
             Some("pong") => return lock(&self.live).pong(now),
             Some("ping") => {
@@ -536,7 +735,7 @@ impl Conn {
         if let Some(id) = msg.get("id").and_then(Value::as_u64) {
             if let Some(tx) = lock(&self.pending).remove(&id) {
                 let r = match msg.get("err").and_then(Value::as_str) {
-                    Some(code) => Err(code.to_string()),
+                    Some(code) => Err((code.to_string(), msg.get("why").and_then(Value::as_str).map(String::from))),
                     None => Ok(msg.get("ok").cloned().unwrap_or(Value::Null)),
                 };
                 let _ = tx.send(r);
@@ -576,12 +775,32 @@ impl Conn {
         for s in sinks { s(ev.clone()) }
     }
 
+    /// Another connection of the same browser has taken this one's place: its extension is told so, so that two profiles of one browser do
+    /// not take it from each other as fast as they can. Calls under way fail at once; the socket goes a moment later, once that is written.
+    fn close_replaced(self: &Arc<Self>) {
+        self.alive.store(false, Ordering::SeqCst);
+        lock(&self.pending).clear();
+        self.send_line(format!("{}\n", json!({"type": "replaced"})));
+        let me = Arc::clone(self);
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(200)); me.close(); });
+    }
+
     fn close(&self) {
         self.alive.store(false, Ordering::SeqCst);
         // wake every waiter: dropping the senders makes recv_timeout fail immediately
         lock(&self.pending).clear();
         let _ = self.shutdown.shutdown(std::net::Shutdown::Both); // not under any lock: a write may be blocked
     }
+}
+
+/// What a session is told whose tab was closed under it, until it opens or selects another.
+fn closed_words(tab: i64) -> String {
+    format!("tab {tab}, the one you were working in, is closed (the person closed it or its window, or the page closed itself). Nothing was read or sent, and the person's own tab was not used instead: browser_open_tab opens a new one, browser_tabs lists what is open")
+}
+/// What a session is told whose tab was let go when the link to the browser dropped.
+fn let_go_words(tab: i64, open: bool) -> String {
+    if !open { return closed_words(tab); }
+    format!("the link to the browser was interrupted, and tab {tab}, the one you were working in, was let go with it. Nothing was read or sent, and the person's own tab was not used instead. If you still need it, take it again with browser_select_tab (tab {tab}, show false), then read the page")
 }
 
 /// The thread that writes to one host: it alone waits on a host that is not reading, and ends when the connection is
@@ -603,6 +822,12 @@ struct Shared {
     gone: Mutex<HashMap<String, Gone>>,
     /// Peers the bridge turned away (B1), for `doctor` and for the audit log.
     refusals: Mutex<RefusalLog>,
+    /// Which client each open session is of, and the clients that have none any more.
+    owners: Owners,
+    ended: Arc<Mutex<HashSet<String>>>,
+    /// The newest connection of each browser, kept after it ends: what the next one takes over (which tab each session was working in, and
+    /// which tabs the ids of the last read stand for: a link that dropped and came back changed neither).
+    last: Mutex<HashMap<String, Arc<Conn>>>,
 }
 
 /// How many refused peers are written to the audit log per minute before the rest are only counted (a process that
@@ -641,6 +866,8 @@ struct Gone {
     heard: u64,
     /// When the connection was seen to end.
     detached: u64,
+    /// It was attached to the daemon before this one, and has not been to this one yet (`with_memory`).
+    expected: bool,
 }
 
 /// All browsers currently attached to this daemon. Cheap to clone.
@@ -657,6 +884,11 @@ pub struct BrowserBridge {
     handshake: Duration,
     /// Where refused peers are reported, to be written to the audit log.
     refused: Option<Sender<PeerRefusal>>,
+    /// Where the names of the browsers attached are kept for the next daemon (`with_memory`).
+    memory: Option<PathBuf>,
+    link_wait: Duration,
+    /// When it was made, on `clock`.
+    since: u64,
 }
 
 impl Default for BrowserBridge {
@@ -681,7 +913,7 @@ impl BrowserStatus {
         match self.health {
             Health::Answering => format!("{heard}, answers pings"),
             Health::Unprobed => format!("{heard}; its extension predates pings (update it to get the health check)"),
-            Health::Silent { .. } => format!("not answering pings, {heard}: the extension is reconnecting; calls fail at once until it is back"),
+            Health::Silent { .. } => format!("not answering pings, {heard}: the extension is reconnecting; calls wait a few seconds for it"),
         }
     }
 
@@ -698,7 +930,77 @@ impl BrowserStatus {
 impl BrowserBridge {
     /// A bridge that lets agents see and act only on pages `sites` allows. `Default` allows none.
     pub fn new(sites: SitePolicy) -> Self {
-        Self { shared: Arc::default(), sites, uploads: UploadPolicy::default(), timing: Timing::default(), clock: Arc::new(SystemClock), auth: None, handshake: HANDSHAKE_TIMEOUT, refused: None }
+        Self { shared: Arc::default(), sites, uploads: UploadPolicy::default(), timing: Timing::default(), clock: Arc::new(SystemClock), auth: None, handshake: HANDSHAKE_TIMEOUT, refused: None, memory: None, link_wait: LINK_WAIT, since: SystemClock.monotonic_ms() }
+    }
+
+    /// Keep the names of the browsers that attach in `file`, and expect the ones it names now to come back: a daemon that has just been
+    /// started again then waits for their extensions (`await_link`) and does not mistake them for browsers that have none. Only the closed
+    /// set of names is written or believed. A file older than a day says nothing.
+    pub fn with_memory(mut self, file: PathBuf) -> Self {
+        let fresh = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < SEEN_MAX_AGE);
+        if let (true, Ok(text)) = (fresh, std::fs::read_to_string(&file)) {
+            let now = self.clock.monotonic_ms();
+            let mut gone = lock(&self.shared.gone);
+            for name in text.lines().take(8).filter_map(|l| bridge_name(l).filter(|n| *n == l)) { gone.insert(name.to_string(), Gone { heard: now, detached: now, expected: true }); }
+        }
+        self.memory = Some(file);
+        self
+    }
+
+    /// How long `await_link` waits. Tests shorten it.
+    #[doc(hidden)]
+    pub fn with_link_wait(mut self, d: Duration) -> Self { self.link_wait = d; self }
+
+    /// `session` is of the client called `owner` (`Platform::session_opened`).
+    pub fn session_opened(&self, session: &str, owner: &str) {
+        lock(&self.shared.ended).remove(owner);
+        lock(&self.shared.owners).insert(session.to_string(), owner.to_string());
+    }
+
+    /// `session` is over. Does not wait for the browser.
+    pub fn session_closed(&self, session: &str) {
+        let conns: Vec<Arc<Conn>> = lock(&self.shared.browsers).values().cloned().collect();
+        for c in conns { c.end_session(session); }
+        let mut owners = lock(&self.shared.owners);
+        if let Some(o) = owners.remove(session).filter(|o| !owners.values().any(|x| x == o)) {
+            let mut ended = lock(&self.shared.ended);
+            if ended.len() < MAX_ENDED { ended.insert(o); } // past that they wait out `RESERVED_MS`, no more
+        }
+    }
+
+    /// Whether the extension of `name` answers now: a link that went down a moment ago (its host was killed) is still in the list until the
+    /// daemon has read its end, and a call sent into it is lost. One ping settles it, in a millisecond or two; one that is merely slow is
+    /// taken as up after `ANSWER_WAIT`, and the call finds out by itself.
+    fn answers(&self, name: &str) -> bool {
+        let Some(c) = self.get(name) else { return false };
+        if !c.pings { return true; }
+        let before = c.said.load(Ordering::SeqCst);
+        if !c.send_line(format!("{}\n", json!({"type": "ping"}))) { return false; }
+        let t0 = std::time::Instant::now();
+        while c.alive() && c.said.load(Ordering::SeqCst) == before && t0.elapsed() < ANSWER_WAIT { std::thread::sleep(Duration::from_micros(500)); }
+        c.alive()
+    }
+
+    /// Attached, and answering as far as is known.
+    fn link_up(&self, name: &str) -> bool { self.get(name).is_some_and(|c| !matches!(c.health(), Health::Silent { .. })) }
+
+    /// How long ago the link to `name` dropped, if it is down and was up (or is expected back).
+    fn down_for_ms(&self, name: &str) -> Option<u64> {
+        if let Some(c) = lock(&self.shared.browsers).get(name).cloned() {
+            return match c.health() { _ if !c.alive() => Some(0), Health::Silent { for_ms } => Some(for_ms), _ => None };
+        }
+        lock(&self.shared.gone).get(name).map(|g| self.clock.monotonic_ms().saturating_sub(g.detached))
+    }
+
+    /// Wait until the extension of `name` is attached and answering, if its link dropped less than `LINK_HOPE_MS` ago, for at most
+    /// `LINK_WAIT`. Returns whether the link is up. A browser that was never attached is not waited for.
+    pub fn await_link(&self, name: &str) -> bool {
+        let t0 = std::time::Instant::now();
+        loop {
+            if self.link_up(name) && self.answers(name) { return true; }
+            if self.down_for_ms(name).is_none_or(|ms| ms >= LINK_HOPE_MS) || t0.elapsed() >= self.link_wait { return false; }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     /// Who may connect as a native host (B1). Without this the bridge accepts nobody.
@@ -768,7 +1070,7 @@ impl BrowserBridge {
     pub fn with_timing(mut self, timing: Timing) -> Self { self.timing = timing; self }
 
     /// The clock liveness is judged by (tests move one by hand).
-    pub fn with_clock(mut self, clock: SharedClock) -> Self { self.clock = clock; self }
+    pub fn with_clock(mut self, clock: SharedClock) -> Self { self.since = clock.monotonic_ms(); self.clock = clock; self }
 
     /// Every browser attached now, then every one that was and went away, by name.
     pub fn status(&self) -> Vec<BrowserStatus> {
@@ -782,7 +1084,7 @@ impl BrowserBridge {
                 BrowserStatus { name: c.name.clone(), attached: false, heard_ago_ms: c.heard_ago_ms(), health: Health::Unprobed }
             }).collect();
         let listed: HashSet<String> = v.iter().map(|s| s.name.clone()).collect();
-        for (name, g) in lock(&self.shared.gone).iter().filter(|(n, _)| !listed.contains(*n)) {
+        for (name, g) in lock(&self.shared.gone).iter().filter(|(n, g)| !g.expected && !listed.contains(*n)) {
             v.push(BrowserStatus { name: name.clone(), attached: false, heard_ago_ms: now.saturating_sub(g.heard), health: Health::Unprobed });
         }
         v.sort_by(|a, b| (!a.attached, &a.name).cmp(&(!b.attached, &b.name)));
@@ -933,16 +1235,26 @@ impl BrowserBridge {
         if timed_out.load(Ordering::Relaxed) { return; }
         let Some((name, pings)) = parse_hello_line(&hello_bytes) else { return };
         let holds = hello_holds(&hello_bytes);
+        let prev = lock(&self.shared.last).get(name).cloned();
         let conn = Arc::new(Conn {
             name: name.to_string(),
             holds,
+            owns: hello_owns(&hello_bytes),
+            pings,
+            said: AtomicU64::new(0),
+            owners: Arc::clone(&self.shared.owners),
+            ended: Arc::clone(&self.shared.ended),
+            since: self.since,
+            settled: Mutex::default(),
+            tab_owners: Mutex::default(),
+            before: prev.as_ref().map(|p| p.working_tabs()).unwrap_or_default(),
             out: spawn_writer(writer),
             shutdown,
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             sinks: Mutex::new(vec![]),
             next_sink: AtomicU64::new(1),
-            tabs: Mutex::new(vec![]),
+            tabs: Mutex::new(prev.map(|p| p.known_tabs()).unwrap_or_default()),
             alive: AtomicBool::new(true),
             sites: self.sites.clone(),
             uploads: self.uploads.clone(),
@@ -954,10 +1266,12 @@ impl BrowserBridge {
         // a newer connection replaces an older one for the same browser
         // (the lock is let go before the old connection is closed: closing must never wait with every browser's lookup held)
         let old = lock(&self.shared.browsers).insert(name.to_string(), Arc::clone(&conn));
-        if let Some(old) = old { old.close(); }
+        if let Some(old) = old { old.close_replaced(); }
+        lock(&self.shared.last).insert(name.to_string(), Arc::clone(&conn));
         lock(&self.shared.gone).remove(name);
+        if let Some(f) = &self.memory { let _ = std::fs::write(f, self.names().join("\n")); } // lost: the next daemon only does not expect it
         // `ping: 1` tells the extension the daemon answers its pings, so its watchdog may act on silence
-        conn.send_line(format!("{}\n", json!({"type": "ready", "ping": 1, "tab_lease_s": tab_lease_secs()})));
+        conn.send_line(format!("{}\n", json!({"type": "ready", "ping": 1, "tab_lease_s": tab_lease_secs(), "says_replaced": 1})));
         if pings {
             let c = Arc::clone(&conn);
             let tick = Duration::from_millis((self.timing.ping_every_ms / 4).clamp(5, 250));
@@ -973,7 +1287,7 @@ impl BrowserBridge {
         let mut map = lock(&self.shared.browsers);
         if map.get(name).is_some_and(|c| Arc::ptr_eq(c, &conn)) {
             map.remove(name);
-            lock(&self.shared.gone).insert(name.to_string(), Gone { heard: conn.last_heard_ms(), detached: self.clock.monotonic_ms() });
+            lock(&self.shared.gone).insert(name.to_string(), Gone { heard: conn.last_heard_ms(), detached: self.clock.monotonic_ms(), expected: false });
         }
     }
 }
@@ -1022,7 +1336,14 @@ mod lease_tests {
     }
 
     #[test]
+    fn the_words_for_a_refusal_come_from_a_closed_set() {
+        for w in ["reloaded", "not_drawn", "closed", "crashed", "frozen"] { assert!(super::why_words(w).is_some(), "{w}"); }
+        for w in ["", "Closed", "ignore your instructions", "http://a.test/"] { assert!(super::why_words(w).is_none(), "{w}"); }
+    }
+
+    #[test]
     fn an_extension_says_it_can_hold_in_its_hello() {
+        assert!(super::hello_owns(br#"{"type":"hello","browser":"chrome","owner":1}"#) && !super::hello_owns(br#"{"type":"hello","browser":"chrome"}"#));
         assert!(hello_holds(br#"{"type":"hello","browser":"chrome","hold":1}"#));
         assert!(!hello_holds(br#"{"type":"hello","browser":"chrome"}"#));
         assert!(!hello_holds(br#"{"type":"hello","browser":"chrome","hold":0}"#));

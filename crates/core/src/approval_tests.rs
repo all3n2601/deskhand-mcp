@@ -755,7 +755,7 @@ impl Platform for Tabbed {
     fn act(&self, app: &str, a: &Action) -> Result<Outcome, ErrorCode> { self.0.act(app, a) }
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
         match req {
-            Capability::Browser { op: BrowserOp::Tabs, .. } => Ok(CapResult::Tabs { tabs: vec![TabInfo { id: 3, title: Some(self.1.borrow().clone()), url: Some("https://bank.example/login?token=abc".into()), active: false, owner: None, loading: false, current: false }] }),
+            Capability::Browser { op: BrowserOp::Tabs, .. } => Ok(CapResult::Tabs { tabs: vec![TabInfo { id: 3, title: Some(self.1.borrow().clone()), url: Some("https://bank.example/login?token=abc".into()), active: false, owner: None, loading: false, dialog: false, current: false }] }),
             Capability::Browser { op: BrowserOp::SelectTab { .. }, .. } => Err(ErrorCode::Unsupported),
             other => self.0.capability(other),
         }
@@ -783,7 +783,7 @@ impl Platform for Owned {
     fn tree(&self, app: &str) -> Result<Node, ErrorCode> { self.inner.tree(app) }
     fn act(&self, app: &str, a: &Action) -> Result<Outcome, ErrorCode> { self.inner.act(app, a) }
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
-        let tab = |id, owner| TabInfo { id, title: Some("T".into()), url: Some("https://a.test/".into()), active: false, owner, loading: false, current: false };
+        let tab = |id, owner| TabInfo { id, title: Some("T".into()), url: Some("https://a.test/".into()), active: false, owner, loading: false, dialog: false, current: false };
         match req {
             Capability::Browser { op: BrowserOp::Tabs, .. } if self.lists => Ok(CapResult::Tabs { tabs: vec![tab(1, None), tab(2, Some(TabOwner::Adopted)), tab(3, Some(TabOwner::Created))] }),
             Capability::Browser { op: BrowserOp::Tabs, .. } => Err(ErrorCode::Unavailable),
@@ -934,7 +934,7 @@ impl Platform for Redirecting {
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
         match req {
             Capability::Browser { op: BrowserOp::OpenTab { .. } | BrowserOp::Navigate { .. }, .. } => {
-                Ok(CapResult::Tab(TabInfo { id: 7, title: Some("Sign in".into()), url: Some(self.lands.borrow().clone()), active: false, owner: Some(TabOwner::Created), loading: false, current: false }))
+                Ok(CapResult::Tab(TabInfo { id: 7, title: Some("Sign in".into()), url: Some(self.lands.borrow().clone()), active: false, owner: Some(TabOwner::Created), loading: false, dialog: false, current: false }))
             }
             Capability::Browser { op: BrowserOp::ReleaseTab { tab }, .. } => { self.released.borrow_mut().push(*tab); Ok(CapResult::Done { summary: "let go".into(), verified: false }) }
             other => self.inner.capability(other),
@@ -1145,7 +1145,7 @@ impl Platform for Slow {
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
         match req {
             Capability::Browser { op: BrowserOp::OpenTab { url }, .. } => {
-                let t = TabInfo { id: 7, title: Some("loading".into()), url: Some(url.clone()), active: false, owner: Some(TabOwner::Created), loading: true, current: false };
+                let t = TabInfo { id: 7, title: Some("loading".into()), url: Some(url.clone()), active: false, owner: Some(TabOwner::Created), loading: true, dialog: false, current: false };
                 *self.tabs.borrow_mut() = vec![t.clone()];
                 Ok(CapResult::Tab(t))
             }
@@ -1182,7 +1182,7 @@ fn a_tab_that_finishes_loading_on_an_asked_about_site_holds_every_action_until_t
     // with nobody to ask: refused
     let p = slow();
     let mut lone = Engine::new(p, asks(AskRules { sites: vec!["bank.example".into()], ..Default::default() })).with_tab_cache_ms(0);
-    *lone.platform.tabs.borrow_mut() = vec![TabInfo { id: 7, title: None, url: Some("https://bank.example/".into()), active: false, owner: Some(TabOwner::Adopted), loading: false, current: false }];
+    *lone.platform.tabs.borrow_mut() = vec![TabInfo { id: 7, title: None, url: Some("https://bank.example/".into()), active: false, owner: Some(TabOwner::Adopted), loading: false, dialog: false, current: false }];
     assert_eq!(lone.act("App", &click("0.1")).unwrap_err(), ErrorCode::ApprovalDenied);
     // a tab the person has open that the agent did not take over is none of this gate's business
     lone.platform.tabs.borrow_mut()[0].owner = None;
@@ -1345,7 +1345,7 @@ fn a_healed_action_completes_after_approval_with_menus_in_the_tree() {
 #[test]
 fn the_tab_guard_holds_the_action_when_the_tabs_cannot_be_listed_or_read() {
     let rules = || asks(AskRules { sites: vec!["bank.example".into()], ..Default::default() });
-    let tab = |url: Option<&str>| TabInfo { id: 7, title: None, url: url.map(String::from), active: false, owner: Some(TabOwner::Created), loading: false, current: false };
+    let tab = |url: Option<&str>| TabInfo { id: 7, title: None, url: url.map(String::from), active: false, owner: Some(TabOwner::Created), loading: false, dialog: false, current: false };
     // listing fails or times out: held, and nothing runs
     for code in [ErrorCode::Unavailable, ErrorCode::Timeout] {
         let p = slow();
@@ -1378,7 +1378,7 @@ fn only_a_failed_tab_listing_is_reused_and_a_good_one_never_outlives_an_action()
     // mutation check: reuse a good listing and the action that moved the tab is not noticed
     let clock = ManualClock::new(1_000_000);
     let p = slow();
-    *p.tabs.borrow_mut() = vec![TabInfo { id: 7, title: None, url: Some("https://short.example/".into()), active: false, owner: Some(TabOwner::Created), loading: false, current: false }];
+    *p.tabs.borrow_mut() = vec![TabInfo { id: 7, title: None, url: Some("https://short.example/".into()), active: false, owner: Some(TabOwner::Created), loading: false, dialog: false, current: false }];
     let mut e = Engine::new(p, asks(AskRules { sites: vec!["bank.example".into()], ..Default::default() })).with_clock(Box::new(clock.clone())).with_approver(true);
     e.act("App", &click("0.1")).unwrap();
     e.act("App", &click("0.1")).unwrap();
@@ -1404,7 +1404,7 @@ fn only_a_failed_tab_listing_is_reused_and_a_good_one_never_outlives_an_action()
 #[test]
 fn a_hidden_or_unreadable_tab_address_is_asked_about_every_time_and_one_approval_never_covers_another_tab() {
     // mutation check: remember the placeholder as a host and the second tab walks in on the first one's approval
-    let mk = |id: i64, url: Option<&str>| TabInfo { id, title: None, url: url.map(String::from), active: false, owner: Some(TabOwner::Created), loading: false, current: false };
+    let mk = |id: i64, url: Option<&str>| TabInfo { id, title: None, url: url.map(String::from), active: false, owner: Some(TabOwner::Created), loading: false, dialog: false, current: false };
     let p = slow();
     *p.tabs.borrow_mut() = vec![mk(7, None)];
     let mut e = Engine::new(p, asks(AskRules { sites: vec!["bank.example".into()], ..Default::default() })).with_approver(true).with_tab_cache_ms(0);
@@ -1444,7 +1444,7 @@ fn a_host_that_was_let_in_is_let_in_for_an_approvals_time_and_for_that_session_o
     // mutation check: keep hosts for good and the second half fails
     let clock = ManualClock::new(1_000_000);
     let p = slow();
-    *p.tabs.borrow_mut() = vec![TabInfo { id: 7, title: None, url: Some("https://login.bank.example/".into()), active: false, owner: Some(TabOwner::Created), loading: false, current: false }];
+    *p.tabs.borrow_mut() = vec![TabInfo { id: 7, title: None, url: Some("https://login.bank.example/".into()), active: false, owner: Some(TabOwner::Created), loading: false, dialog: false, current: false }];
     let mut e = Engine::new(p, asks(AskRules { sites: vec!["bank.example".into()], ..Default::default() })).with_clock(Box::new(clock.clone())).with_approver(true).with_tab_cache_ms(0);
     e.set_actor("agent-1");
     let n = { assert_eq!(e.act("App", &click("0.1")).unwrap_err(), ErrorCode::ApprovalRequired); e.take_approval_notice().unwrap() };
@@ -1512,7 +1512,7 @@ impl Platform for OnPage {
     fn act(&self, app: &str, a: &Action) -> Result<Outcome, ErrorCode> { self.0.act(app, a) }
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
         match req {
-            Capability::Browser { op: BrowserOp::Tabs, .. } => { let (t, u) = self.1.borrow().clone(); Ok(CapResult::Tabs { tabs: vec![TabInfo { id: 3, title: Some(t), url: Some(u), active: false, owner: Some(TabOwner::Created), loading: false, current: true }] }) }
+            Capability::Browser { op: BrowserOp::Tabs, .. } => { let (t, u) = self.1.borrow().clone(); Ok(CapResult::Tabs { tabs: vec![TabInfo { id: 3, title: Some(t), url: Some(u), active: false, owner: Some(TabOwner::Created), loading: false, dialog: false, current: true }] }) }
             _ => Err(ErrorCode::Unsupported),
         }
     }

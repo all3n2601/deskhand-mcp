@@ -61,7 +61,14 @@ impl BrowserPlatform {
     /// Whether a tab or page operation naming `app` has an extension to go to.
     pub fn serves_browser_ops(&self, app: &str) -> bool { self.bridge.get(Self::served_name(app)).is_some() }
 
+    /// The connection to the browser `app` names, with the calling session's tabs given back to it if it has just come back (`Conn::settle`).
     fn conn(&self, app: &str) -> Result<Arc<Conn>, ErrorCode> {
+        let c = self.conn_as_it_is(app)?;
+        c.settle(&self.session());
+        Ok(c)
+    }
+
+    fn conn_as_it_is(&self, app: &str) -> Result<Arc<Conn>, ErrorCode> {
         let name = Self::served_name(app);
         if let Some(c) = self.bridge.get(name) { return Ok(c); }
         if self.bridge.recently_detached(name) {
@@ -96,7 +103,12 @@ impl BrowserPlatform {
                 xframes::refuse_inside(&conn, tab.tab, &el)?; // R6.2: a frame of another site is read and filled, never clicked
                 let r = conn.call(json!({"cmd": "click", "tab": tab.tab, "el": el, "expect_url": tab.url}))?;
                 // a click's effect (navigation, a toggle) is not generically readable back; a dialog is: the page is held behind it
-                Ok(click_outcome(id, &r))
+                let out = click_outcome(id, &r);
+                // nor is a tab it opened: that is the agent's too, and it would not be seen otherwise
+                Ok(match r.get("opened").and_then(Value::as_i64) {
+                    Some(t) => Outcome::new(format!("{}; the page opened tab {t}, which is yours too: browser_select_tab (tab {t}, show false) to work in it", out.summary), false),
+                    None => out,
+                })
             }
             // wave2/browser: fill (replace, verified), a key press, focus and hover; the rest has no meaning in a page
             Action::SetValue(ElementId(id), text) => set_value(&conn, &self.session(), id, text),
@@ -187,11 +199,10 @@ impl Platform for BrowserPlatform {
         let conn = self.conn(app)?;
         self.calls.inc();
         let tabs = conn.tabs()?;
-        conn.prune(&tabs);
-        // the tab the agent chose (opened or selected) if it still exists, else the one the person is looking at
+        // the tab the agent chose (opened or selected); if that one is gone, nothing (it is told so); with none chosen, the one the person is looking at
         let session = self.session();
         // the person's active tab is the fallback, unless another session owns it: then nothing is read for this one
-        let reading = conn.current_tab(&session).or_else(|| tabs.iter().find(|t| t.active && !conn.owned_by_other(&session, t.tab)).map(|t| t.tab));
+        let reading = conn.working(&session, &tabs)?.or_else(|| tabs.iter().find(|t| t.active && !conn.owned_by_other(&session, t.tab)).map(|t| t.tab));
         let mut root = Node::new("", "AXApplication").with_title(app);
         for t in &tabs {
             // A tab the site policy forbids is shown as a placeholder: no title, no address, no content.
@@ -258,11 +269,15 @@ impl Platform for BrowserPlatform {
     fn lease_ended(&self, app: &str, session: &str) {
         if let Some(conn) = self.bridge.get(Self::served_name(app)) { conn.clear_current(session); }
     }
+    fn session_opened(&self, session: &str, owner: &str) { self.bridge.session_opened(session, owner); }
+    fn session_closed(&self, session: &str) { self.bridge.session_closed(session); }
 
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
         match req {
             Capability::Browser { app, op } => {
-                let r = browser_op(&*self.conn(app)?, &self.session(), op)?;
+                // letting go of a tab happens under the hub lock when a session ends: the browser is not asked anything first
+                let conn = if matches!(op, BrowserOp::ReleaseTab { .. }) { self.conn_as_it_is(app)? } else { self.conn(app)? };
+                let r = browser_op(&conn, &self.session(), op)?;
                 // page versions are kept under the extension's name, whichever name the call used
                 if let BrowserOp::CloseTab { tab } = op { self.clocks.lock().unwrap_or_else(|p| p.into_inner()).forget_tab(Self::served_name(app), *tab); } // its page version goes with it
                 Ok(r)
@@ -320,12 +335,26 @@ impl CompositeLive {
     /// shows for the same browser (`Google Chrome` for `Chrome`). The desktop path refuses web content on purpose, so a secret for a
     /// browser with an extension is never the desktop's.
     fn in_page(&self, app: &str) -> bool { self.attached(app) || self.browser.serves_browser_ops(app) }
+    /// A read the link dropped under is made once more when the link is back (`await_link`): a read changes nothing, so it may be. Anything
+    /// that may have acted is not: the caller is told that it is not known.
+    fn read_again<T>(&self, app: &str, read: impl Fn() -> Result<T, ErrorCode>) -> Result<T, ErrorCode> {
+        let name = BrowserPlatform::served_name(app);
+        let link = self.browser.bridge.get(name);
+        let r = read();
+        if !matches!(r, Err(ErrorCode::Unavailable)) || link.is_some_and(|l| l.alive()) { return r; } // it answered, or did not in time, over a link that holds
+        if self.browser.bridge.await_link(name) { read() } else { r }
+    }
+}
+
+/// Browser operations that only look.
+fn only_reads(op: &BrowserOp) -> bool {
+    matches!(op, BrowserOp::Tabs | BrowserOp::ReadText { .. } | BrowserOp::FormSnapshot | BrowserOp::Frames | BrowserOp::ElementAt { .. } | BrowserOp::Screenshot { .. } | BrowserOp::WaitSelector { .. } | BrowserOp::PageState | BrowserOp::PageErrors)
 }
 
 impl deskhand_core::LiveSource for CompositeLive {
     fn serves(&self, app: &str) -> bool { self.attached(app) || (!self.in_the_gap(app) && self.inner.serves(app)) }
     fn tree_view(&self, app: &str, menus: bool) -> Result<Node, ErrorCode> {
-        if self.attached(app) { Platform::tree_view(&self.browser, app, menus) }
+        if self.attached(app) { self.read_again(app, || Platform::tree_view(&self.browser, app, menus)) }
         else if self.in_the_gap(app) { Err(ErrorCode::Unavailable) } // it attached or left between the decision and this call: nothing is read of the wrong app
         else { self.inner.tree_view(app, menus) }
     }
@@ -370,7 +399,13 @@ impl deskhand_core::LiveSource for CompositeLive {
             _ => req.app().is_none_or(|a| !self.in_the_gap(a)) && self.inner.can_capability(req),
         }
     }
+    fn await_link(&self, app: &str, page: bool) {
+        // under another name than the extension's own, only a page operation is the browser's: the rest is about its window
+        let name = BrowserPlatform::served_name(app);
+        if page || name == app { self.browser.bridge.await_link(name); }
+    }
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
+        if let Capability::Browser { app, op } = req { if only_reads(op) { return self.read_again(app, || self.browser.capability(req)); } }
         route_capability(&self.browser, |a| self.attached(a) || self.browser.reconnecting(a), |a, id| self.inner.picker_page(a, id), |r| self.inner.capability(r), req)
     }
     fn picker_page(&self, app: &str, picker_id: &str) -> PickerPage { self.inner.picker_page(app, picker_id) }
@@ -452,7 +487,11 @@ impl<P: Platform> Composite<P> {
     /// moment ago. The grace ends early when the browser is no longer running (the person quit it, so no extension will come
     /// back): its name is then the desktop backend's, which answers honestly that it is gone.
     fn handles(&self, app: &str) -> bool {
-        self.browser.attached(app) || (self.browser.reconnecting(app) && self.inner.apps().map_or(true, |a| a.iter().any(|n| n == app)))
+        self.browser.attached(app) || (self.browser.reconnecting(app) && self.inner.apps().map_or(true, |a| a.iter().any(|n| {
+            // the desktop may list the browser under its other name (`Google Chrome` for the extension's `Chrome`), and each of several running ones with its pid
+            let n = deskhand_core::split_instance(n).0;
+            n == app || deskhand_core::browser_names(app).iter().any(|b| b.eq_ignore_ascii_case(n))
+        })))
     }
 }
 
@@ -528,6 +567,8 @@ impl<P: Platform> Platform for Composite<P> {
 
     fn set_session(&self, session: Option<&str>) { self.browser.set_session(session); self.inner.set_session(session); }
     fn lease_ended(&self, app: &str, session: &str) { self.browser.lease_ended(app, session); self.inner.lease_ended(app, session); }
+    fn session_opened(&self, session: &str, owner: &str) { self.browser.session_opened(session, owner); self.inner.session_opened(session, owner); }
+    fn session_closed(&self, session: &str) { self.browser.session_closed(session); self.inner.session_closed(session); }
     fn unavailable_detail(&self, app: &str) -> Option<String> {
         // Only a call that went to the browser leaves a note for it (the bridge writes it as the call fails); one that went to
         // `inner` leaves none, so asking is harmless, and asking always forgets the note so it cannot outlive its call.
@@ -614,12 +655,9 @@ fn set_value(conn: &Conn, session: &str, id: &str, text: &str) -> Result<Outcome
 /// tab to be one this session opened or took over: with none chosen the person's tab is only ever read.
 fn working_tab(conn: &Conn, session: &str, use_: Use) -> Result<Tab, ErrorCode> {
     let tabs = conn.fetch_tabs()?;
-    let t = match conn.current_tab(session) {
-        Some(c) => match tabs.iter().find(|t| t.tab == c) {
-            Some(t) => t.clone(),
-            // the tab the agent chose is gone (the person closed it, or its window): never the person's own tab instead
-            None => return Err(ErrorCode::NotFound),
-        },
+    // the tab the agent chose; if it is gone (the person closed it, or its window), never the person's own tab instead
+    let t = match conn.working(session, &tabs)? {
+        Some(c) => tabs.iter().find(|t| t.tab == c).cloned().ok_or(ErrorCode::NotFound)?,
         None => tabs.iter().find(|t| t.active && !conn.owned_by_other(session, t.tab)).cloned().ok_or(ErrorCode::NotFound)?,
     };
     if !conn.sites().allows_url(&t.url) { return Err(ErrorCode::PolicyBlocked); }
@@ -647,7 +685,7 @@ fn type_secret_in_page(conn: &Conn, app: &str, session: &str, secret: &deskhand_
         return Err(refuse(ErrorCode::PolicyBlocked, "this secret is bound to no web site, so it is never typed into a page: start the daemon with --secret-bind-site <name>=<host or *.domain>. Nothing was typed".into()));
     }
     // never the person's own tab: with no tab the agent chose, whatever field the person has focused would be judged by nobody
-    if conn.current_tab(session).is_none() {
+    if conn.chosen(session)?.is_none() {
         return Err(refuse(ErrorCode::NotFound, "no tab of yours is chosen: browser_open_tab (or browser_select_tab) the page first, focus its password field, then type the secret. Nothing was typed".into()));
     }
     let tab = working_tab(conn, session, Use::Write)?;
@@ -680,7 +718,7 @@ fn type_text(conn: &Conn, session: &str, text: &str) -> Result<Outcome, ErrorCod
     if text.is_empty() || text.chars().count() > MAX_FILL_CHARS { return Err(ErrorCode::InvalidInput); }
     // never the person's own tab: with no tab the agent chose, whatever field the person has focused (a half-written
     // message) would take the text, and nothing here has judged that field. A key press has no such risk of leaving words.
-    if conn.current_tab(session).is_none() { return Err(ErrorCode::NotFound); }
+    if conn.chosen(session)?.is_none() { return Err(ErrorCode::NotFound); }
     let tab = working_tab(conn, session, Use::Read)?;
     let real = real_typing(conn, &tab, text)?;
     if real == Some(true) { return type_real(conn, &tab, text, "the field listens for keys itself"); }
@@ -1047,7 +1085,7 @@ fn check_url(conn: &Conn, url: &str) -> Result<(), ErrorCode> {
 }
 
 /// Where the browser said a tab ended up after opening or navigating.
-struct Landed { tab: i64, url: String, title: String, loading: bool }
+struct Landed { tab: i64, url: String, title: String, loading: bool, dialog: bool }
 
 impl Landed {
     fn parse(v: &Value) -> Result<Self, ErrorCode> {
@@ -1056,6 +1094,7 @@ impl Landed {
             url: str_of(v, "url"),
             title: str_of(v, "title"),
             loading: v.get("loading").and_then(Value::as_bool) == Some(true),
+            dialog: v.get("dialog").and_then(Value::as_bool) == Some(true),
         })
     }
 }
@@ -1072,7 +1111,7 @@ fn judge(conn: &Conn, session: &str, landed: &Landed, owner: TabOwner, close_if_
     conn.claim(session, landed.tab, owner);
     conn.set_current(session, landed.tab);
     let owner = conn.owner_of(session, landed.tab);
-    Ok(CapResult::Tab(TabInfo { id: landed.tab, title: Some(landed.title.clone()), url: Some(landed.url.clone()), active: false, owner, loading: landed.loading, current: false }))
+    Ok(CapResult::Tab(TabInfo { id: landed.tab, title: Some(landed.title.clone()), url: Some(landed.url.clone()), active: false, owner, loading: landed.loading, dialog: landed.dialog, current: false }))
 }
 
 fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, ErrorCode> {
@@ -1080,32 +1119,33 @@ fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, E
         BrowserOp::Tabs => {
             let tabs = conn.fetch_tabs()?;
             conn.prune(&tabs);
+            conn.settle(session); // a tab of this client's that the list shows and it did not have yet (one its page opened) is its own from here
             Ok(CapResult::Tabs { tabs: tabs.iter().map(|t| {
                 // a forbidden tab is a number and nothing else: no title, no address, not even the host
                 let ok = conn.sites().allows_url(&t.url);
-                TabInfo { id: t.tab, title: ok.then(|| t.title.clone()), url: ok.then(|| t.url.clone()), active: t.active, owner: conn.owner_of(session, t.tab).or(t.held.then_some(TabOwner::Held)), loading: ok && t.loading, current: conn.current_tab(session) == Some(t.tab) }
+                TabInfo { id: t.tab, title: ok.then(|| t.title.clone()), url: ok.then(|| t.url.clone()), active: t.active, owner: conn.owner_of(session, t.tab).or((t.held && !conn.owned_by_other(session, t.tab)).then_some(TabOwner::Held)), loading: ok && t.loading, dialog: false, current: conn.current_tab(session) == Some(t.tab) }
             }).collect() })
         }
         BrowserOp::OpenTab { url } => {
             check_url(conn, url)?;
-            let landed = Landed::parse(&conn.call(json!({"cmd": "open_tab", "url": url}))?)?;
+            let landed = Landed::parse(&conn.call(json!({"cmd": "open_tab", "url": url, "owner": conn.owner_tag(session)}))?)?;
             // tracked before it is judged, so that even a tab that landed somewhere forbidden is ours to close
             conn.claim(session, landed.tab, TabOwner::Created);
             judge(conn, session, &landed, TabOwner::Created, true)
         }
         BrowserOp::Navigate { url, tab } => {
             check_url(conn, url)?;
-            let target = tab.or_else(|| conn.current_tab(session)).ok_or(ErrorCode::NotFound)?;
+            let target = match tab { Some(t) => *t, None => conn.working(session, &conn.fetch_tabs()?)?.ok_or(ErrorCode::NotFound)? };
             let owner = conn.owner_of(session, target).ok_or(ErrorCode::NotFound)?; // not the agent's: not even acknowledged
-            let landed = Landed::parse(&conn.call(json!({"cmd": "navigate", "tab": target, "url": url}))?)?;
+            let landed = Landed::parse(&conn.call(json!({"cmd": "navigate", "tab": target, "url": url, "owner": conn.owner_tag(session)}))?)?;
             judge(conn, session, &landed, owner, false)
         }
         BrowserOp::SelectTab { tab, show } => {
-            if conn.owned_by_other(session, *tab) { return Err(ErrorCode::NotFound); } // another session's tab
             let tabs = conn.fetch_tabs()?;
+            if conn.owned_by_other(session, *tab) { conn.note_reserved(*tab); return Err(ErrorCode::NotFound); } // another session's tab
             let t = tabs.iter().find(|t| t.tab == *tab).ok_or(ErrorCode::NotFound)?;
             if !conn.sites().allows_url(&t.url) { return Err(ErrorCode::PolicyBlocked); }
-            let landed = Landed::parse(&conn.call(json!({"cmd": "select", "tab": tab, "expect_url": t.url, "show": show}))?)?;
+            let landed = Landed::parse(&conn.call(json!({"cmd": "select", "tab": tab, "expect_url": t.url, "show": show, "owner": conn.owner_tag(session)}))?)?;
             // the extension answered for the page it activated: if that moved, it is judged like any landing
             if !conn.sites().allows_url(&landed.url) {
                 conn.notify(json!({"cmd": "release", "tab": tab})); // the extension adopted it before we could judge: undo that
@@ -1114,7 +1154,7 @@ fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, E
             // a tab an earlier session left is the agent's again (and closed with it), not a person's tab taken over
             conn.claim(session, *tab, if t.held { TabOwner::Created } else { TabOwner::Adopted });
             conn.set_current(session, *tab);
-            Ok(CapResult::Tab(TabInfo { id: *tab, title: Some(landed.title), url: Some(landed.url), active: t.active || *show, owner: conn.owner_of(session, *tab), loading: landed.loading, current: false }))
+            Ok(CapResult::Tab(TabInfo { id: *tab, title: Some(landed.title), url: Some(landed.url), active: t.active || *show, owner: conn.owner_of(session, *tab), loading: landed.loading, dialog: landed.dialog, current: false }))
         }
         BrowserOp::HandBack { tab } => {
             conn.owner_of(session, *tab).ok_or(ErrorCode::NotFound)?; // only what the agent opened or took over
@@ -1122,8 +1162,8 @@ fn browser_op(conn: &Conn, session: &str, op: &BrowserOp) -> Result<CapResult, E
             conn.forget(session, *tab);
             // still there, and where: the address only if the policy lets the agent see it (it may have moved since)
             Ok(match conn.fetch_tabs().map(|ts| ts.into_iter().find(|t| t.tab == *tab)) {
-                Ok(Some(t)) if conn.sites().allows_url(&t.url) => CapResult::Tab(TabInfo { id: *tab, title: Some(t.title), url: Some(t.url), active: t.active, owner: None, loading: false, current: false }),
-                Ok(Some(_)) => CapResult::Tab(TabInfo { id: *tab, title: None, url: None, active: false, owner: None, loading: false, current: false }),
+                Ok(Some(t)) if conn.sites().allows_url(&t.url) => CapResult::Tab(TabInfo { id: *tab, title: Some(t.title), url: Some(t.url), active: t.active, owner: None, loading: false, dialog: false, current: false }),
+                Ok(Some(_)) => CapResult::Tab(TabInfo { id: *tab, title: None, url: None, active: false, owner: None, loading: false, dialog: false, current: false }),
                 Ok(None) => CapResult::Done { summary: format!("tab {tab} is gone: nothing left to hand back"), verified: false },
                 // handed back all the same: only where the tab is now could not be read
                 Err(_) => CapResult::Done { summary: format!("handed back tab {tab}; the browser did not say where it is now"), verified: false },
@@ -1182,7 +1222,7 @@ fn wait_selector(conn: &Conn, session: &str, selector: &str, wait_ms: u32) -> Re
     if !now.iter().find(|x| x.tab == t.tab).is_some_and(|x| conn.sites().allows_url(&x.url)) { return Err(ErrorCode::PolicyBlocked); }
     let n = |k: &str| r.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
     let (Some(visible), Some(hidden)) = (n("visible"), n("hidden")) else { return Err(ErrorCode::Unavailable) };
-    let state = SelectorState { visible, hidden, waited_ms: n("waited_ms").unwrap_or(0).min(MAX_WAIT_SLICE_MS + 1000) };
+    let state = SelectorState { visible, hidden, waited_ms: n("waited_ms").unwrap_or(0).min(MAX_WAIT_SLICE_MS + 1000), undrawn: visible == 0 && r.get("undrawn").and_then(Value::as_bool) == Some(true) };
     Ok(CapResult::Text { text: serde_json::to_string(&state).map_err(|_| ErrorCode::Unavailable)? })
 }
 
@@ -1321,9 +1361,10 @@ fn credentials_cancel(conn: &Conn, session: &str, ticket: &str) -> Result<CapRes
 
 /// The tab the debugger tools work on: one the agent chose (never the person's own tab by default), at an address the policy allows.
 fn chosen_tab(conn: &Conn, session: &str) -> Result<Tab, ErrorCode> {
-    if conn.current_tab(session).is_none() { return Err(ErrorCode::NotFound); }
+    if conn.chosen(session)?.is_none() { return Err(ErrorCode::NotFound); }
     working_tab(conn, session, Use::Read)
 }
+
 
 fn dialog_of(r: &Value) -> Option<DialogInfo> {
     let d = r.get("dialog").filter(|d| d.is_object())?;

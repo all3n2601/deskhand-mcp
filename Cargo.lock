@@ -397,6 +397,7 @@ name = "deskhand-rpc"
 version = "0.13.6"
 dependencies = [
  "deskhand-core",
+ "getrandom",
  "libc",
  "serde",
  "serde_json",

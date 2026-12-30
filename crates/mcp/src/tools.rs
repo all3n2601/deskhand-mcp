@@ -643,9 +643,10 @@ pub(crate) fn where_now<B: Backend>(b: &mut B, app: &str, id: &str) -> Result<(S
 }
 /// `where_now` for several elements, `None` for each that is gone or cannot be told from others.
 pub(crate) fn all_now<B: Backend>(b: &mut B, app: &str, ids: &[&str]) -> Result<(Vec<Option<String>>, Node), ErrorCode> {
-    let then = b.refs().latest_tree(app);
+    let (then, forgotten) = (b.refs().latest_tree(app), b.refs().is_forgotten(app));
     let now = view(b, app, false)?;
-    let at: Vec<Option<String>> = ids.iter().map(|id| match &then { Some(t) => deskhand_core::reaim(t, id, &now), None => Some(id.to_string()) }).collect();
+    // (the daemon was lost earlier in this same call, and with it the read the position is one in: it is not taken for one in the new page)
+    let at: Vec<Option<String>> = ids.iter().map(|id| match &then { Some(t) => deskhand_core::reaim(t, id, &now), None => (!forgotten).then(|| id.to_string()) }).collect();
     for (from, to) in ids.iter().zip(&at) { if let Some(to) = to { b.refs().moved_call(app, from, to); } }
     Ok((at, now))
 }

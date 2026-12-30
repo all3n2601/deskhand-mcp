@@ -381,6 +381,10 @@ impl ActLane {
     }
 }
 
+/// What stands for a client's secret wherever it has to be kept or compared: a hash, so that whoever reads it (the browser extension keeps
+/// it beside each tab) cannot present the secret itself.
+pub fn client_owner(client_token: &str) -> String { crate::sha256::hex(format!("deskhand-client-v1:{client_token}").as_bytes()) }
+
 /// How many processes a session is protected by at most (see `Hub::note_session_peer`).
 const MAX_HOST_PIDS: usize = 8;
 
@@ -500,7 +504,8 @@ impl<P: Platform> Hub<P> {
     fn drop_if_expired(&mut self, app: &str) {
         let now = self.clock.now_ms();
         if self.leases.get(lease_key(app)).is_some_and(|l| l.expires_ms <= now) {
-            if let Some(l) = self.leases.remove(lease_key(app)) { if l.owner != PERSON { self.engine.platform.lease_ended(lease_key(app), &l.owner); } } // wave2/browser
+            // the platform is not told: the session's tabs are still its own, and a call after a long think goes to the tab it was working in
+            self.leases.remove(lease_key(app));
         }
         self.expire_window_leases(app); // R7.6
     }
@@ -542,6 +547,12 @@ impl<P: Platform> Hub<P> {
         self.next += 1;
         self.sessions.insert(sid.clone(), SessionState { name: name.to_string(), policy, host_pids, host_saturated: false });
         Ok(sid)
+    }
+
+    /// The client behind `sid` named itself with a secret (`session.open`, `client_token`). Only a hash of it goes further: it is what a
+    /// browser's tabs are marked with, so that they come back to this client's next session and to nobody else's. Neither is logged.
+    pub fn bind_client(&mut self, sid: &str, client_token: &str) {
+        if self.sessions.contains_key(sid) { self.engine.platform.session_opened(sid, &client_owner(client_token)); }
     }
 
     /// The risky-action mode that applies to `sid`'s next action now (taint escalation included): method `risky_mode`,
@@ -592,6 +603,7 @@ impl<P: Platform> Hub<P> {
         self.leases.retain(|_, l| l.owner != sid);
         self.drop_window_leases_of(sid); // R7.6
         self.release_browser_tabs(sid); // wave2/browser
+        self.engine.platform.session_closed(sid);
         self.engine.forget_actor(sid);
         self.log(sid, "session.close", None, Some(format!("name={}", audit_name(&s.name))), "ok");
         if let Some(r) = self.recorder.as_mut() { r.closed(sid); }

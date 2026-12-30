@@ -51,7 +51,7 @@ export async function run(c) {
   });
 
   // ---- 2. a link that goes quiet with the port still open ----
-  await check("a link that goes quiet (the native host is suspended): doctor calls it silent, calls fail at once saying it is reconnecting, the watchdog connects through a new host, the next call works", async () => {
+  await check("a link that goes quiet (the native host is suspended): doctor calls it silent, a call made meanwhile waits for the watchdog, which connects through a new host, and is served", async () => {
     const pids = c.hostPids();
     assert(pids.length === 1, "expected one host process, found " + JSON.stringify(pids));
     c.cleanups.push(() => { try { process.kill(pids[0], "SIGKILL"); } catch {} });
@@ -60,14 +60,14 @@ export async function run(c) {
     const silentAt = await until(() => /not answering pings/.test(c.bridgeLine()), 30_000);
     assert(silentAt !== null, "never judged silent: " + c.bridgeLine());
     const said = c.bridgeLine().trim();
-    const r = await tool("browser_tabs", {}, 20_000);
-    assert(r.error && /reconnect/i.test(r.text) && r.ms < 1500, `${r.ms} ms: ${r.text}`);
+    const r = await tool("browser_tabs", {}, 30_000);
+    assert(!r.error && r.ms < 25_000, `${r.ms} ms: ${r.text}`);
     const back = await until(() => /answers pings/.test(c.bridgeLine()) && !c.hostPids().every((p) => p === pids[0]), 60_000);
     assert(back !== null, "the extension never reconnected: " + c.bridgeLine());
     const after = await tool("browser_tabs", {}, 20_000);
     assert(!after.error, after.text);
     try { process.kill(pids[0], "SIGKILL"); } catch {}
-    return `judged silent ${silentAt} ms after the host stopped ("${said.slice(0, 120)}"); a call failed in ${r.ms} ms; through a new host ${Math.round(performance.now() - t0)} ms after the stop`;
+    return `judged silent ${silentAt} ms after the host stopped ("${said.slice(0, 120)}"); a call waited ${r.ms} ms and was served; through a new host ${Math.round(performance.now() - t0)} ms after the stop`;
   });
 
   // ---- 3. the browser stops the extension's service worker, as it does an idle one ----
