@@ -4,10 +4,11 @@
 //! writes (wait for the person, check which window, read back, compare) is `deskhand_core::apply_window`, shared
 //! with the fake backend and tested there; this file only reads and writes attributes.
 //!
-//! Limits, from how accessibility works: only windows on the current Space are listed, and a window id is its
-//! position under the app root (so closing a window renumbers the others; the engine tells windows apart by
-//! title before acting). Not run against a real app by the author: see the manual checklist in the PR.
-use super::{ax, resolve, yield_to_human};
+//! A window id is its position under the app root, so closing a window renumbers the others; the engine tells windows apart by
+//! title before acting, and a read-back follows the window-server id. Accessibility lists only the windows on the Space in front:
+//! `ax::children` adds those on other Spaces, and one it cannot reach (nothing ever looked at it) is still told of here, under the id
+//! `w<window number>`, so that an app is never said to have no window when it has one.
+use super::{ax, cgwin, note_unavailable, pid_of, resolve, skylight, yield_to_human};
 use core_foundation::base::CFType;
 use deskhand_core::{apply_window, child_id, parse_path, Bounds, ErrorCode, Outcome, WindowInfo, WindowOp, WindowSystem};
 
@@ -23,10 +24,27 @@ impl Mac<'_> {
     /// The window at `id`: refuses anything that is not a window, so a window write can never be a press on
     /// some other element.
     fn window(&self, id: &str) -> Result<CFType, ErrorCode> {
+        if let Some(n) = id.strip_prefix('w').and_then(|n| n.parse::<u32>().ok()) { return self.introduce(n); }
         let path = parse_path(id).filter(|p| p.len() == 1).ok_or(ErrorCode::InvalidInput)?;
         let el = resolve(self.app, &path)?;
         if ax::string_attr(&el, "AXRole").as_deref() != Some("AXWindow") { return Err(ErrorCode::InvalidInput); }
         Ok(el)
+    }
+}
+
+impl Mac<'_> {
+    /// The window `id` on another Space that accessibility has no element for yet. An app makes one for the window it takes as its key
+    /// window, so it is told that this is it (without coming to the front), and from then on the window is listed like the others.
+    fn introduce(&self, id: u32) -> Result<CFType, ErrorCode> {
+        let pid = pid_of(self.app).ok_or(ErrorCode::NotFound)?;
+        if !cgwin::windows_elsewhere(pid).iter().any(|w| w.id == id) { return Err(ErrorCode::NotFound); }
+        let _lent = skylight::Loan::lend(pid, id, true);
+        if _lent.is_none() { skylight::make_key(pid, id); }
+        let root = self.root()?;
+        ["AXMainWindow", "AXFocusedWindow"].iter().filter_map(|n| ax::attr(&root, n)).find(|w| skylight::window_of(w) == Some(id)).inspect(|w| skylight::remember(pid, id, w)).ok_or_else(|| {
+            note_unavailable(self.app, "that window is on another Space and the app does not tell accessibility about it, so nothing in it can be read or changed. Nothing was done. It can be read once its Space has been in front (activate_app interrupts the person)");
+            ErrorCode::Unsupported
+        })
     }
 }
 
@@ -35,7 +53,8 @@ impl WindowSystem for Mac<'_> {
         let root = self.root()?;
         let hidden = ax::bool_attr(&root, "AXHidden").unwrap_or(false);
         let focused = ax::attr(&root, "AXFocusedWindow");
-        let mut out = vec![];
+        let pid = pid_of(self.app).ok_or(ErrorCode::NotFound)?;
+        let mut out: Vec<WindowInfo> = vec![];
         for (i, el) in ax::children(&root).into_iter().enumerate() {
             if ax::string_attr(&el, "AXRole").as_deref() != Some("AXWindow") { continue; }
             let minimized = ax::bool_attr(&el, "AXMinimized").unwrap_or(false);
@@ -46,8 +65,20 @@ impl WindowSystem for Mac<'_> {
             w.main = ax::bool_attr(&el, "AXMain").unwrap_or(false);
             w.focused = focused.as_ref().is_some_and(|f| *f == el);
             w.on_screen = !minimized && !hidden;
+            if let Some(n) = skylight::window_of(&el) {
+                w.handle = Some(n.to_string());
+                w.other_space = w.on_screen && skylight::elsewhere(n) == Some(true);
+            }
             w.close_label = ax::attr(&el, "AXCloseButton").and_then(|b| label_of(&b));
             out.push(w);
+        }
+        // an id that `introduce` takes: `raise` on it makes it an ordinary one
+        for w in cgwin::windows_elsewhere(pid) {
+            if out.iter().any(|o| o.handle.as_deref() == Some(w.id.to_string().as_str())) { continue; }
+            let mut o = WindowInfo::new(format!("w{}", w.id), w.title.clone()).at(w.x.round() as i32, w.y.round() as i32, w.w.round() as i32, w.h.round() as i32);
+            o.handle = Some(w.id.to_string());
+            o.other_space = true;
+            out.push(o);
         }
         Ok(out)
     }
