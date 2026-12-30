@@ -169,7 +169,7 @@ await check("react-select-like combobox with a portal menu: one call, the single
   const acts = auditActs();
   const { r, v } = await one("react-select-like combobox (portal)", /PopUpButton "Location"/, "calif", `document.querySelector("#loc .rs__single-value")?.textContent`);
   assert(v === "California", `the control shows ${v}`);
-  assert(auditActs() - acts >= 3, `each step is in the audit log (press, type, press): ${auditActs() - acts} act lines`);
+  assert(auditActs() - acts >= 2, `each step is in the audit log (press the control, press the option): ${auditActs() - acts} act lines`);
   return `${r.text.split("\n")[0]}; ${auditActs() - acts} act lines in the audit log`;
 });
 await check("typeahead: one call, the box holds the label", async () => {

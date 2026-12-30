@@ -72,7 +72,7 @@ pub fn registry() -> Vec<Check> {
         Check { id: "r7.8-top", rows: &["R7.8"], title: "deskhand top --once against the running daemon", needs: DESK, run: top::run },
         Check { id: "r1.2-yield", rows: &["R1.2"], title: "typing is held back while you type, and goes on after", needs: Needs { person: true, tool: Some("type_text"), ..DESK }, run: yield_human::run },
         Check { id: USER_STOP_ID, rows: &["R4.3"], title: "Escape twice stops the session; resume lets it act again", needs: Needs { person: true, ..DESK }, run: user_stop::run },
-        Check { id: "r1.3-pointer", rows: &["R1.3"], title: "click_at, hover, drag and scroll: refused behind, and with --foreground allow done in front then handed back", needs: Needs { foreground: true, tool: Some("click_at"), ..DESK }, run: pointer::run },
+        Check { id: "r1.3-pointer", rows: &["R1.3"], title: "click_at, hover, drag and scroll: done behind the terminal with nothing coming forward (or refused there, and with --foreground allow done in front then handed back)", needs: Needs { foreground: true, tool: Some("click_at"), ..DESK }, run: pointer::run },
         Check { id: "r6.8-keys", rows: &["R6.8"], title: "real keys, masked and date inputs: extension/test/run.mjs and background.mjs (headless Chromium)", needs: BROWSER, run: browser::keys },
         Check { id: "r6.11-captcha", rows: &["R6.11"], title: "CAPTCHA and bot-wall fixtures: extension/test/captcha.mjs (headless Chromium)", needs: BROWSER, run: browser::captcha },
         Check { id: "r6.10-stable-ids", rows: &["R6.10"], title: "stable ids on a multi-step form: extension/test/stable-ids.mjs (Chrome for Testing, throwaway profile)", needs: BROWSER, run: browser::stable_ids },

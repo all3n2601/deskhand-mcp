@@ -10,7 +10,7 @@ Sources: Munim's own README and release for what it claims; our own measurements
 
 **Munim is the more complete and more mature product today.** It has signed, notarized releases and an npm launcher; it is used on macOS, Windows and Linux; it can click, hover, scroll and type into an app that is behind another window without bringing it forward; it draws an agent pointer; it has 60 tools, including network, console, downloads, JavaScript evaluation, a scripting tool, recording, speech and a live screen capture.
 
-**deskhand is the more controlled and more checkable one, and the smaller.** Every write is read back. Every call passes a policy and approval layer the model cannot change, and lands in a hash-chained audit log. Several agents can share one desktop through a daemon with leases. It starts in 5 ms against 136 ms and advertises 60 tools in 51 KB against 60 in 107 KB. It does this without any private macOS API, which is also why it cannot work the pointer on an app that stays in the background: it can bring the app forward for one action (`--foreground`) and hand the front back.
+**deskhand is the more controlled and more checkable one, and the smaller.** Every write is read back. Every call passes a policy and approval layer the model cannot change, and lands in a hash-chained audit log. Several agents can share one desktop through a daemon with leases. It starts in 5 ms against 136 ms and advertises 60 tools in 51 KB against 60 in 107 KB. On macOS it also works the pointer on a window that stays behind others; elsewhere it can bring the app forward for one action (`--foreground`) and hand the front back.
 
 Pick Munim if you want the most capable agent on your own machine today and you are comfortable with what it can do in the background. Pick deskhand if a person has to be able to say what an agent may touch, approve the risky parts, and audit afterwards, or if you want the smallest, fastest tool surface. Neither has a task-success benchmark with a model in the loop; the claims below are about the tools, not about how well an agent uses them.
 
@@ -60,8 +60,8 @@ The read and write timings in [benchmark.md](benchmark.md) were taken against Mu
 | Write verified by reading it back | ✅ every write; says `NOT verified` when it cannot | not described |
 | Stale id | ✅ re-found or refused (self-heal on by default) | ✅ refused |
 | Scroll an area | ✅ by element through its scroll bars, in the background | ✅ |
-| Click, hover, drag, scroll at a point | ◐ **app in front**, nothing covering the point; or, with `--foreground allow` or `ask`, the app is brought forward for that one action and the front handed back | ✅ **in the background, without bringing it forward** (events addressed to the window with SkyLight on macOS; Windows and Linux differ, see its README) |
-| `cmd` shortcuts in a background app | ◐ refused by default (use `menu_action`); brought forward for one chord with `--foreground` | ✅ run through the menu bar |
+| Click, hover, drag, scroll at a point | ✅ on macOS in the background: behind others, covered, on another Space (minimized or hidden: only through accessibility); on Windows and Linux X11 ◐ the app in front, or with `--foreground allow` or `ask` brought forward for that one action | ✅ **in the background, without bringing it forward** (events addressed to the window with SkyLight on macOS; Windows and Linux differ, see its README) |
+| `cmd` shortcuts in a background app | ✅ on macOS (an app minimized or hidden may ignore it); elsewhere ◐ brought forward for one chord with `--foreground` | ✅ run through the menu bar |
 | Agent pointer overlay | ◐ macOS: a small click-through pointer that glides to the target of a pointer action, rings on a click and fades; no captions, no `point_at`; off with `--no-indicator` | ✅ lavender pointer, `point_at` with captions |
 | Window management | ✅ `list_windows`, `manage_window` | ✅ `list_windows`, `set_window` |
 | Quit and launch | ✅ | ✅ |
@@ -124,22 +124,17 @@ Both are guard rails for an agent that follows its instructions. Neither is a sa
 
 ## Where each is ahead, in one place
 
-**Munim is ahead on:** pointer input that does not bring the app forward; the agent pointer overlay's captions and `point_at`; live screen capture and display capture; dialog-first reads and Electron support; browser network, console, downloads, evaluate, scroll and drag; scripting; recording; speech; Windows and Linux; signed releases and the npm launcher; and breadth of clients tried.
+**Munim is ahead on:** background pointer input on Windows and to windows that are not drawn; the agent pointer overlay's captions and `point_at`; live screen capture and display capture; dialog-first reads and Electron support; browser network, console, downloads, evaluate, scroll and drag; scripting; recording; speech; Windows and Linux; signed releases and the npm launcher; and breadth of clients tried.
 
-**deskhand is ahead on:** read-back verification of every write; the approval, taint, risky and budget layers; the hash-chained audit log; multi-agent sessions and leases; start-up time and tool-list size; replay, eval, recipes, schedules and plugins; the foreground rule that hands the front back and refuses to override the stop key, `user_active` or the risky gate; and not relying on private macOS APIs.
+**deskhand is ahead on:** read-back verification of every write; the approval, taint, risky and budget layers; the hash-chained audit log; multi-agent sessions and leases; start-up time and tool-list size; replay, eval, recipes, schedules and plugins; the foreground rule that hands the front back and refuses to override the stop key, `user_active` or the risky gate; and a public fallback and an off switch for the private macOS calls it uses.
 
 ## What deskhand still cannot do for a background app
 
-The old Swift server and Munim deliver pointer input to a window that is not in front by posting events through a private macOS interface. deskhand decided against private interfaces ([roadmap](roadmap.md), decision D1), so its pointer code uses only the public `CGEventPostToPid`.
+The old Swift server and Munim deliver pointer input to a window that is not in front by posting events through a private macOS interface. deskhand first decided against private interfaces ([roadmap](roadmap.md), decision D1) and reopened that on 30 December 2026: it now does the same on macOS, one event per click and without telling the front app that it lost the focus ([focus.md](focus.md#background-input-on-macos)). What it does not have is the old server's virtual display for minimized windows and hidden apps.
 
 Two things that were gaps are not any more. The **foreground rule** exists: `--foreground block|ask|allow` (policy-file key `foreground`) lets an agent bring an app forward for one pointer action or `cmd` chord and hands the front back ([focus.md](focus.md#foreground-actions-and-the-pointer)). The **agent pointer overlay** exists on macOS, drawn for pointer actions that passed every gate. Neither has been run against real apps yet ([manual-tests.md](manual-tests.md)).
 
-What is still a gap: **pointer input to an app that stays in the background and never comes forward.** deskhand either refuses (`block`, the default) or brings the app to the front for the action; it does not post private events into the window behind. The options left, none chosen:
-
-1. Measure whether public background clicks and scrolls work on real apps. Cheap, and may close most of the gap.
-2. Reopen D1 and offer private delivery behind a flag.
-
-Until one is done, an agent task that must click a coordinate in a window that cannot be brought forward, even for a moment, is better served by Munim.
+What is still a gap on macOS: **pointer input to a minimized window or a hidden app** beyond a click on an element and a scroll, which go through accessibility; everything else there is refused with the reason. On Windows and Linux X11 the pointer still needs the app in front.
 
 ## What was not done
 

@@ -308,6 +308,7 @@ impl HubActJob {
         // R4.9: a backend may keep why a call failed per thread: ask here, on the thread that made the call, and carry the answer
         let detail = match &result {
             Err(ErrorCode::Unavailable | ErrorCode::NotFound) => src.unavailable_detail(app),
+            Err(e) if crate::engine::not_sent_has_a_reason(action, *e) => src.unavailable_detail(app),
             // a browser says in words why a secret was not typed into a page (not bound to its site, not a password field)
             Err(ErrorCode::PolicyBlocked | ErrorCode::Unsupported | ErrorCode::VerifyFailed) if matches!(action, Action::TypeSecret { .. }) => src.unavailable_detail(app),
             _ => None,
@@ -379,6 +380,10 @@ impl ActLane {
         ActTurn { _app: app, front }
     }
 }
+
+/// What stands for a client's secret wherever it has to be kept or compared: a hash, so that whoever reads it (the browser extension keeps
+/// it beside each tab) cannot present the secret itself.
+pub fn client_owner(client_token: &str) -> String { crate::sha256::hex(format!("deskhand-client-v1:{client_token}").as_bytes()) }
 
 /// How many processes a session is protected by at most (see `Hub::note_session_peer`).
 const MAX_HOST_PIDS: usize = 8;
@@ -499,7 +504,8 @@ impl<P: Platform> Hub<P> {
     fn drop_if_expired(&mut self, app: &str) {
         let now = self.clock.now_ms();
         if self.leases.get(lease_key(app)).is_some_and(|l| l.expires_ms <= now) {
-            if let Some(l) = self.leases.remove(lease_key(app)) { if l.owner != PERSON { self.engine.platform.lease_ended(lease_key(app), &l.owner); } } // wave2/browser
+            // the platform is not told: the session's tabs are still its own, and a call after a long think goes to the tab it was working in
+            self.leases.remove(lease_key(app));
         }
         self.expire_window_leases(app); // R7.6
     }
@@ -541,6 +547,12 @@ impl<P: Platform> Hub<P> {
         self.next += 1;
         self.sessions.insert(sid.clone(), SessionState { name: name.to_string(), policy, host_pids, host_saturated: false });
         Ok(sid)
+    }
+
+    /// The client behind `sid` named itself with a secret (`session.open`, `client_token`). Only a hash of it goes further: it is what a
+    /// browser's tabs are marked with, so that they come back to this client's next session and to nobody else's. Neither is logged.
+    pub fn bind_client(&mut self, sid: &str, client_token: &str) {
+        if self.sessions.contains_key(sid) { self.engine.platform.session_opened(sid, &client_owner(client_token)); }
     }
 
     /// The risky-action mode that applies to `sid`'s next action now (taint escalation included): method `risky_mode`,
@@ -591,6 +603,7 @@ impl<P: Platform> Hub<P> {
         self.leases.retain(|_, l| l.owner != sid);
         self.drop_window_leases_of(sid); // R7.6
         self.release_browser_tabs(sid); // wave2/browser
+        self.engine.platform.session_closed(sid);
         self.engine.forget_actor(sid);
         self.log(sid, "session.close", None, Some(format!("name={}", audit_name(&s.name))), "ok");
         if let Some(r) = self.recorder.as_mut() { r.closed(sid); }
@@ -1200,6 +1213,12 @@ impl<P: Platform> Hub<P> {
         let was = self.engine.resume();
         self.log("person", "resume", None, Some(format!("was_stopped={was}")), "ok");
     }
+
+    /// See `Engine::keep_stop_in`.
+    pub fn keep_stop_in(&mut self, file: std::path::PathBuf) { self.engine.keep_stop_in(file); }
+
+    /// Notice a stop the person has asked for since the last action (it is otherwise noticed by the next one).
+    pub fn notice_stop(&mut self) -> bool { self.engine.is_stopped() }
 
     /// Record that a session tried to resume and was refused.
     pub fn note_resume_refused(&mut self, sid: &str) {
@@ -1903,7 +1922,7 @@ mod tests {
             Ok(TreeRead::Full { tree, .. }) => Ok(tree.note),
             other => Err(other.map(|_| ())),
         };
-        let shipped = "hint: cmd shortcuts need it in front; no scroll_to_visible/increment on some controls";
+        let shipped = "hint: no scroll_to_visible/increment on some controls";
         assert_eq!(note(&mut h, &a), Ok(Some(shipped.to_string())));
         assert_eq!(note(&mut h, &a), Ok(None), "told once");
         assert_eq!(note(&mut h, &b), Ok(Some(shipped.to_string())), "b is told for itself");

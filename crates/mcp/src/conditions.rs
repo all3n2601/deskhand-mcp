@@ -70,7 +70,7 @@ pub fn settle_config(settle_ms: Option<u64>) -> SettleConfig {
 }
 
 fn read<'a, B: Backend>(b: &mut B, app: &str, menus: bool, slot: &'a mut Option<Node>) -> Result<&'a Node, ErrorCode> {
-    if slot.is_none() { *slot = Some(b.tree_view(app, menus)?); }
+    if slot.is_none() { *slot = Some(crate::tools::view(b, app, menus)?); }
     Ok(slot.as_ref().expect("just filled"))
 }
 
@@ -199,7 +199,7 @@ fn parse(a: &WaitArgs) -> Result<Wait, String> {
 
 /// What the app shows now, as a size the model can weigh before reading it.
 fn state_size<B: Backend>(b: &mut B, app: &str) -> String {
-    match b.tree_view(app, false) {
+    match crate::tools::view(b, app, false) {
         Ok(t) => format!("the app currently shows {} elements ({} lines in read_tree)", t.count(), crate::tools::render_tree_in(&t, None, usize::MAX, None, false, &|_| false, &mut deskhand_core::Fmt::compact(&mut |_: &str| "e".to_string())).lines().count()),
         Err(c) => format!("could not re-read {app}: {c}"),
     }

@@ -963,3 +963,121 @@ The four runs above were each done twice: once on `da3ba96` and once on the fina
 - `deskhand browser install --browser firefox` always writes the registry value on Windows, even with `--dir` (there is no flag to skip it), which is why the test parks the key at once and arms it later.
 
 Cleanup done: the downloaded installers and extracted copies stay in the scratch folder (outside the repos) for later runs; nothing was installed; no scheduled task, service or file association was made.
+
+## A long form from one read, 30 Dec 2026 (macOS, headless Chrome for Testing 160.0.8195.19, throwaway profile)
+
+- Command: `cargo build -p deskhand-cli && node extension/test/e2e/run.mjs --only long-form`. The page (`extension/test/e2e/fixtures/long-form.html`) is made up and has the habits of the forms that failed: searchable dropdowns that open as the mouse button goes down and wait for a focus event, status lines written above the control, lists fetched after a pause, two dropdowns called "Country", a phone picker that shows "+ 1", a multi-select with remove buttons, curly apostrophes, two "Attach" buttons over hidden file inputs, and a form that is drawn again at every choice.
+- One `browser_form_snapshot` and one `read_tree`, then 11 dropdowns, 3 texts and 2 files by the names they gave: 0 errors in a background tab (`document.visibilityState` is `hidden` throughout the dropdowns) and 0 in a visible one, every field holding exactly what was asked for and nothing submitted. The same scenario on 0.13.6 (commit 6a313be): 14 of 16 calls failed in the background tab and 13 in the visible one.
+- The same by hand against the real `react-select` 5 with React 18, in a page kept outside the repository, in a background tab: 9 of 9 dropdowns from one read (an async one after its ambiguous label was refused once, by design).
+- Not run: a real Greenhouse or Workday page, the owner's Chrome, Firefox or Zen, Linux and Windows (the CI job `browser-e2e` runs every scenario on Linux and macOS; it had not run on this change when this was written).
+
+## Window states on macOS, 30 December 2026
+
+Every native tool against a window in every state a person leaves one in. macOS 27.3.1, one display (1512x982), the person away. **Fixture only:** a throwaway AppKit app (`crates/platform-macos/tests/fixture/Fixture.swift`: buttons, checkbox, text field, long text area, canvas, pop-up, sheet) that writes a line for every event that reaches it, so a cell below is what the app received and not what the tool said. A second copy of it was the cover. Nothing of the person's was read or acted on.
+
+Before is `6a313be` (0.13.6), after is this change. `ok` = arrived and took effect; `refused` = nothing sent, with the reason; `wrong` = answered with another window's picture; `none` = sent, no effect.
+
+| Tool | Behind another app | Covered whole | Another Space | Full screen, another app in front | In front | Minimized | App hidden |
+|---|---|---|---|---|---|---|---|
+| `list_windows`, `read_tree` | ok, ok | ok, ok | ok (1), ok | ok, ok | ok, ok | ok, ok | ok, ok |
+| `press`, `set_value` | ok, ok | ok, ok | ok (1), ok | ok, ok | ok, ok | ok, ok | ok, ok |
+| `type_text`, `press_key` (plain key) | ok, ok | ok, ok | ok, ok | ok, ok | ok, ok | refused, refused (2) | ok, ok |
+| `press_key` `cmd+a` | refused, **ok** | refused, **ok** | refused, **ok** | refused, **ok** | ok, ok | refused, none (3) | refused, none (3) |
+| `click_at` an element | refused, **ok** | refused, **ok** | refused, **ok** | refused, **ok** | refused (4), **ok** | refused, **ok** (5) | refused, **ok** (5) |
+| `click_at` a point; double; right; `drag` | refused, **ok** | refused, **ok** | refused, **ok** | refused, **ok** | refused (4), **ok** | refused, refused (6) | refused, refused (6) |
+| `scroll` at a point | refused, **ok** | refused, **ok** | refused, **ok** | refused, **ok** | refused (4), **ok** | refused, **ok** (5) | refused, **ok** (5) |
+| `scroll` an element by lines | ok, ok | ok, ok | ok, ok | ok, ok | ok, ok | ok, ok | ok, ok |
+| `hover` | refused, none (7) | refused, none (7) | refused, none (7) | refused, none (7) | refused (4), none (7) | refused, refused | refused, refused |
+| `screenshot`, `zoom`, `ocr` | ok, ok | ok, ok | wrong, **ok** | ok, ok | ok, ok | wrong, **ok** | wrong, **ok** |
+
+Each cell is before, after. In every cell, before and after, the front app and the cursor were the same afterwards, and the cover received nothing. The covered column was also run after the change with controls that ignore the first click on an inactive window: the same results.
+
+1. Before, only for a window that accessibility already knew (this fixture's one main window). An app whose windows were opened on another Space had none in `list_windows`.
+2. Keys go to a key window, and an app with only minimized windows has none. The answer says so; `set_value` and `append_text` work.
+3. The chord is delivered and the app does nothing with it. The answer says it may have been ignored.
+4. A full-screen overlay window of the Screenshot app was open on this Mac, and counted as covering every point. On a Mac without one, the old build clicks a window that is in front.
+5. Through accessibility (a press, the scroll bars), which the answer says.
+6. `conflict`: such a window takes no mouse events. The old Swift engine moved it to a virtual display for this; that was not brought back.
+7. The event is posted, but AppKit hover is drawn from tracking areas, which follow the real cursor. It worked only in a full-screen window in front.
+
+| While the task runs | Before | After |
+|---|---|---|
+| App hung (`SIGSTOP`): click, key, scroll, press, read, list | `press` and `read_tree` 18 s, `list_windows` 8 s and "no windows" | `unavailable` in about 2 s each; nothing arrives when it wakes, and it works again then |
+| Window moved or resized between read and act, click by id | refused | ok; a point from before the move that is now outside is refused |
+| Sheet open, click its button | refused | ok |
+| Pop-up menu opened by click, item clicked by id (also on another Space) | refused | ok |
+| Window closed | refused; `list_windows` says none | the same |
+| Window reopened; app quit; app started again | refused; refused; refused | ok; refused; ok |
+| Three windows, click by id in each; a point where they overlap | refused | ok; the topmost gets it |
+| Window flipped front and back while six clicks run | refused | six of six arrive |
+| App that comes forward when it is pressed | not run | the front stays with, or goes back to, the person's app |
+
+**Chromium** (Chrome for Testing 146 with a throwaway profile, page events logged): click, right, double, drag and scroll arrive in the background. On another Space all but the wheel do; that scroll is reported as not verified.
+
+**How to run it again:** `cargo test -p deskhand-platform-macos --test window_states -- --ignored --test-threads=1` (add `DESKHAND_LIVE_FRONT=1` for the states that take the front for some seconds). Needs Accessibility, Screen Recording and `swiftc`; it builds the fixture in `$TMPDIR/deskhand-fixture`.
+
+**A window on another Space that nothing has read yet** (listed as `w<number>`): closing it, and a click at a point only it has, are refused; after `manage_window` `raise` both work, and the app in front stays. With `--risky deny` such a click is refused by the gate.
+
+**Through a daemon:** the matrix was run in-process (`deskhand mcp`). A click, a scroll, `cmd+a` and `list_windows` on the covered fixture were also run through a daemon on its own socket, with the same results.
+
+**Fallback:** with `DESKHAND_PRIVATE_API=off` the fixture behind another app gave the "before" results: every pointer tool and `cmd+a` answered `foreground_required`, nothing was sent, and the rest worked.
+
+**Not run:** a second display (there was none), a window covered only in part as a state of its own (the same path as covered), Safari, TextEdit, Calculator or any other real app, an Electron app, another macOS version.
+
+### Real apps in the background (30 Dec 2026, macOS 27.3)
+
+Calculator and TextEdit, opened with `open -g`, driven through `deskhand mcp --start-daemon` on a private socket with Finder in front the whole time. After every step the front app and the real cursor were read: neither ever changed.
+
+| State | What was done | Result |
+|---|---|---|
+| behind | five `click_at` on Calculator's buttons; `cmd+a`, `type_text`, `cmd+z` in TextEdit | 7 x 8 = 56; text replaced, then back |
+| covered (Calculator moved over TextEdit) | double-click, typing, a drag that selects, a wheel at a point, `cmd+a`, `cmd+z` in TextEdit | all took effect |
+| minimized, restored, hidden, shown again | a different sum in each | 72, 42, 63, 32, all right |
+
+Not tried here: another Space and a second display with real apps, Safari, an Electron app.
+
+## Browser tabs under window states and link loss, macOS, 30 December 2026
+
+Chrome for Testing 160.0.8195.19 with throwaway profiles and an own daemon, socket and audit log, on macOS 27.3. "Before" is 0.13.6 (`6a313be`) driven by the same scenarios. In each window state: open tab, navigate, read, read_tree, press, fill, select option, press key, screenshot, form snapshot, `wait_for_selector` (met and timed out), content drawn in `requestAnimationFrame` ("frame"), content drawn by an `IntersectionObserver` ("lazy").
+
+`cargo build -p deskhand-cli && node extension/test/e2e/run.mjs --headed --only window-states` (29 of 29; with `DESKHAND_E2E_DEBUGGER=1`, the debugger switch on for the whole matrix, 29 of 29). It opens windows, in the background. "Said" means that it cannot be done in that state and the answer says so.
+
+| State | Before | After, debugger off | After, debugger on |
+| --- | --- | --- | --- |
+| tab in the background | frame and lazy never came | all work | all work |
+| tab in front; torn off into its own window | all work | all work | all work |
+| window minimized (tab behind, tab in front, during a call) | no screenshot, frame or lazy | screenshot, frame and lazy: said; the rest works | all work |
+| covered by another app | frame and lazy never came | screenshot, frame and lazy: said; the rest works | all work |
+| app hidden | no screenshot, frame or lazy | screenshot: said; the rest works | all work |
+| fullscreen, another Space in front | frame and lazy never came | all work | all work |
+| hidden past the browser's grace | no screenshot, frame or lazy | all work | all work |
+| the person switches tabs | no screenshot, frame or lazy | frame and lazy: said; the rest works | all work |
+| moved to another window, out of the group, group collapsed, tabs dragged, several windows | no screenshot, frame or lazy | all work | all work |
+| discarded | nearly nothing worked | all work (loaded again; what was typed is gone) | all work |
+| frozen, crashed | nearly nothing worked; the person's page was read instead | all work | all work |
+| the person closes the window | the person's page was read instead | said; a new tab works | the same |
+| no window open | `unavailable` | said after 14 s; works once there is a window | the same |
+| only an incognito window | not run | a tab opens in a new ordinary window | the same |
+| `target=_blank` | not run | the new tab is the agent's | the same |
+| popup by `window.open` | not run | the browser blocks it | the browser blocks it |
+| `alert`, `beforeunload` | not run | nothing hangs | the dialog is named at once and can be answered |
+| browser quit and started again (lease on, last session restored) | not run | the tab is the agent's again; a call made meanwhile waited 1 s | not run with the lease on |
+
+`node extension/test/e2e/run.mjs --only link-loss` (15 of 15; the whole headless suite 130 of 130). First call afterwards:
+
+| Link loss | Before | After |
+| --- | --- | --- |
+| native host killed (then read, tab list, select, press) | `unavailable` or `not_found` in about 0.1 s | works after 0.05 to 0.5 s, a press runs once |
+| native host killed five times in a row | `unavailable` | works after 0.15 s |
+| daemon killed mid-form; away for 20 s; ended by SIGTERM | `not_found` in about 0.1 s | same tab, text still there, after 0.6 s; 0.2 s; 3.9 s |
+| service worker stopped | `unavailable` | works after 5.5 s |
+| extension reloaded | aimed at the person's page (`policy_blocked`) | works after 0.06 s |
+| everything stopped for 50 s (SIGSTOP) | aimed at the person's page (`policy_blocked`) | works after 0.06 s |
+| two agents, daemon killed | the tab was not given back | each its own, and neither can take the other's |
+| a new client process | not run | given nothing; the kept tab is taken over by choosing it |
+
+Firefox 162.0.2 (a downloaded copy, throwaway profile, headless): `node extension/test/firefox.mjs <binary>`, 29 of 29.
+
+Mutation checks (the rule broken, a test seen to fail, the rule put back): the owner of a tab ignored by the daemon; one hash for every client; the 120 s reserve removed, and kept for a session seen to end; the ping before a call removed; `replaced` not sent; the owner ignored in the extension's `reclaim`; a tab restored from disk whatever its address; a child tab adopted whatever its address; the retry reset always, and never; the extra alarms never set, and never cleared.
+
+Not run: a real sleep of the machine (only the 50 s stop above and a fake clock), Memory Saver itself (`tabs.discard` and a freeze over DevTools instead), Chrome and Edge as people have them, headed windows on Windows and Linux, window states in Firefox. `gates-live.mjs` (12 of 14) and `viewer.mjs` fail in the same way on 0.13.6.

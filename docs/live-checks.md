@@ -49,8 +49,9 @@ and runs `target/debug/deskhand selftest --results deskhand-selftest-results --r
 - **It refuses to start** when the front app is not one it expects (common terminals and editors; `--expect-front <App>` names
   yours, `--proceed` starts anyway), when it cannot read the front app (unless `--proceed`), when TextEdit already runs (no
   override), or when the results directory is not empty and not its own.
-- **Nothing real before a yes.** The pointer check first sends only a *dry run* of a click (it must say it would be refused
-  `foreground_required`). The one real click on the blocking daemon, which MUST be refused and moves nothing, is sent only if you
+- **Nothing real before a yes.** The pointer check first sends only a *dry run* of a click. Where it says the click would be done
+  (macOS), each step is then asked for and sent to the scratch window behind your terminal, and the front app must not change.
+  Where it says `foreground_required` (`DESKHAND_PRIVATE_API=off`), the one real click on the blocking daemon, which MUST be refused and moves nothing, is sent only if you
   say yes to it. Then each foreground step is asked one at a time: it says what it will do, that it brings TextEdit forward and
   moves the pointer, and what it hands the front back to. Each step aims at the scratch text area by its element id and a spot
   inside it (`id` + `rx`/`ry`, a drag's end by `to_id`/`to_rx`/`to_ry`), read again just before the step, so a window you moved in
@@ -88,7 +89,7 @@ and runs `target/debug/deskhand selftest --results deskhand-selftest-results --r
 | `r7.8-top` | R7.8 | `deskhand top --once --json` against the private daemon (sessions, actions, rate). Your own daemon is not read unless you pass `--include-real-daemon` (then one frame, read-only, kept as evidence; it does not decide the verdict) | no |
 | `r1.2-yield` | R1.2 | you type in the terminal for about 6 s; meanwhile `type_text` into the document every 300 ms must come back `user_active`; after you stop, typing goes through | **yes** |
 | `r4.3-user-stop` | R4.3 | you press Escape twice; the next action is `stopped`, `metrics` counts it, `resume` lets the next one through | **yes** |
-| `r1.3-pointer` | R1.3 | a dry run of `click_at` behind your terminal must say `foreground_required`; after a yes, one real click must be refused the same way; then, each after a yes, `click_at`, `hover`, `drag`, `scroll` (anchored to the text area) with `--foreground allow`, each handing the front back | **yes, foreground** |
+| `r1.3-pointer` | R1.3 | a dry run of `click_at` behind your terminal; if it would be done, each after a yes, `click_at`, `hover`, `drag`, `scroll` for real behind the terminal, with the front app unchanged; if it says `foreground_required`, after a yes, one real click must be refused the same way; then, each after a yes, `click_at`, `hover`, `drag`, `scroll` (anchored to the text area) with `--foreground allow`, each handing the front back | **yes, foreground** |
 | `r6.8-keys` | R6.8 | `node extension/test/run.mjs` and `background.mjs` (in-page agent in headless Chromium: real keys, masks, dates, the secret guard) | no |
 | `r6.11-captcha` | R6.11 | `node extension/test/captcha.mjs` (CAPTCHA and bot-wall fixtures, headless Chromium) | no |
 | `r6.10-stable-ids` | R6.10 | `node extension/test/stable-ids.mjs` (three-step form that re-renders, through the daemon, Chrome for Testing) | no |

@@ -694,6 +694,7 @@ fn clear_modal(n: &mut Node) {
 }
 
 /// What reading one element came to.
+#[allow(clippy::large_enum_variant)] // made and taken apart at once, one at a time: a box would only cost an allocation per element
 enum Read {
     Node { node: Node, forced: bool },
     /// Not on screen at all (closed menus, hidden panes): out of the agent's view, not counted.

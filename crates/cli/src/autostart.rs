@@ -24,18 +24,82 @@ use std::time::{Duration, Instant};
 /// How long a freshly started daemon has to answer.
 const START_WAIT: Duration = Duration::from_secs(15);
 
+/// What the names of the daemon's own settings start with.
+const OWN_SETTINGS: &[&str] = &["DESKHAND_", "OTEL_"];
+
+/// Whether the daemon this server starts is given the environment variable `name`.
+///
+/// The daemon belongs to every session, so it must not carry the identity of the one that happened to start it. Agent hosts mark each
+/// process of a session through its environment and, when the session ends, kill whatever still carries the mark (T3 Code reads it back
+/// with `ps -E`, Linux hosts from `/proc/<pid>/environ`): neither a session of its own nor a second fork hides from that, and every
+/// other agent lost its daemon, mid-form, with SIGKILL and no word in the log. It is also not the place for a session's API keys.
+/// So it gets a list of what it uses (where things are, the display and accessibility bus, its own settings), not what is left after a
+/// list of known marks: the next host's mark has a name nobody here knows.
+/// Every one of the daemon's own settings (`OWN_SETTINGS`) is kept, and is part of its `fingerprint`.
+fn daemon_keeps(name: &str) -> bool {
+    const KEEP: &[&str] = &[
+        "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "TZ", "__CF_USER_TEXT_ENCODING",
+        "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "DESKTOP_SESSION",
+        "RUST_BACKTRACE",
+    ];
+    KEEP.contains(&name) || ["LC_", "XDG_"].iter().chain(OWN_SETTINGS).any(|p| name.starts_with(p))
+}
+
+/// Flags whose value is not a path. Any other flag's value may be one, and a relative path means another file in another folder.
+const NOT_PATHS: &[&str] = &[
+    "--allow", "--deny", "--allow-sites", "--deny-sites", "--ask", "--ask-sites", "--ask-actions", "--approver", "--approval-ttl", "--risky", "--foreground",
+    "--clipboard", "--browser", "--extension-id", "--grant", "--secret-bind", "--secret-bind-site", "--taint-guard", "--taint-trust", "--taint-untrusted",
+    "--shadow-risky", "--shadow-taint", "--shadow-allow", "--shadow-deny", "--max-actions-per-minute", "--max-read-bytes-per-minute", "--max-focus-steals",
+    "--focus-settle-ms", "--audit-max-bytes", "--audit-keep", "--otel-endpoint", "--otel-interval",
+];
+
+/// What decides a daemon's rules, as a hash: its flags in order, the settings it reads from the environment, and the folder it runs in
+/// when one of them is a relative path. Two that are equal start the same daemon. (`--socket` is left out: both ends know the socket.)
+pub fn fingerprint(flags: &[String]) -> String {
+    fingerprint_in(flags, std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())), &std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default())
+}
+
+fn fingerprint_in(flags: &[String], env: impl Iterator<Item = (String, String)>, cwd: &str) -> String {
+    let mut env: Vec<(String, String)> = env
+        .filter(|(k, _)| k != "DESKHAND_SOCKET" && (OWN_SETTINGS.iter().any(|p| k.starts_with(p)) || ["HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"].contains(&k.as_str())))
+        .collect();
+    env.sort();
+    let relative = |v: &str| v.split(',').any(|p| !Path::new(p.trim()).is_absolute());
+    let in_flags = flags.windows(2).any(|w| w[0].starts_with("--") && !w[1].starts_with("--") && !NOT_PATHS.contains(&w[0].as_str()) && relative(&w[1]));
+    let in_env = env.iter().any(|(k, v)| (k.ends_with("_DIR") || k == "DESKHAND_AUDIT" || k == "DESKHAND_BRIDGE") && relative(v));
+    let cwd = (in_flags || in_env).then_some(cwd);
+    deskhand_core::sha256::hex(serde_json::json!([flags, env, cwd]).to_string().as_bytes())
+}
+
 /// Connect to the daemon at `sock`; with `--start-daemon`, start one first if nothing is listening there.
 pub fn connect_or_start(cli: &Cli, sock: &Path) -> Result<Client, String> {
     if let Ok(c) = Client::connect_named(sock, "mcp") {
         if !cli.daemon_args.is_empty() {
             eprintln!("note: a daemon is already running at {}: the flags after `--` apply only to a daemon this server starts, so it keeps the rules it was started with", sock.display());
         }
-        return Ok(c);
+        return Ok(restarting(c, cli, sock));
     }
     if !cli.start_daemon {
         return Err(unreachable(sock, "mcp"));
     }
-    start(cli, sock)
+    start(cli, sock).map(|c| restarting(c, cli, sock))
+}
+
+/// With `--start-daemon`, a daemon that ends while this server runs is started again by the next call that finds it gone, exactly as
+/// it would have been at the start (same lock, same flags). Without this the server stayed attached to nothing: every call answered
+/// `unavailable` until some other session happened to start a daemon.
+///
+/// Only when that daemon was started with the very flags and settings this server would use: one it merely found running may have stricter rules (a
+/// deny list, a site list), and ending it must not be a way to swap them for this server's. A stop by the person outlives the daemon
+/// (`Engine::keep_stop_in`), so a restart does not lift it.
+fn restarting(c: Client, cli: &Cli, sock: &Path) -> Client {
+    if !cli.start_daemon { return c; }
+    if c.started_with() != Some(fingerprint(&cli.daemon_args).as_str()) {
+        eprintln!("note: the daemon at {} was not started with this server's flags and settings: if it ends, this server does not start another in its place", sock.display());
+        return c;
+    }
+    let (cli, sock) = (cli.clone(), sock.to_path_buf());
+    c.on_daemon_gone(move || start(&cli, &sock).map_err(|e| eprintln!("the daemon is gone and could not be started again: {e}")).is_ok())
 }
 
 fn unreachable(sock: &Path, name: &str) -> String {
@@ -100,6 +164,7 @@ fn start(cli: &Cli, sock: &Path) -> Result<Client, String> {
     cmd.arg("daemon");
     if let Some(s) = &cli.socket { cmd.arg("--socket").arg(s); }
     cmd.args(&cli.daemon_args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    cmd.env_clear().envs(std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(daemon_keeps)));
     // Detached twice over. Its own session: a signal to this server's group (a client that closes, a terminal that hangs up) does not
     // reach it. And a second fork, so that it is nobody's child: launchd (pid 1) adopts it at once. A client that ends a session by
     // killing everything that descends from the session's process (found by parent pid) then cannot find the daemon, which was
@@ -168,4 +233,30 @@ fn log_tail(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = text.lines().rev().take(4).collect();
     if lines.is_empty() { "no output".into() } else { lines.into_iter().rev().collect::<Vec<_>>().join(" | ") }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fingerprint_is_of_the_rules_not_of_how_they_are_spelled_in_one_folder() {
+        let f = |flags: &[&str], env: &[(&str, &str)], cwd: &str| {
+            fingerprint_in(&flags.iter().map(|s| s.to_string()).collect::<Vec<_>>(), env.iter().map(|(k, v)| (k.to_string(), v.to_string())), cwd)
+        };
+        // the usual case: agents in different projects with one configuration
+        assert_eq!(f(&["--browser-bridge", "--allow", "Google Chrome"], &[], "/a"), f(&["--browser-bridge", "--allow", "Google Chrome"], &[], "/b"));
+        assert_eq!(f(&["--policy-file", "/p.json"], &[], "/a"), f(&["--policy-file", "/p.json"], &[], "/b"));
+        // the same words, another file
+        assert_ne!(f(&["--policy-file", "p.json"], &[], "/a"), f(&["--policy-file", "p.json"], &[], "/b"));
+        assert_ne!(f(&["--upload-dirs", "/x,up"], &[], "/a"), f(&["--upload-dirs", "/x,up"], &[], "/b"));
+        assert_ne!(f(&["--a-flag-of-tomorrow", "p"], &[], "/a"), f(&["--a-flag-of-tomorrow", "p"], &[], "/b"));
+        assert_ne!(f(&[], &[("DESKHAND_AUDIT", "log")], "/a"), f(&[], &[("DESKHAND_AUDIT", "log")], "/b"));
+        assert_ne!(f(&[], &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://a")], "/a"), f(&[], &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://b")], "/a"));
+        // what a session leaves in the environment is not a setting, so another session's server still knows the daemon
+        assert_eq!(f(&[], &[("CLAUDE_SESSION", "1"), ("TMPDIR", "/x")], "/a"), f(&[], &[("CLAUDE_SESSION", "2")], "/a"));
+        // the same flags, other settings; and flags that only join to the same text
+        assert_ne!(f(&[], &[("DESKHAND_AUDIT", "/x")], "/a"), f(&[], &[("DESKHAND_AUDIT", "/y")], "/a"));
+        assert_ne!(f(&["--deny", "A", "B"], &[], "/a"), f(&["--deny", "A B"], &[], "/a"));
+    }
 }

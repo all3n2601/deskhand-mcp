@@ -290,17 +290,11 @@ impl<P: Platform> Hub<P> {
     pub(super) fn expire_window_leases(&mut self, app: &str) {
         let app = lease_key(app);
         let now = self.clock.now_ms();
-        let gone: Vec<WindowLease> = {
-            let v = self.window_leases.of_mut(app);
-            let (keep, gone): (Vec<_>, Vec<_>) = std::mem::take(v).into_iter().partition(|l| l.expires_ms > now);
-            *v = keep;
-            gone
-        };
+        self.window_leases.of_mut(app).retain(|l| l.expires_ms > now); // the platform is not told of a lapse (see `drop_if_expired`)
         self.window_leases.tidy(app);
-        for l in gone { self.window_lease_ended(app, &l.owner); }
     }
 
-    /// The platform is told a session's leases on the app ended only when it holds nothing there any more.
+    /// A lease was given up or taken away: the platform is told a session's leases on the app ended only when it holds nothing there any more.
     fn window_lease_ended(&mut self, app: &str, owner: &str) {
         let app = lease_key(app);
         if owner != PERSON && !self.holds_any(owner, app) { self.engine.platform.lease_ended(app, owner); }

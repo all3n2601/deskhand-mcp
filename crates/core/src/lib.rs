@@ -103,7 +103,7 @@ pub use delta::{diff, Gone, Moved, TreeDelta};
 pub use diag::{append_note, attach_visible_rows_notes, empty_tree_note, is_empty_or_near_empty, looks_like_chromium_app, EmptyTreeCause, DIALOG_SCOPED_NOTE, VISIBLE_ROWS_NOTE};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use condition::{Cmp, Condition, Spec, Verdict, View};
-pub use engine::{ActCall, ActJob, ActRan, ActStart, CapJob, CapRan, CapStart, DecideReads, Prefetch, Activity, ActivityHook, BroughtForward, Engine, PointerKind, ReadTicket};
+pub use engine::{ActCall, ActJob, ActRan, ActStart, CapJob, CapRan, CapStart, DecideReads, reaim, Prefetch, Activity, ActivityHook, BroughtForward, Engine, PointerKind, ReadTicket};
 pub use lanes::{LaneGuard, Lanes, FRONT_LANE};
 pub use pixels::{PixelAnswer, PixelSource};
 pub use lockhold::{hold, hold_noting_wait, HubHold, LockHold, LockHolds, HOLD_BOUNDS_US};
@@ -114,7 +114,7 @@ pub use fake::{FakeBus, FakeMenu, FakePlatform, FakeWindow};
 pub use fingerprint::{defaults_for as app_defaults, lesson as app_lesson, Fingerprints, Lesson, Traits as AppTraits, MAX_HINT_CHARS};
 pub use focus::{FocusCommand, FocusEvent, FocusWatch, GRACE as FOCUS_GRACE};
 pub use focus_monitor::{FocusMonitor, FrontSource, SAMPLE as FOCUS_SAMPLE};
-pub use hub::{element_in_window, target_of, ActLane, ActTurn, CapBegun, HubCapJob, PrefetchPlan, Granted, LeaseView, LeasedWindow, Target, DEFAULT_HOLD_MS, MAX_HOLD_MS, PERSON, TAKEN_BACK, act_shared, capability_shared, read_shared, apps_shared, subscribe_shared, plan_shared, AppsAnswer, reason_field as approval_reason_field, ActBegun, Fetched, Hub, HubActJob, ReadAnswer, ReadJob, ReadMode, ReadStart, StepSink, StepWho, DEFAULT_LEASE_MS, MAX_LEASE_MS, MAX_SESSIONS, MIN_LEASE_MS};
+pub use hub::{element_in_window, target_of, ActLane, ActTurn, CapBegun, HubCapJob, PrefetchPlan, Granted, LeaseView, LeasedWindow, Target, DEFAULT_HOLD_MS, MAX_HOLD_MS, PERSON, TAKEN_BACK, act_shared, capability_shared, read_shared, apps_shared, subscribe_shared, plan_shared, AppsAnswer, client_owner, reason_field as approval_reason_field, ActBegun, Fetched, Hub, HubActJob, ReadAnswer, ReadJob, ReadMode, ReadStart, StepSink, StepWho, DEFAULT_LEASE_MS, MAX_LEASE_MS, MAX_SESSIONS, MIN_LEASE_MS};
 pub use metrics::{CallCounter, Metrics};
 pub use observability::{action_tool_name, capability_tool_name, outcome_kind, ActionLatencySeries, LatencyHistogram, Telemetry, TelemetrySnapshot, LATENCY_BOUNDS_MS};
 pub use ocr::PixelRead;
@@ -129,7 +129,7 @@ pub use pointer::{Anchor, AnchorError, Button, Fraction, Pointer, PointerArgs, S
 pub use policy::{AskRules, Explanation, ForegroundRule, Policy, PolicyFile, SiteAsk, ASK_KINDS, MAX_POLICY_BYTES, POLICY_VERSION};
 pub use caps::{caps_of_action, caps_of_capability, caps_of_kind, Cap, CapRules, CapSet, CapSource, CapVerdict, Decision, CAPS};
 pub use policy_reload::{file_name as policy_file_name, policy_hash, read_once as read_policy_once, secret_sites_summary, Effective, PolicyFlags, PolicyReloader, Reload, ReloadOutcome};
-pub use refs::{is_ref, RefError, RefTable};
+pub use refs::{is_ref, Aim, RefError, RefTable};
 pub use risky::{risky_at_point, risky_label, risky_node, risky_title, PointRisk, RiskyHit, RiskyMode};
 pub use stop::{StopDetector, BOUNCE as STOP_BOUNCE, MAX_TAP as STOP_MAX_TAP, WINDOW as STOP_WINDOW};
 // ---- r4.5 secrets ----
@@ -140,9 +140,9 @@ pub use protect::{Protected, ProtectedKind};
 pub use sensitive::sensitive_path;
 pub use window::{apply as apply_window, check as check_window, close_risk, failure_detail as window_failure_detail, resolve as resolve_window, CloseRisk, Resolution, WindowArgs, WindowInfo, WindowOp, WindowSystem};
 // ---- end wave3/windows ----
-pub use views::{Base, TreeRead, TreeReadWire, KEPT_VIEWS};
+pub use views::{Base, Views, TreeRead, TreeReadWire, KEPT_VIEWS};
 pub use settle::{Recv, SettleConfig, SettleEnd, SettleReport, Settler, DEFAULT_CAP_MS, DEFAULT_QUIET_MS, EVENT_BUFFER, MAX_QUIET_MS};
-pub use tree::{child_id, long_role, name_looks_secret, short_role, Bounds, Fmt, one_line, parse_path, quote, quote_title, shown, snippet, token, Node, INTERACTIVE_ROLES, MAX_TITLE_CHARS};
+pub use tree::{child_id, cuts_off, cuts_off_last, long_role, name_looks_secret, short_role, Bounds, Fmt, one_line, parse_path, quote, quote_title, shown, snippet, token, Node, INTERACTIVE_ROLES, MAX_TITLE_CHARS};
 // ---- taint guard and shadow policy (wave 2) ----
 pub use fake_desktop::{CallHook, FakeDesktop, LiveCaps, SharedDesktop};
 pub use shadow::{ShadowConfig, ShadowHit, ShadowReport, RULES as SHADOW_RULES};
@@ -317,10 +317,14 @@ pub trait Platform {
         Err(ErrorCode::Unsupported)
     }
     // ---- end r4.5 secrets ----
-    /// Whether this action only works while the app is in front (on macOS a `cmd` chord, which the front
-    /// app's menu bar handles), and if so whether it is. A dry run reports it; `act` refuses such an action
+    /// Whether this action only works while the app is in front (synthetic input on Windows and X11; on macOS only where a window cannot
+    /// be addressed), and if so whether it is. A dry run reports it; `act` refuses such an action
     /// with `ForegroundRequired`.
     fn foreground(&self, _app: &str, _action: &Action) -> Foreground { Foreground::NotNeeded }
+
+    /// Whether a pointer action on an element goes to the middle of what shows of it (`Node::visible_center`) and not to the middle of its
+    /// whole frame. The risky-action gate judges the point the backend will press.
+    fn presses_visible_part(&self, _app: &str) -> bool { false }
     /// How long the person has been away from the keyboard and mouse, in seconds (`None`: cannot tell). The engine reads
     /// it before it brings an app forward for one action (`--foreground allow`) and before it hands the front back.
     fn user_idle_secs(&self) -> Option<f64> { None }
@@ -402,9 +406,16 @@ pub trait Platform {
     /// The hub says which session the next call is for (`None`: no session, an in-process engine). A backend
     /// with per-session state keys it by this. Default: nothing to do.
     fn set_session(&self, _session: Option<&str>) {}
-    /// A session's lease on `app` lapsed or was released: forget what only a lease justified (a browser's
-    /// current tab). Default: nothing to do.
+    /// A session's lease on `app` was released or taken back: forget what only a lease justified (a browser's current tab). Not called
+    /// for a lease that merely ran out while the session was thinking: its tabs are still its own and nobody else's, and the next
+    /// call takes the lease again. Default: nothing to do.
     fn lease_ended(&self, _app: &str, _session: &str) {}
+    /// A session opened by a client that named itself with a secret: `owner` is a hash of it (never the secret), the same for every
+    /// session that client process opens. A backend that keeps something of a session's past its end (a browser's tabs) gives it
+    /// back to the session with the same `owner`, and to no other. Default: nothing to do.
+    fn session_opened(&self, _session: &str, _owner: &str) {}
+    /// A session is over: forget it, and let go of whatever of its is left. Called under the hub lock, so it does not wait. Default: nothing.
+    fn session_closed(&self, _session: &str) {}
     // ---- end wave2/browser ----
     /// Permission and environment checks for `deskhand doctor`.
     fn diagnostics(&self) -> Vec<Check> { vec![] }
@@ -470,6 +481,11 @@ pub trait LiveSource: Send + Sync {
     /// the hub asks on that thread, at once, and carries what it says to wherever the answer is recorded. Default: none.
     fn unavailable_detail(&self, _app: &str) -> Option<String> { None }
     // ---- F5, the rest of the split: what an action that is not a plain call needs, and a `capability` ----
+    /// Wait, for a bounded time and with no lock held, for a link to `app` that dropped a moment ago and is coming back by itself (a
+    /// browser's extension reconnecting after its host or this daemon was restarted), so a call made in that gap is served instead of
+    /// refused. `page` says the call is a tab or page operation (`Capability::Browser`), which may name a browser by any of its names.
+    /// Returns at once when the link is up, or was never there. Default: nothing to wait for.
+    fn await_link(&self, _app: &str, _page: bool) {}
     /// The hub tells this handle which session the next call is for, on the thread that is about to call (a backend whose calls
     /// depend on the session, a browser's tabs, keeps it per thread: calls from other threads run beside this one). Default: nothing.
     fn scope(&self, _session: &str) {}

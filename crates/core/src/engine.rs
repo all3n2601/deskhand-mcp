@@ -320,6 +320,8 @@ pub struct Engine<P: Platform> {
     undo: Stacks,
     /// The person pressed Escape twice (or `stop` was called): actions are refused until `resume`.
     stopped: bool,
+    /// Where a stop is kept so that it outlives this process (`keep_stop_in`).
+    stop_file: Option<std::path::PathBuf>,
     risky: RiskyMode,
     budgets: Budgets,
     /// One budget per actor (session), made when it first acts or reads.
@@ -408,6 +410,10 @@ struct Expected {
     /// Which one of the `count` look-alikes (same role, title and ancestors), in tree order.
     nth: usize,
     count: usize,
+    /// What names the element itself, when the backend says (`Node::key`).
+    key: Option<String>,
+    /// The elements that were its look-alikes: none of them is ever taken for it.
+    others: Vec<String>,
 }
 
 /// One ancestor, as much of it as says it is the same ancestor later. Its name is the page's stable name for it when the
@@ -478,11 +484,24 @@ fn look_alikes<'a>(tree: &'a Node, role: &str, title: &str) -> Vec<(&'a Node, Ve
 /// Where the element `exp` describes is in `fresh` now: the same one of its look-alikes in order, or the
 /// only one if it was unique; `None` when there are several candidates and no way to tell which, and when
 /// nothing with its role and title is left under what it was under (never another control).
+///
+/// Where the backend names its elements (`Node::key`), that decides between look-alikes: the same element, else the one the page's
+/// markup gives the same id. When neither is there the page made the element again, and order may only be used if it made all of its
+/// look-alikes again too: one that is still there is another element, and with one gone and one added the order says nothing.
 fn heal_target<'a>(fresh: &'a Node, exp: &Expected) -> Option<&'a Node> {
     // only look-alikes under the same ancestors count: the same title in another window or
     // dialog is a different element
     let found: Vec<&Node> = look_alikes(fresh, &exp.role, &exp.title)
         .into_iter().filter(|(_, a)| same_above(a, &exp.above)).map(|(n, _)| n).collect();
+    if let Some(key) = &exp.key {
+        if let Some(n) = found.iter().find(|n| n.key.as_deref().is_some_and(|k| element_of(k) == element_of(key))) { return Some(n); }
+        if let Some(id) = markup_id_of(key) {
+            let marked: Vec<&&Node> = found.iter().filter(|n| n.key.as_deref().and_then(markup_id_of) == Some(id)).collect();
+            // (an id two of them share, then or now, names neither)
+            if let ([one], false) = (marked.as_slice(), exp.others.iter().any(|k| markup_id_of(k) == Some(id))) { return Some(one); }
+        }
+        if found.iter().filter_map(|n| n.key.as_deref()).any(|k| exp.others.iter().any(|o| element_of(o) == element_of(k))) { return None; }
+    }
     if found.len() == exp.count {
         found.get(exp.nth).copied() // the same set of look-alikes: take the same one in order
     } else if exp.count == 1 && found.len() == 1 {
@@ -491,6 +510,25 @@ fn heal_target<'a>(fresh: &'a Node, exp: &Expected) -> Option<&'a Node> {
         None // several candidates and no way to tell which: do not guess
     }
 }
+
+/// The two parts of a `Node::key`.
+fn element_of(key: &str) -> &str { key.split_once('#').map_or(key, |(e, _)| e) }
+fn markup_id_of(key: &str) -> Option<&str> { key.split_once('#').map(|(_, i)| i).filter(|i| !i.is_empty()) }
+
+/// What the element `id` of `tree` looked like there: enough to find it again.
+fn expected_in(tree: &Node, id: &str) -> Option<Expected> {
+    let node = tree.find_by_id(id)?;
+    let all = look_alikes(tree, &node.role, &node.title);
+    let above = all.iter().find(|(n, _)| n.id == node.id)?.1.clone();
+    let same: Vec<_> = all.iter().filter(|(_, a)| same_above(a, &above)).collect();
+    let nth = same.iter().position(|(n, _)| n.id == node.id)?;
+    let others = same.iter().filter(|(n, _)| n.id != node.id).filter_map(|(n, _)| n.key.clone()).collect();
+    Some(Expected { role: node.role.clone(), title: node.title.clone(), above, nth, count: same.len(), key: node.key.clone(), others })
+}
+
+/// Where the element that was `id` in the read `then` is in the read `now`, by the rule self-heal uses: the same role, the same label and
+/// the same surroundings, and one that can be told from its look-alikes. `None`: it is gone, or it cannot be told; never another element.
+pub fn reaim(then: &Node, id: &str, now: &Node) -> Option<String> { heal_target(now, &expected_in(then, id)?).map(|n| n.id.clone()) }
 
 /// The element a press or perform is aimed at.
 fn risky_target(action: &Action) -> Option<&str> {
@@ -556,7 +594,7 @@ fn plan_shows_app_text(action: &Action, p: &Plan) -> bool {
 impl<P: Platform> Engine<P> {
     pub fn new(platform: P, policy: Policy) -> Self {
         let pixels = platform.pixel_provider().map(crate::PixelSource::new); // wave4/ocr: the backend's own fallback for an empty tree, if it has one
-        Self { platform, activity: None, policy, metrics: Metrics::default(), refs: Default::default(), self_heal: false, focus_settle: Duration::ZERO, act_seq: 0, counted_steals: vec![], seq_actor: vec![], focus_pending: vec![], actor_policy: None, actor_host: vec![], actor_host_saturated: false, served: HashMap::new(), served_epoch: HashMap::new(), views: Views::default(), actor: String::new(), pixels, clipboard: ClipboardMode::Off, undo: Stacks::default(), stopped: false, risky: RiskyMode::Allow, budgets: Budgets::default(), budget_state: HashMap::new(), clock: Box::new(SystemClock), last_detail: None, keep_read: false, last_read: None, fingerprints: Fingerprints::default(), guards: Guards::default(), windows_served: HashMap::new(), pixel_seen: HashMap::new(), pixel_ctx: None, secrets: Secrets::none(), approvals: Approvals::default(), approver_present: false, presented_approval: None, last_approval: None, approved_hosts: Default::default(), tab_cache: Default::default(), prefetch: Default::default(), tab_cache_ms: 1_000, approval_clock: Default::default(), foreground_rule: ForegroundRule::Block, policy_note: None, protected: crate::Protected::default(), brought_forward: vec![], boundary_calls: Default::default() }
+        Self { platform, activity: None, policy, metrics: Metrics::default(), refs: Default::default(), self_heal: false, focus_settle: Duration::ZERO, act_seq: 0, counted_steals: vec![], seq_actor: vec![], focus_pending: vec![], actor_policy: None, actor_host: vec![], actor_host_saturated: false, served: HashMap::new(), served_epoch: HashMap::new(), views: Views::default(), actor: String::new(), pixels, clipboard: ClipboardMode::Off, undo: Stacks::default(), stopped: false, stop_file: None, risky: RiskyMode::Allow, budgets: Budgets::default(), budget_state: HashMap::new(), clock: Box::new(SystemClock), last_detail: None, keep_read: false, last_read: None, fingerprints: Fingerprints::default(), guards: Guards::default(), windows_served: HashMap::new(), pixel_seen: HashMap::new(), pixel_ctx: None, secrets: Secrets::none(), approvals: Approvals::default(), approver_present: false, presented_approval: None, last_approval: None, approved_hosts: Default::default(), tab_cache: Default::default(), prefetch: Default::default(), tab_cache_ms: 1_000, approval_clock: Default::default(), foreground_rule: ForegroundRule::Block, policy_note: None, protected: crate::Protected::default(), brought_forward: vec![], boundary_calls: Default::default() }
     }
 
     fn platform_tree(&self, app: &str) -> Result<Node, ErrorCode> {
@@ -856,6 +894,29 @@ impl<P: Platform> Engine<P> {
     pub fn stop(&mut self) {
         if !self.stopped { self.metrics.user_stops += 1; }
         self.stopped = true;
+        self.write_stop();
+    }
+
+    /// Keep the stop in a file while it holds, and start stopped if the file is there: a daemon that dies and is started again must not
+    /// take that for the person's `resume`. A file that cannot be looked at counts as a stop.
+    pub fn keep_stop_in(&mut self, file: std::path::PathBuf) {
+        // the entry itself, not what a link points at: anything there is a stop
+        self.stopped |= !matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        self.stop_file = Some(file);
+        if self.stopped { self.write_stop(); }
+    }
+
+    fn write_stop(&self) {
+        let Some(f) = &self.stop_file else { return };
+        // made new or left as it is: `create_new` neither follows a link nor truncates what is there, and its being there is the stop
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let made = o.open(f).map(|mut h| { let _ = std::io::Write::write_all(&mut h, b"Stopped by the person (Escape twice). `deskhand resume --daemon` lifts it.\n"); });
+        if let Err(e) = made.or_else(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) }) {
+            eprintln!("warning: the stop holds, but could not be written to {} and a restart of the daemon would lose it: {e}", f.display());
+        }
     }
 
     /// Accept actions again. A stop the platform saw but nobody has noticed yet is registered first, so it
@@ -864,6 +925,11 @@ impl<P: Platform> Engine<P> {
         self.poll_stop();
         let was = std::mem::replace(&mut self.stopped, false);
         if was { self.metrics.resumes += 1; }
+        if let Some(f) = &self.stop_file {
+            if let Err(e) = std::fs::remove_file(f) {
+                if e.kind() != std::io::ErrorKind::NotFound { eprintln!("warning: resumed, but {} could not be removed: a restart of the daemon would be stopped again: {e}", f.display()); }
+            }
+        }
         was
     }
 
@@ -871,6 +937,7 @@ impl<P: Platform> Engine<P> {
         if self.platform.take_user_stop() {
             self.metrics.user_stops += 1;
             self.stopped = true;
+            self.write_stop();
         }
     }
 
@@ -1013,15 +1080,21 @@ impl<P: Platform> Engine<P> {
                 if fresh.is_none() { *reads += 1; *fresh = Some(self.platform_tree(app)?); }
                 Ok(())
             };
-            let point = match &aim {
-                Aim::Point(x, y) => Some((*x, *y)),
+            let points: Vec<(i32, i32)> = match &aim {
+                Aim::Point(x, y) => vec![(*x, *y)],
                 Aim::PointerEl(id) => {
                     if let Err(e) = read_fresh(&mut fresh, &mut reads) { return (Err(e), reads); }
-                    fresh.as_ref().and_then(|t| t.find_by_id(id)).and_then(|n| n.bounds).map(|b| b.center())
+                    let t = fresh.as_ref().expect("just read");
+                    let shows = t.visible_center(id);
+                    if self.platform.presses_visible_part(app) { shows.into_iter().collect() } else {
+                        // `false` is also what a platform that says nothing answers, so it is not proof: both places must be clear
+                        let whole = t.find_by_id(id).and_then(|n| n.bounds).map(|b| b.center());
+                        whole.into_iter().chain(shows.filter(|s| whole.is_some_and(|w| w != *s))).collect()
+                    }
                 }
-                Aim::Id(_) | Aim::Anchor(_) => None,
+                Aim::Id(_) | Aim::Anchor(_) => vec![],
             };
-            let Some((x, y)) = point else {
+            if points.is_empty() {
                 // a pointer end that names an element is pressed at its centre: with no element in the read, or
                 // no position for it, there is no point to judge, so the press is refused rather than let through
                 if let Aim::PointerEl(id) = &aim {
@@ -1030,11 +1103,11 @@ impl<P: Platform> Engine<P> {
                 continue;
             };
             if let Err(e) = read_fresh(&mut fresh, &mut reads) { return (Err(e), reads); }
-            match crate::risky_at_point(fresh.as_ref().expect("just read"), x, y) {
+            for (x, y) in points { match crate::risky_at_point(fresh.as_ref().expect("just read"), x, y) {
                 crate::PointRisk::Clear => {}
                 crate::PointRisk::Risky(h) => return (Ok(Some(RiskyReason { what: format!("a press at ({x}, {y}) lands on a control: {}", h.explain()), refusal: "The action was refused", quotes_label: true, hit: Some(h) })), reads),
                 crate::PointRisk::Unplaced(why) => return (Ok(Some(RiskyReason { what: format!("{why}, so deskhand cannot tell what a press at ({x}, {y}) would hit (with the gate on, a coordinate click or drag is refused unless the app's reported positions show what is there)"), refusal: "The action was refused", quotes_label: false, hit: None })), reads),
-            }
+            } }
         }
         (Ok(None), reads)
     }
@@ -1437,12 +1510,7 @@ impl<P: Platform> Engine<P> {
 
     fn expected(&self, app: &str, id: &str) -> Option<Expected> {
         let (tree, _) = self.served.get(&self.key(app))?;
-        let node = tree.find_by_id(id)?;
-        let all = look_alikes(tree, &node.role, &node.title);
-        let above = all.iter().find(|(n, _)| n.id == node.id)?.1.clone();
-        let same: Vec<_> = all.iter().filter(|(_, a)| same_above(a, &above)).collect();
-        let nth = same.iter().position(|(n, _)| n.id == node.id)?;
-        Some(Expected { role: node.role.clone(), title: node.title.clone(), above, nth, count: same.len() })
+        expected_in(tree, id)
     }
 
     /// Work out which id to act on. `Ok(None)` = unchanged; `Ok(Some(new))` = healed to `new`.
@@ -1927,7 +1995,8 @@ impl<P: Platform> Engine<P> {
             else if let Action::Quit = action { self.platform.quit(app, &self.actor_host) } // zoom and quit_app: the platform repeats its check with the session's chain
             else { self.platform.act(app, action) };
         // ---- end r4.5 secrets ----
-        ActRan { result, ms: job.t0.elapsed().as_millis() as u64, unlocked: false, detail: None, bring }
+        let detail = match &result { Err(e) if not_sent_has_a_reason(action, *e) => self.platform.unavailable_detail(app), _ => None };
+        ActRan { result, ms: job.t0.elapsed().as_millis() as u64, unlocked: false, detail, bring }
     }
 
     /// For a `type_secret` whose call is made without the hub lock: the value, loaded here under the lock (the binding is judged
@@ -2159,7 +2228,8 @@ impl<P: Platform> Engine<P> {
         if unlocked { self.metrics.unlocked_actions += 1; }
         let r = self.act_record(app, action, result, ms, warnings, healed_from, anchored, pixel_lines, undoing, bring, brought, rule, asked_before, before, seq, wants_front, t0);
         // R4.9: the reason the platform gave on the thread that made the call, unless something already explained it
-        if matches!(r, Err(ErrorCode::Unavailable | ErrorCode::NotFound)) && self.last_detail.is_none() { self.last_detail = why; }
+        // (of a window, the backend knows more than `window_failure_detail` can say)
+        if r.is_err() && (self.last_detail.is_none() || (matches!(action, Action::Window { .. }) && why.is_some())) { self.last_detail = why; }
         self.activity_end(app, &r);
         r
     }
@@ -3694,6 +3764,12 @@ impl<P: Platform> Engine<P> {
 /// How long an app that was asked to come forward is waited for before the action is refused.
 const BRING_WAIT: Duration = Duration::from_millis(500);
 
+/// A pointer or window action the backend refused and can say why, and what works instead: a window that is minimized, an element
+/// scrolled out of view, a point outside every window.
+pub(crate) fn not_sent_has_a_reason(action: &Action, e: ErrorCode) -> bool {
+    matches!(action, Action::Pointer(_) | Action::Window { .. }) && matches!(e, ErrorCode::Conflict | ErrorCode::InvalidInput | ErrorCode::Unsupported)
+}
+
 /// Bring `app` forward and wait a little for it to be in front: the backend's own activate (`activate`), then its answer to
 /// `foreground`. The same steps whether the engine makes them under the hub lock or the daemon makes them without it. Says why it
 /// refused (the detail), when it did; nothing has been sent to the app then.
@@ -5076,6 +5152,41 @@ mod trust_tests {
     }
 
     #[test]
+    fn a_stop_is_kept_for_the_next_engine_until_a_resume() {
+        let f = std::env::temp_dir().join(format!("dh-stop-{}", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let next = || { let mut e = Engine::new(mail(), Policy::deny(vec![])); e.keep_stop_in(f.clone()); e };
+        let mut e = next();
+        assert!(!e.is_stopped() && !f.exists());
+        e.platform.press_escape_twice();
+        assert!(e.is_stopped()); // looked for, with no action
+        let mut e = next();
+        assert_eq!(e.act("App", &click("0.1")).unwrap_err(), ErrorCode::Stopped);
+        assert!(e.resume());
+        assert!(!next().is_stopped() && !f.exists());
+    }
+
+    /// A link where the stop goes is a stop, and what it points at is neither made nor emptied.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_place_of_the_stop_is_a_stop_and_is_not_followed() {
+        let d = std::env::temp_dir().join(format!("dh-stop-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (f, target) = (d.join("stop"), d.join("target"));
+        std::os::unix::fs::symlink(&target, &f).unwrap();
+        let mut e = Engine::new(mail(), Policy::deny(vec![]));
+        e.keep_stop_in(f.clone());
+        assert!(e.is_stopped() && !target.exists());
+        std::fs::write(&target, "precious").unwrap();
+        e.stop();
+        assert!(e.resume());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
+        assert!(std::fs::symlink_metadata(&f).is_err(), "the link itself is gone");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn the_stop_is_checked_before_the_policy_and_the_budget_so_a_stopped_call_costs_nothing() {
         let mut e = Engine::new(mail(), Policy::deny(vec!["App".into()])).with_budgets(Budgets { actions_per_minute: Some(1), ..Budgets::default() });
         e.stop();
@@ -6201,10 +6312,10 @@ mod fingerprint_tests {
     fn shipped_defaults_show_on_the_first_read_with_nothing_learned() {
         let mut r = rig(false, false, Policy::deny(vec![]));
         let n = note_of(&mut r.e, "TextEdit").unwrap();
-        assert_eq!(n, "hint: cmd shortcuts need it in front; no scroll_to_visible/increment on some controls");
+        assert_eq!(n, "hint: no scroll_to_visible/increment on some controls");
         assert_eq!(note_of(&mut r.e, "TextEdit"), None);
         let n = note_of(&mut r.e, "Code").unwrap();
-        assert!(n.starts_with("hint: Electron app; cmd shortcuts need it in front; may take the front seconds"), "{n}");
+        assert!(n.starts_with("hint: Electron app; may take the front seconds"), "{n}");
     }
 
     #[test]
@@ -6255,7 +6366,7 @@ mod fingerprint_tests {
         }
         let mut e = Engine::new(Sheet, Policy::deny(vec![]));
         let TreeRead::Full { tree, .. } = e.tree_read("TextEdit", false, None).unwrap() else { panic!() };
-        assert_eq!(tree.note.as_deref(), Some("dialog open; hint: cmd shortcuts need it in front; no scroll_to_visible/increment on some controls"));
+        assert_eq!(tree.note.as_deref(), Some("dialog open; hint: no scroll_to_visible/increment on some controls"));
     }
 
     #[test]
@@ -6264,7 +6375,7 @@ mod fingerprint_tests {
         assert_eq!(r.e.tree_read("TextEdit", false, None).unwrap_err(), ErrorCode::PolicyBlocked);
         assert_eq!(r.e.act("TextEdit", &typed("x")).unwrap_err(), ErrorCode::PolicyBlocked);
         assert_eq!(r.probes.get(), 0, "never even probed");
-        assert_eq!(r.e.app_hint("TextEdit").as_deref(), Some("cmd shortcuts need it in front; no scroll_to_visible/increment on some controls"), "only the shipped defaults");
+        assert_eq!(r.e.app_hint("TextEdit").as_deref(), Some("no scroll_to_visible/increment on some controls"), "only the shipped defaults");
         // an action that did not run (the person stopped the session) is not a lesson
         let mut r = rig(false, false, Policy::deny(vec![]));
         r.e.stop();

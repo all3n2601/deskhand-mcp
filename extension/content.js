@@ -263,8 +263,14 @@
 
   function roleOf(el) {
     const explicit = clean(el.getAttribute("role")).split(" ")[0];
-    if (explicit && ARIA_ROLES[explicit]) return ARIA_ROLES[explicit];
-    if (isEditable(el)) return "AXTextArea";
+    const aria = explicit ? ARIA_ROLES[explicit] : undefined;
+    // what a person writes in is a field, whatever container its role says it is: a container's text is read out line by line, a
+    // field's only where it is no secret
+    if (isEditable(el) && (!aria || !LEAF_ROLES.has(aria) || UNKEYED.has(aria))) return "AXTextArea";
+    if (aria) return aria;
+    // a group the page named says what the controls in it are for ("Cover letter": Attach), to the reader and to the daemon, which tells
+    // look-alikes apart by what they are in
+    if ((explicit === "group" || explicit === "radiogroup") && (clean(el.getAttribute("aria-label")) || clean(el.getAttribute("aria-labelledby")))) return "AXGroup";
     const f = TAG_ROLES[el.tagName];
     return f ? f(el) : null;
   }
@@ -300,7 +306,7 @@
     if (el.tagName === "INPUT" && ["button", "submit", "reset"].includes((el.getAttribute("type") || "").toLowerCase()) && clean(el.value)) {
       return cut(clean(el.value));
     }
-    const isTextRole = ["BUTTON", "A", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL"].includes(el.tagName) || el.hasAttribute("role");
+    const isTextRole = !isEditable(el) && (["BUTTON", "A", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL"].includes(el.tagName) || el.hasAttribute("role")); // (what is written in a field is its value, not its name)
     if (isTextRole) {
       const txt = clean(visibleText(el));
       if (txt) return cut(txt);
@@ -437,7 +443,7 @@
     }
     if (el.nodeType === Node.ELEMENT_NODE && isFrame(el)) return isHidden(el) ? [] : frameNode(el, depth, budget);
     if (el.nodeType !== Node.ELEMENT_NODE || SKIP.has(el.tagName) || isHidden(el)) return [];
-    if (dropMarked.has(el)) { budget.left--; return [{ role: "AXMenuItem", title: dropLabel(el), children: [], el }]; } // an option of a dropdown browser_select_option opened
+    if ((dropMarked.has(el) && !isEditable(el)) || openOption(el)) { budget.left--; return [{ role: "AXMenuItem", title: dropLabel(el), children: [], el }]; } // an option of a dropdown browser_select_option opened
     const role = roleOf(el);
     if (role && LEAF_ROLES.has(role)) {
       budget.left--;
@@ -478,11 +484,35 @@
   let elements = new Map(); // id -> element, from the last snapshot
   let ids = new WeakMap(); //  element -> id
 
+  // A name for an element that is its own for as long as the page keeps it: ids are positions, and one choice in a form can move every
+  // control after it. The daemon tells look-alikes apart by it when it looks for an element again (never instead of the role, the label
+  // and the surroundings), and browser_select_option asks about its control by it. After a `#` comes the `id` or `name` the page's markup
+  // gives the element, which outlives a re-render that makes the element again. Random per page and script, so no other page's can match.
+  const KEY_SALT = (Math.random().toString(36).slice(2, 10) || "k") + ".";
+  const MAX_KEYED = 5000;
+  const UNKEYED = new Set(["AXStaticText", "AXGroup", "AXList", "AXTable", "AXWebArea", "AXHeading", "AXImage"]);
+  let keyCount = 0;
+  const ownNames = new WeakMap(); // element -> its own name
+  const keyed = new Map(); //        own name -> WeakRef of the element
+  const markupId = (el) => clean(el.id || el.getAttribute("name") || "").replace(/#/g, "").slice(0, 80);
+  function keyOf(el) {
+    let own = ownNames.get(el);
+    if (!own) {
+      own = KEY_SALT + (++keyCount).toString(36);
+      ownNames.set(el, own);
+      if (keyed.size >= MAX_KEYED) for (const [k, r] of keyed) if (!r.deref()?.isConnected) keyed.delete(k);
+      keyed.set(own, new WeakRef(el));
+    }
+    const id = markupId(el);
+    return id ? `${own}#${id}` : own;
+  }
+
   function finalize(node, id) {
     if (node.el) { elements.set(id, node.el); ids.set(node.el, id); }
     const out = { id, role: node.role, children: node.children.map((c, i) => finalize(c, id === "" ? String(i) : `${id}.${i}`)) };
     if (node.title) out.title = node.title;
     if (node.anchor !== undefined) out.anchor = node.anchor;
+    if (node.el && !UNKEYED.has(node.role)) out.key = keyOf(node.el);
     if (node.value !== undefined) out.value = node.value;
     return out;
   }
@@ -654,8 +684,8 @@
     return out;
   }
 
-  const live = (id) => {
-    const el = elements.get(id);
+  const live = (id) => stillShown(elements.get(id));
+  const stillShown = (el) => {
     if (!el || !el.isConnected) return null;
     // an element of a frame counts only while its document is the one the frame shows now, and the frame is still one that is
     // entered: a frame that went elsewhere leaves its old elements "connected" to a document nobody shows
@@ -702,13 +732,66 @@
     // a click on a file input opens the system's file picker, which this does not govern: browser_upload_file is the way in
     if (el.tagName === "INPUT" && (el.getAttribute("type") || "").toLowerCase() === "file") return { err: "unsupported" };
     // browser_select_option pinned the option it means to press: checked again now, in the same task as the click (see `pinGuard`)
+    const option = dropPinned?.el === el ? dropPinned.label : null;
     const stale = pinGuard(el);
     if (stale) return stale;
+    if (option || dropKind(el) === "custom") return pressDropdown(el, option);
     const was = leafOf(el.ownerDocument);
-    el.click();
+    const opens = opensTab(el);
+    toldFocus(el.ownerDocument, () => el.click());
     if (leafOf(el.ownerDocument) === was) focusField(el); // unless the page's own handler moved focus (a picker, a dialog)
+    return { ok: opens ? { opens } : {} };
+  }
+
+  // The address a click on `el` opens in another tab, if it is (in) a link that says so: the worker knows the tab that appears by it.
+  function opensTab(el) {
+    const a = el.closest?.("a[href], area[href]");
+    const target = a && (a.getAttribute("target") ?? el.ownerDocument.querySelector("base[target]")?.getAttribute("target") ?? "");
+    if (!target || ["_self", "_parent", "_top"].includes(target.toLowerCase())) return null;
+    return typeof a.href === "string" && /^https?:/i.test(a.href) ? a.href : null;
+  }
+
+  // A press as a mouse makes it: a dropdown a page builds usually opens as the button goes down (react-select, Radix), not on the click
+  // a script can send alone. The control takes focus between the two, as it does for a person; an option leaves focus where it is unless
+  // the page let it move. `option` is the pinned option's label: what is clicked after the button went down must still say it.
+  function pressDropdown(el, option) {
+    const doc = el.ownerDocument, r = el.getBoundingClientRect();
+    const at = { bubbles: true, cancelable: true, composed: true, view: doc.defaultView, clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2), button: 0 };
+    const pointer = (type, buttons) => toldFocus(doc, () => el.dispatchEvent(new PointerEvent(type, { ...at, buttons, button: type === "pointermove" ? -1 : 0, pointerId: 1, pointerType: "mouse", isPrimary: true })));
+    const mouse = (type, buttons) => toldFocus(doc, () => el.dispatchEvent(new MouseEvent(type, { ...at, buttons, detail: type === "mousemove" ? 0 : 1 })));
+    const was = leafOf(doc);
+    if (option) { pointer("pointerover", 0); mouse("mouseover", 0); pointer("pointermove", 0); mouse("mousemove", 0); }
+    pointer("pointerdown", 1);
+    const keepsFocus = !mouse("mousedown", 1); // the page cancelled it: a person's click would not have moved focus
+    if (!option && !keepsFocus && el.isConnected && leafOf(doc) === was) focusField(el);
+    if (el.isConnected) { pointer("pointerup", 0); mouse("mouseup", 0); }
+    if (!el.isConnected) return { ok: {} }; // it was chosen as the button went down, and is gone
+    if (option && dropFull(el).label !== option) return { err: "conflict" };
+    toldFocus(doc, () => el.click());
+    if (!keepsFocus && leafOf(doc) === was) focusField(el);
     return { ok: {} };
   }
+
+  // In a window that is not in front, a focus given by a script moves the active element and tells the page nothing: no focus event is
+  // sent until the person comes to the window, and a widget that opens, loads or validates on focus never does. So whatever `act` does
+  // (a focus of ours, or the page's own answer to a press), the page is told afterwards what the browser held back, and only that.
+  function toldFocus(doc, act) {
+    const was = leafOf(doc);
+    const heard = new Set();
+    const note = (e) => { heard.add(e.type); if (e.type === "focus") heard.add(e.composedPath?.()[0] ?? e.target); };
+    const root = doc.defaultView ?? doc;
+    for (const t of ["focus", "blur"]) root.addEventListener(t, note, true);
+    let out;
+    try { out = act(); } finally { for (const t of ["focus", "blur"]) root.removeEventListener(t, note, true); }
+    const now = leafOf(doc);
+    if (now === was) return out;
+    const nowhere = (e) => !e || e === doc.body || e === doc.documentElement;
+    const tell = (el, type, other) => el.dispatchEvent(new FocusEvent(type, { composed: true, bubbles: type.startsWith("focusi") || type.startsWith("focuso"), relatedTarget: nowhere(other) ? null : other }));
+    if (!nowhere(was) && was.isConnected && !heard.has("blur")) { tell(was, "blur", now); tell(was, "focusout", now); }
+    if (!nowhere(now) && !heard.has(now) && leafOf(doc) === now) { tell(now, "focus", was); tell(now, "focusin", was); }
+    return out;
+  }
+  const giveFocus = (el) => toldFocus(el.ownerDocument, () => el.focus({ preventScroll: true }));
 
   // A click moves focus, as a person's does; a scripted `click()` alone does not, and then text meant for the field that was
   // clicked would go to the one that still had focus. The clicked control takes focus (a text field with its caret at the
@@ -717,10 +800,10 @@
   function focusField(el) {
     const doc = el.ownerDocument; // a field of a frame takes focus in its own document
     if (!el.isConnected || leafOf(doc) === el) return;
-    el.focus({ preventScroll: true });
+    giveFocus(el);
     if (leafOf(doc) !== el) {
       const was = leafOf(doc);
-      if (was && was !== doc.body && was !== doc.documentElement) was.blur();
+      if (was && was !== doc.body && was !== doc.documentElement) toldFocus(doc, () => was.blur());
       return;
     }
     const tag = el.tagName;
@@ -781,6 +864,12 @@
   const TEXT_TYPES = ["text", "email", "search", "url", "tel", "number", ""];
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const SETTLE_MS = 50;
+  // In a background tab the browser fires a page's timers once a second at best, and once a minute when one starts the next: waiting in
+  // short looks there is timed by the extension's own worker, whose timers run. (The page's timer still counts, whichever is first.)
+  // Only for looking again: a value just written is read back after the page's own timers had their turn, so `sleep` is what waits there.
+  const lookAgain = (ms) => (document.visibilityState !== "hidden" ? sleep(ms) : Promise.race([sleep(ms), new Promise((r) => {
+    try { Promise.resolve(api.runtime.sendMessage({ type: "deskhand-sleep", ms })).then((x) => { if (x === true) r(); }, () => {}); } catch { /* the page's timer it is */ }
+  })]));
 
   function writeValue(el, value) {
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")?.set;
@@ -977,7 +1066,7 @@
   function focus(id) {
     const el = live(id);
     if (!el) return { err: "not_found" };
-    el.focus({ preventScroll: true });
+    giveFocus(el);
     return { ok: { verified: leafOf(el.ownerDocument) === el } };
   }
 
@@ -1327,7 +1416,7 @@
 
   function fieldInfo(el, id, role, scopes = new Map()) {
     const tag = el.tagName;
-    const f = { id, name: nameOf(el), kind: "custom" };
+    const f = { id, key: keyOf(el), name: nameOf(el), kind: "custom" };
     const native = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (locked(el)) f.editable = false;
     if (dropField(el, f)) return f; // a dropdown the page built: browser_select_option chooses in it by label
@@ -1458,9 +1547,30 @@
     u.el.removeEventListener("input", u.on, true);
     return u;
   }
+  // The file input a control stands for: itself, the one a label names or holds, or, for a button that says it attaches a file (Attach,
+  // Upload, Browse ...), the only one in the smallest block around both. Two in that block, another button that attaches a file (the
+  // input may be that one's), or none within a few levels, and there is no telling which: null. A button that would submit a form stands
+  // for nothing.
+  const ATTACHES = /\b(attach|upload|browse)\b|\b(choose|select|add|drop)\b.*\b(file|resume|résumé|cv|cover letter|document|attachment|photo|image)s?\b/i;
+  const buttonLike = (e) => e.tagName === "BUTTON" || dropRole(e) === "button" || (e.tagName === "INPUT" && inputType(e) === "button");
+  const isFileInput = (e) => e.tagName === "INPUT" && inputType(e) === "file";
+  function fileInputFor(el) {
+    if (isFileInput(el)) return el;
+    const label = el.closest?.("label");
+    if (label?.control && isFileInput(label.control)) return label.control;
+    if (!buttonLike(el) || dropSubmits(el) || locked(el) || !ATTACHES.test(nameOf(el))) return null;
+    for (let p = el.parentElement, i = 0; p && i < 5 && p.tagName !== "FORM" && p !== el.ownerDocument.body; p = p.parentElement, i++) {
+      const inputs = [...p.querySelectorAll("input[type=file i]")];
+      if (!inputs.length) continue;
+      const rival = [...p.querySelectorAll("button, [role=button], input[type=button i]")].some((b) => b !== el && !b.contains(el) && !el.contains(b) && buttonLike(b) && ATTACHES.test(nameOf(b)));
+      return inputs.length === 1 && !rival ? inputs[0] : null;
+    }
+    return null;
+  }
   function fileMark(id, count, token) {
-    const el = live(id);
-    if (!el) return { err: "not_found" };
+    const named = live(id);
+    if (!named) return { err: "not_found" };
+    const el = fileInputFor(named) ?? named;
     if (typeof token !== "string" || !/^[0-9a-f-]{20,64}$/.test(token) || !Number.isInteger(count) || count < 1) return { err: "invalid_input" };
     if (el.tagName !== "INPUT" || (el.getAttribute("type") || "").toLowerCase() !== "file") return { err: "unsupported" };
     if (el.ownerDocument !== document) return { err: "unsupported" }; // an input of a frame: the debugger would reach it, but frames are not where files go
@@ -2175,6 +2285,13 @@
     return t.length > MAX_DROP_LABEL ? { label: t.slice(0, MAX_DROP_LABEL), long: true } : { label: t, long: false };
   }
   const dropLabel = (o) => dropFull(o).label;
+  // an option of a list that is showing, listed by the outline as something to press: one that says it is an option and holds no control
+  const openOption = (el) => (dropRole(el) === "option" || reactOption(el)) && !isEditable(el) && !inActionArea(el) && !commandLike(el) && el.getClientRects().length > 0 && dropLabel(el) !== "";
+  // whether the list marks an option as chosen (its class, as react-select has it, or ARIA)
+  const dropChosen = (o) => /(^|\s)[\w-]*(is-selected|--selected)(\s|$)/.test(o.getAttribute("class") || "") || o.getAttribute("aria-selected") === "true" || o.getAttribute("aria-checked") === "true";
+  // An option that only the keyboard is on is `aria-selected` in some lists (a combobox's active descendant): that is not a choice.
+  const dropMarkedChosen = (o, el) => dropChosen(o) && (/(^|\s)[\w-]*(is-selected|--selected)(\s|$)/.test(o.getAttribute("class") || "") || o.getAttribute("aria-checked") === "true"
+    || !((o.id && el.getAttribute("aria-activedescendant") === o.id) || o.hasAttribute("data-highlighted") || o.hasAttribute("data-active") || /focus|highlight|active/i.test(o.getAttribute("class") || "")));
   // the options a list shows now
   const optionsIn = (c) => structOptions(c).opts.filter((o) => shownEl(o) && dropLabel(o));
   const dropDisabled = (o) => o.getAttribute("aria-disabled") === "true" || o.hasAttribute("disabled") || (typeof o.matches === "function" && o.matches(":disabled"))
@@ -2221,23 +2338,27 @@
     const inner = leafMost(fresh);
     return inner.length ? pick(inner[inner.length - 1], true) : null;
   }
+  // the button that takes one choice back, inside a control that keeps several (react-select's chips): part of what the control shows,
+  // not another control beside it
+  const chipButton = (b) => (b.tagName === "BUTTON" || dropRole(b) === "button")
+    && (/^(remove|delete|deselect|clear)\b/i.test(nameOf(b)) || !!b.closest?.("[class*='multi-value' i], [class*='multiValue' i], [class*='chip' i], [class*='token' i]"));
   // What the control shows as its value: a typeahead's text, else the words around its input (react-select shows the choice beside
   // it), else its own words. A list inside the control is not its value.
   function dropValue(el, list) {
     const words = (root) => {
       const walk = (n) => {
         if (n.nodeType === Node.TEXT_NODE) return n.nodeValue;
-        if (n.nodeType !== Node.ELEMENT_NODE || skipped(n) || isField(tagOf(n)) || (list && n === list)) return "";
+        if (n.nodeType !== Node.ELEMENT_NODE || skipped(n) || isField(tagOf(n)) || (list && n === list) || (n !== root && chipButton(n))) return "";
         let s = "";
         for (const c of n.childNodes) s += " " + walk(c);
         return s;
       };
-      return cut(clean(walk(root)));
+      return clean(walk(root)).slice(0, MAX_DROP_LABEL); // whole, as an option's label is: a long choice is told by all of it
     };
     if (el.tagName === "INPUT") {
-      if (clean(el.value)) return cut(clean(el.value));
+      if (clean(el.value)) return clean(el.value).slice(0, MAX_DROP_LABEL);
       for (let p = el.parentElement, i = 0; p && i < 3; p = p.parentElement, i++) {
-        const others = [...p.querySelectorAll("input:not([type=hidden]), select, textarea, button, label")].filter((x) => x !== el);
+        const others = [...p.querySelectorAll("input:not([type=hidden]), select, textarea, button, label")].filter((x) => x !== el && !chipButton(x));
         if (others.length) break;
         const t = words(p);
         if (t) return t;
@@ -2271,21 +2392,54 @@
     if (Date.now() <= p.until || dropMarked.has(el)) return { err: "conflict" };
     return null;
   }
-  async function dropdown(id, waitMs, done, pin) {
-    const el = live(id);
+  // The control the daemon asks about by the name an earlier answer gave it: that element wherever it is now, or, when the page made the
+  // control again meanwhile, the one with its role, its label and its markup id (or, with no id, the only one with its role and label).
+  // Anything else is `null`: nothing is guessed between two.
+  let dropAsked = null; // { own, role, name, id }: the control of the choice being made
+  function dropControl(id, key) {
+    if (!key) return live(id);
+    const own = key.split("#")[0];
+    const el = stillShown(keyed.get(own)?.deref());
+    if (el) return el;
+    if (dropAsked?.own !== own) return null;
+    snapshot();
+    const alike = [...elements.values()].filter((e) => dropKind(e) === "custom" && roleOf(e) === dropAsked.role && nameOf(e) === dropAsked.name);
+    const same = dropAsked.id ? alike.filter((e) => markupId(e) === dropAsked.id) : alike;
+    return dropAsked.name && same.length === 1 ? same[0] : null;
+  }
+  async function dropdown(id, waitMs, done, pin, key) {
+    let el = dropControl(id, key);
     if (!el) return { err: "not_found" };
     dropPinned = null;
     const kind = dropKind(el);
     if (kind !== "custom") return { ok: { kind: kind ?? "none" } };
     if (dropSecret(el)) return { ok: { kind, secret: true } }; // nothing of a secret is read, not even what it shows
-    const out = { kind, typeahead: dropTypeahead(el), locked: dropLocked(el), submits: dropSubmits(el), open: false, value: "", options: [], more: 0 };
+    const out = { kind, typeahead: false, locked: false, submits: false, open: false, value: "", options: [], more: 0 };
+    // what is said of the control is said of the element it is by now (the page can make it again while its list opens)
+    const again = () => {
+      if (stillShown(el)) return true;
+      el = dropControl("", key ?? dropAsked?.key);
+      return !!el && dropKind(el) === "custom" && !dropSecret(el);
+    };
+    const remember = () => { const k = keyOf(el); dropAsked = { key: k, own: k.split("#")[0], role: roleOf(el), name: nameOf(el), id: markupId(el) }; };
+    const describe = (list) => {
+      remember();
+      out.key = dropAsked.key;
+      out.typeahead = dropTypeahead(el); out.locked = dropLocked(el); out.submits = dropSubmits(el);
+      out.value = dropValue(el, list);
+      if (out.typeahead) out.typed = clean(el.value).slice(0, MAX_DROP_LABEL);
+      if (document.visibilityState === "hidden") out.hidden = true;
+    };
+    remember();
     if (done) {
       dropMarked = new WeakSet();
       await sleep(SETTLE_MS);
-      if (!live(id)) return { err: "not_found" };
+      if (!again()) return { err: "not_found" };
       const open = dropList(el);
       out.open = !!open;
-      out.value = dropValue(el, open?.[0]);
+      snapshot();
+      if (ids.get(el) !== undefined) out.control = ids.get(el);
+      describe(open?.[0]);
       return { ok: out };
     }
     dropCut = false;
@@ -2298,27 +2452,28 @@
     let found = dropList(el);
     const deadline = Date.now() + Math.min(Math.max(waitMs | 0, 0), DROP_WAIT_MAX);
     while (!found && Date.now() < deadline) {
-      await sleep(SETTLE_MS);
-      if (!live(id)) return { err: "not_found" };
+      await lookAgain(SETTLE_MS);
+      if (!again()) return { err: "not_found" };
       found = dropList(el);
     }
-    out.value = dropValue(el, found?.[0]);
     if (dropCut) out.cut = true;
-    if (!found) { dropMarked = new WeakSet(); return { ok: out }; }
-    const opts = found[1];
+    const opts = found?.[1] ?? [];
     dropMarked = new WeakSet(opts.slice(0, MAX_DROP_OPTIONS));
     snapshot(); // gives the marked options their ids, as the next read of the page will
-    out.open = true;
+    out.open = !!found;
     // where the control itself is now: a list put before it in the page moves it, and the daemon's next steps name it by position
     if (ids.get(el) !== undefined) out.control = ids.get(el);
+    describe(found?.[0]);
+    if (!found) return { ok: out };
     for (const o of opts.slice(0, MAX_DROP_OPTIONS)) {
       const oid = ids.get(o);
       if (oid === undefined) continue; // left out of the outline (too deep, or the page is too large)
       const f = dropFull(o);
-      const x = { id: oid, label: f.label };
+      const x = { id: oid, label: f.label, key: keyOf(o) };
       if (f.long) x.long = true;
       if (dropDisabled(o)) x.disabled = true;
       if (dropSubmits(o)) x.submits = true;
+      if (dropMarkedChosen(o, el)) x.selected = true;
       out.options.push(x);
     }
     out.more = Math.max(0, opts.length - out.options.length);
@@ -2375,7 +2530,7 @@
     for (const el of list.slice(0, MAX_MATCHES_CHECKED)) {
       if (!isHiddenDeep(el) && (hasBox(el) || styleOf(el).display === "contents")) visible++;
     }
-    return { visible, hidden: list.length - visible };
+    return { visible, hidden: list.length - visible, page_hidden: document.visibilityState === "hidden" };
   }
   function waitSelector(selector, waitMs) {
     if (typeof selector !== "string" || selector.length === 0 || selector.length > MAX_SELECTOR) return Promise.resolve({ err: "invalid_input" });
@@ -2470,7 +2625,7 @@
       case "cred_fill": return credFill(cmd.entries);
       case "watch": return watch(cmd.on === true);
       case "wait_selector": return waitSelector(String(cmd.selector ?? ""), Number(cmd.wait_ms) || 0);
-      case "dropdown": return dropdown(String(cmd.el), Number(cmd.wait_ms) || 0, cmd.done === true, typeof cmd.pin === "string" ? cmd.pin : undefined);
+      case "dropdown": return dropdown(String(cmd.el), Number(cmd.wait_ms) || 0, cmd.done === true, typeof cmd.pin === "string" ? cmd.pin : undefined, typeof cmd.key === "string" && cmd.key ? cmd.key : undefined);
       default: return { err: "unsupported" };
     }
   }

@@ -202,8 +202,8 @@ for (const probe of ["form:has(input[value^=a])", "input[value^=a] + button", "i
   w = await wait(probe, 0);
   check(`a selector that could read a value is refused (${probe})`, w.err === "invalid_input", JSON.stringify(w));
 }
-const keys = Object.keys((await wait("#light", 0)).ok).sort().join(",");
-check("the answer is counts only: no text, no names, no values of the page", keys === "hidden,visible,waited_ms", keys);
+const counted = (await wait("#light", 0)).ok, keys = Object.keys(counted).sort().join(",");
+check("the answer is counts only, and whether the tab is hidden: no text, no names, no values of the page", keys === "hidden,page_hidden,visible,waited_ms" && typeof counted.page_hidden === "boolean", keys);
 r = await run({ cmd: "wait_selector", selector: "#light", wait_ms: 0, expect_url: "https://elsewhere.test/" });
 check("for a page other than the one the daemon judged it answers not_found, as every command does", r.err === "not_found", JSON.stringify(r));
 

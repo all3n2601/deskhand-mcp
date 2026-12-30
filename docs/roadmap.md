@@ -161,7 +161,7 @@ We do not win by having more tools. We win when, on the same task, our agent **f
 
 1. **Typed core, text at the edge.** Backends return `Node` and `Outcome`, never finished prose. This is what makes SDKs, replay and plugins possible. (He chose text; we do not follow.)
 2. **Every action says how it was delivered and whether it worked.** `delivery` (ax, background event, foreground, real pointer) and a read-back verdict on every result. A foreground-needing step fails before it moves anything unless policy allows it.
-3. **Accessibility first, events second, foreground last, private APIs never by default.**
+3. **Accessibility first, events second, foreground last.** Private APIs only where nothing public does it, looked up at run time, with a public fallback and an off switch (D1).
 4. **Fail closed.** Unknown, unreadable or unverifiable means refuse and say why.
 5. **Measured, not asserted.** No comparative claim without a command anyone can run. Every performance or size fix lands with a guard (call counters, golden sizes) so it cannot regress silently.
 6. **CI is the judge for platforms we cannot run here.** A Linux or Windows feature is not "done" until the real `linux-atspi` / `windows-uia` jobs exercise it.
@@ -207,7 +207,7 @@ Delivery tiers, in order, each result saying which was used:
 1. **Accessibility** (no pointer, no focus change): `AXScrollToVisible`, `AXFocused`, `AXSelectedTextRange`, `AXShowMenu`, `AXIncrement`, AX insert at caret with read-back.
 2. **Background event** to the process: public `CGEventPostToPid` on macOS; UIA patterns on Windows; AT-SPI actions on Linux.
 3. **Foreground** (moves the pointer or takes the front): only if policy says so, otherwise `foreground_required` before anything moves.
-4. Private APIs (SkyLight, virtual displays): **not in the default build**; a feature flag only after a decision (D1).
+4. Private APIs (SkyLight, virtual displays): background input to a window ships on macOS since 30 December 2026 (D1, reopened), looked up at run time with a public fallback and an off switch (`DESKHAND_PRIVATE_API=off`); virtual displays do not.
 
 | ID | Item | Eff | Pri | Beats Munim by |
 |---|---|---|---|---|
@@ -346,7 +346,7 @@ Waves, each ending with a published scoreboard (section 4):
 ## 8. Risks
 | Risk | Mitigation |
 |---|---|
-| Event delivery without taking the front is partly **private-API territory** on macOS, and Apple can break it | tiers with accessibility first; private APIs behind an opt-in flag and a per-OS compatibility note (D1) |
+| Event delivery without taking the front is partly **private-API territory** on macOS, and Apple can break it | tiers with accessibility first; private APIs looked up at run time, a public fallback, an off switch (D1) |
 | We cannot run Linux or Windows locally | CI jobs are the arbiter; conformance suite; keep platform logic behind traits with mock tests |
 | Scope: this list is large | waves with exit checks; P0 first; the kernel stays small and everything else is a capability |
 | He ships every few days | we compete on measured quality and the kernel, not on release count; automate our own releases (R0.6) |
@@ -358,7 +358,7 @@ Waves, each ending with a published scoreboard (section 4):
 ## 9. Decisions needed from you
 | # | Question | Default if you do not answer |
 |---|---|---|
-| D1 | May a **private macOS API** (SkyLight background events, virtual display for hidden windows) ever ship, as an opt-in flag? | No; public APIs only |
+| D1 | May a **private macOS API** (SkyLight background events, virtual display for hidden windows) ever ship, as an opt-in flag? | Was: no; public APIs only. **Reopened 30 December 2026**: background events and focus lent to the target, on by default, looked up at run time, `DESKHAND_PRIVATE_API=off` leaves them out ([focus.md](focus.md#background-input-on-macos)). No virtual display |
 | D2 | Browser: extension-only, or extension plus optional CDP? | Extension-only first |
 | D3 | Can you provide an **Apple Developer ID** and a **Windows code-signing certificate** (or tell me to skip signed releases)? | Unsigned builds only, clearly labelled |
 | D4 | May I install Munim's package into an **isolated directory** to benchmark it? It is third-party code; it would only be launched for the benchmark. | Not until you say yes |

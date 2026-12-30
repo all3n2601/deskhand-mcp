@@ -64,13 +64,14 @@ impl TreeReadWire {
     }
 }
 
+#[derive(Debug)]
 struct Served {
     version: u64,
     menus: bool,
     tree: Node,
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct AppViews {
     next: u64,
     kept: VecDeque<Served>,
@@ -78,7 +79,7 @@ struct AppViews {
 }
 
 /// The last few views served to each (session, app).
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct Views {
     apps: HashMap<(String, String), AppViews>,
     clock: u64,
@@ -120,6 +121,9 @@ impl Views {
 
     #[cfg(test)]
     pub(crate) fn tracked(&self) -> usize { self.apps.len() }
+
+    /// Forget every view but not how far the numbers got, so a number from before never means a view from after.
+    pub(crate) fn forget_kept(&mut self) { for a in self.apps.values_mut() { a.kept.clear(); } }
 
     /// Forget everything a session was shown.
     pub fn forget(&mut self, session: &str) { self.apps.retain(|(s, _), _| s != session); }

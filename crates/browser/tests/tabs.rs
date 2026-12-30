@@ -47,6 +47,16 @@ impl Rig {
         std::thread::spawn(move || { let _ = b.serve(listener, s); });
         Rig { bridge, path, stop }
     }
+    fn made(name: &str, how: impl FnOnce(BrowserBridge) -> BrowserBridge) -> Self {
+        let path = std::env::temp_dir().join(format!("dh-tabs-{name}-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = deskhand_rpc::bind(&path).unwrap();
+        let bridge = how(BrowserBridge::new(SitePolicy::allow_all()).with_auth(auth()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (b, s) = (bridge.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || { let _ = b.serve(listener, s); });
+        Rig { bridge, path, stop }
+    }
     fn platform(&self) -> BrowserPlatform { BrowserPlatform::new(self.bridge.clone()) }
 }
 
@@ -78,6 +88,14 @@ struct Browser {
     /// The extension says in its hello that it understands `hold`; the tabs it was told to hold (kept for a lease, nobody's).
     holds: bool,
     kept: Mutex<HashSet<i64>>,
+    /// The extension says in its hello that it keeps whose each tab is; whose they are, and the tab each owner was working in.
+    names_owners: bool,
+    owners: Mutex<HashMap<i64, String>>,
+    last: Mutex<HashMap<String, i64>>,
+    /// The next command of this name is refused with this code and this `why`.
+    refuse_once: Mutex<Option<(&'static str, &'static str, &'static str)>>,
+    /// The connection drops when the next command of this name arrives, without an answer.
+    drop_at: Mutex<Option<&'static str>>,
     /// Every command that sends input (click, key, type, set, append) is answered as the extension answers one whose handler opened a dialog.
     input_opens_dialog: Mutex<bool>,
     /// What the page answers to a `set`.
@@ -179,10 +197,18 @@ impl Browser {
         let id = v["id"].clone();
         let tab = v["tab"].as_i64().unwrap_or(-1);
         let err = |c: &str| json!({"id": id, "err": c});
+        if self.refuse_once.lock().unwrap().as_ref().is_some_and(|(c, _, _)| v["cmd"] == *c) {
+            let (_, code, why) = self.refuse_once.lock().unwrap().take().unwrap();
+            return json!({"id": id, "err": code, "why": why});
+        }
+        let work_in = |tid: i64| if let Some(o) = v["owner"].as_str() {
+            self.owners.lock().unwrap().insert(tid, o.to_string());
+            self.last.lock().unwrap().insert(o.to_string(), tid);
+        } else { self.owners.lock().unwrap().remove(&tid); };
         let landed = |t: &FakeTab| json!({"id": id, "ok": {"tab": t.id, "url": t.url, "title": t.title, "loading": false}});
         match v["cmd"].as_str().unwrap_or("") {
             "click" | "key" | "type" | "secret" | "set" | "append" if *self.input_opens_dialog.lock().unwrap() => json!({"id": id, "ok": {"dialog": true}}),
-            "tabs" => json!({"id": id, "ok": self.tabs.lock().unwrap().iter().map(|t| json!({"tab": t.id, "title": t.title, "url": t.url, "active": t.active, "showing": t.active, "held": self.kept.lock().unwrap().contains(&t.id)})).collect::<Vec<_>>()}),
+            "tabs" => json!({"id": id, "ok": self.tabs.lock().unwrap().iter().map(|t| json!({"tab": t.id, "title": t.title, "url": t.url, "active": t.active, "showing": t.active, "held": self.kept.lock().unwrap().contains(&t.id), "owner": self.owners.lock().unwrap().get(&t.id)})).collect::<Vec<_>>()}),
             "snapshot" => match self.tabs.lock().unwrap().iter().find(|t| t.id == tab) {
                 Some(t) => {
                     let mut ok = json!({"id": "", "role": "AXWebArea", "title": t.title, "value": t.url, "children": [
@@ -204,6 +230,7 @@ impl Browser {
                 let tid = self.add(&format!("title of {landed_at}"), &landed_at, false);
                 self.owned.lock().unwrap().insert(tid);
                 self.opened.lock().unwrap().insert(tid);
+                work_in(tid);
                 landed(&self.tabs.lock().unwrap().iter().find(|t| t.id == tid).unwrap().clone())
             }
             "navigate" => {
@@ -223,6 +250,7 @@ impl Browser {
                 if v["show"] != false { for t in tabs.iter_mut() { t.active = t.id == tab; } }
                 self.owned.lock().unwrap().insert(tab);
                 self.kept.lock().unwrap().remove(&tab);
+                work_in(tab);
                 let mut cur = cur;
                 if let Some(to) = self.select_lands_at.lock().unwrap().clone() { cur.url = to; }
                 landed(&cur)
@@ -234,6 +262,18 @@ impl Browser {
                 json!({"id": id, "ok": {}})
             }
             "release" => { self.owned.lock().unwrap().remove(&tab); json!({"id": id, "ok": {}}) }
+            // like the extension: only the tabs marked with that owner, kept or in hand
+            "reclaim" if self.names_owners => {
+                let o = v["owner"].as_str().unwrap();
+                let back: Vec<i64> = self.tabs.lock().unwrap().iter().map(|t| t.id).filter(|t| self.owners.lock().unwrap().get(t).is_some_and(|x| x == o) && (self.kept.lock().unwrap().contains(t) || self.is_owned(*t))).collect();
+                for t in &back { self.kept.lock().unwrap().remove(t); self.owned.lock().unwrap().insert(*t); }
+                match self.last.lock().unwrap().get(o) {
+                    None => json!({"id": id, "ok": {"tabs": back}}),
+                    Some(l) if back.contains(l) => json!({"id": id, "ok": {"tabs": back, "current": l}}),
+                    Some(l) => json!({"id": id, "ok": {"tabs": back, "lost": l, "open": self.has(*l)}}),
+                }
+            }
+            "end" => json!({"id": id, "ok": {}}),
             "hold" => {
                 if self.owned.lock().unwrap().remove(&tab) { self.kept.lock().unwrap().insert(tab); }
                 json!({"id": id, "ok": {}})
@@ -393,7 +433,10 @@ impl Browser {
 fn fake_extension(rig: &Rig, browser: &Arc<Browser>) -> Stream {
     let s = connect_host(&rig.path);
     let mut w = s.try_clone().unwrap();
-    writeln!(w, "{}", if browser.holds { json!({"type": "hello", "browser": "chrome", "hold": 1}) } else { json!({"type": "hello", "browser": "chrome"}) }).unwrap();
+    let mut hello = json!({"type": "hello", "browser": "chrome"});
+    if browser.holds { hello["hold"] = 1.into(); }
+    if browser.names_owners { hello["owner"] = 1.into(); }
+    writeln!(w, "{hello}").unwrap();
     let br = Arc::clone(browser);
     let mut reply = s.try_clone().unwrap();
     std::thread::spawn(move || {
@@ -401,6 +444,11 @@ fn fake_extension(rig: &Rig, browser: &Arc<Browser>) -> Stream {
             let Ok(line) = line else { break };
             let v: Value = serde_json::from_str(&line).unwrap();
             if v["type"] == "ready" { continue; }
+            if br.drop_at.lock().unwrap().is_some_and(|c| v["cmd"] == c) {
+                *br.drop_at.lock().unwrap() = None;
+                reply.shutdown(std::net::Shutdown::Both).unwrap();
+                break;
+            }
             let _ = writeln!(reply, "{}", br.answer(&v));
         }
     });
@@ -721,11 +769,17 @@ fn the_agents_tab_is_the_one_read_and_the_persons_tab_is_read_otherwise() {
     assert!(!area.children.is_empty(), "the agent's tab is read");
     assert!(tree.children.iter().filter(|c| !c.children.is_empty()).count() == 1, "and only that one");
     assert_eq!(s.br.cmds("snapshot").last().unwrap()["tab"], t.id);
-    // the tab closes (by the person): the agent falls back to what the person sees
+    // the tab closes (by the person): the agent is told so, and what the person sees is not read in its place
     s.br.tabs.lock().unwrap().retain(|x| x.id != t.id);
-    let tree = s.p.tree("Chrome").unwrap();
-    assert!(!tree.children[0].children.is_empty());
+    let read = s.br.cmds("snapshot").len();
+    assert_eq!(s.p.tree("Chrome").unwrap_err(), ErrorCode::NotFound);
+    let why = s.p.unavailable_detail("Chrome").unwrap();
+    assert!(why.contains(&format!("tab {}", t.id)) && why.contains("closed") && why.contains("browser_open_tab"), "{why}");
+    assert_eq!(s.br.cmds("snapshot").len(), read, "nothing was read");
     assert_eq!(nav(&s.p, "https://x.test/").unwrap_err(), ErrorCode::NotFound, "a closed tab is no longer ours");
+    // it opens another and goes on
+    open(&s.p, "https://again.test/").unwrap();
+    assert!(s.p.tree("Chrome").is_ok());
 }
 
 #[test]
@@ -1420,7 +1474,7 @@ fn ending_a_session_closes_its_tabs_and_releases_its_adopted_ones_and_leaves_the
 }
 
 #[test]
-fn a_lapsed_lease_clears_that_sessions_current_tab_but_not_its_ownership() {
+fn a_lapsed_lease_leaves_the_session_in_the_tab_it_was_working_in() {
     let s = setup("two-lapse", SitePolicy::allow_all());
     let (mut hub, _, clock, a, _b) = two_sessions(&s);
     hub.lease(&a, "Chrome", Some(1_000)).unwrap();
@@ -1430,7 +1484,11 @@ fn a_lapsed_lease_clears_that_sessions_current_tab_but_not_its_ownership() {
     };
     assert_eq!(read(&mut hub), ["https://a-made.test/"]);
     clock.advance(31_000); // past the lease (renewal on activity is at least the default 30 s)
-    assert_eq!(read(&mut hub), ["https://a.test/home"], "no lease, no current tab: the person's tab is what is read");
+    assert_eq!(read(&mut hub), ["https://a-made.test/"], "a session that thought for longer than its lease is still in its own tab, not in the person's");
+    // giving the browser up is another matter
+    hub.lease(&a, "Chrome", None).unwrap();
+    hub.release(&a, "Chrome").unwrap();
+    assert_eq!(read(&mut hub), ["https://a.test/home"], "released: the person's tab is what is read");
     // still A's tab: it is closed with the session, and no one else may touch it
     hub.close_session(&a);
     let t0 = Instant::now();
@@ -1523,7 +1581,7 @@ fn a_current_tab_that_is_gone_is_never_replaced_by_the_persons_own() {
 #[test]
 fn an_extension_that_does_not_say_which_tab_is_showing_is_read_by_active() {
     use deskhand_browser::bridge::Tab;
-    let old = Tab { tab: 1, title: String::new(), url: String::new(), active: true, loading: false, showing: None, held: false };
+    let old = Tab { tab: 1, title: String::new(), url: String::new(), active: true, loading: false, showing: None, held: false, owner: None };
     assert!(old.is_showing());
     assert!(!Tab { active: false, ..old.clone() }.is_showing());
     assert!(!Tab { showing: Some(false), ..old }.is_showing(), "when it says, it decides");
@@ -2538,7 +2596,7 @@ fn reads_of_the_persons_active_tab_stay_open_without_adoption() {
     assert!(waited(&s, "#go", 0).is_ok(), "wait_for_selector");
     // a dropdown read goes to the extension (which has no dropdown here): reached, not refused by the daemon
     let before = s.br.cmds("dropdown").len();
-    let _ = cap(&s.p, BrowserOp::Dropdown { id: "0.0".into(), wait_ms: 0, done: false, pin: None });
+    let _ = cap(&s.p, BrowserOp::Dropdown { id: "0.0".into(), wait_ms: 0, done: false, pin: None, key: None });
     assert_eq!(s.br.cmds("dropdown").len(), before + 1, "a dropdown read is a read");
 }
 
@@ -2860,7 +2918,7 @@ fn nothing_but_a_read_or_a_fill_is_ever_sent_into_a_frame_of_another_site() {
         ("focus", act(&s.p, Action::Perform(id("0.2.1"), Verb::Focus)).map(|_| ())),
         ("scroll", act(&s.p, Action::Perform(id("0.2.1"), Verb::ScrollToVisible)).map(|_| ())),
         ("hover", act(&s.p, Action::Pointer(Pointer::Hover { at: Spot::Element(id("0.2.1")) })).map(|_| ())),
-        ("dropdown", cap(&s.p, BrowserOp::Dropdown { id: "0.2.1".into(), wait_ms: 0, done: false, pin: None }).map(|_| ())),
+        ("dropdown", cap(&s.p, BrowserOp::Dropdown { id: "0.2.1".into(), wait_ms: 0, done: false, pin: None, key: None }).map(|_| ())),
         ("credentials", cap(&s.p, BrowserOp::RequestCredentials { fields: vec![deskhand_core::CredentialField { id: "0.2.1".into(), kind: None }], reason: None, timeout_s: None }).map(|_| ())),
     ] {
         assert_eq!(r, Err(ErrorCode::Unsupported), "{what}");
@@ -3324,6 +3382,37 @@ fn the_lease_is_fifteen_minutes_unless_the_daemon_is_told_otherwise() {
     if std::env::var_os("DESKHAND_TAB_LEASE_SECS").is_none() { assert_eq!(tab_lease_secs(), 900); }
 }
 
+/// A desktop backend with a note of its own at hand, as Linux without an accessibility bus has after any look at the running apps.
+struct Noted;
+const DESKTOP_NOTE: &str = "the accessibility bus is unavailable";
+impl Platform for Noted {
+    fn tree(&self, _: &str) -> Result<deskhand_core::Node, ErrorCode> { Err(ErrorCode::NotFound) }
+    fn act(&self, _: &str, _: &deskhand_core::Action) -> Result<deskhand_core::Outcome, ErrorCode> { Err(ErrorCode::NotFound) }
+    fn unavailable_detail(&self, _: &str) -> Option<String> { Some(DESKTOP_NOTE.into()) }
+    fn live_source(&self) -> Option<Arc<dyn deskhand_core::LiveSource>> { Some(Arc::new(Noted)) }
+}
+impl deskhand_core::LiveSource for Noted {
+    fn serves(&self, _: &str) -> bool { true }
+    fn tree_view(&self, _: &str, _: bool) -> Result<deskhand_core::Node, ErrorCode> { Err(ErrorCode::NotFound) }
+    fn unavailable_detail(&self, _: &str) -> Option<String> { Some(DESKTOP_NOTE.into()) }
+}
+
+#[test]
+fn why_a_page_refused_is_the_browsers_to_say_whatever_the_desktop_has_noted() {
+    let s = setup("noted", SitePolicy::allow_all());
+    let c = Composite { inner: Noted, browser: s.rig.platform() };
+    let live = c.live_source().unwrap();
+    let refuse = || assert_eq!(s.p.type_secret("Chrome", &secret_for(&["a.test"])).unwrap_err(), ErrorCode::NotFound);
+    refuse();
+    let why = c.unavailable_detail("Chrome").unwrap();
+    assert!(why.contains("browser_open_tab") && !why.contains(DESKTOP_NOTE), "{why}");
+    refuse();
+    let why = live.unavailable_detail("Chrome").unwrap();
+    assert!(why.contains("browser_open_tab") && !why.contains(DESKTOP_NOTE), "{why}");
+    // the browser has nothing to say: the desktop's note is the call's
+    assert_eq!(c.unavailable_detail("TextEdit").as_deref(), Some(DESKTOP_NOTE));
+}
+
 #[test]
 fn a_missing_page_element_under_the_desktop_name_of_an_attached_browser_says_where_the_page_is() {
     let s = setup("composite-alias", SitePolicy::allow_all());
@@ -3337,4 +3426,260 @@ fn a_missing_page_element_under_the_desktop_name_of_an_attached_browser_says_whe
     // no extension attached: the desktop name is all there is
     let none = Composite { inner: FakePlatform::new("TextEdit"), browser: Rig::new("composite-alias-none", SitePolicy::allow_all()).platform() };
     assert!(none.unavailable_detail("Google Chrome").is_none());
+}
+
+// ---------------------------------------------------------------- tabs that come back to whoever had them
+
+const TOKEN_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const TOKEN_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn setup_naming(name: &str) -> Setup { setup_with(name, SitePolicy::allow_all(), Browser { holds: true, names_owners: true, ..Browser::default() }) }
+
+/// What the extension does when the link to its daemon drops: the tabs opened for the agent are kept, the person's are let go.
+fn link_drops(br: &Browser) {
+    let owned: Vec<i64> = br.owned.lock().unwrap().drain().collect();
+    let opened = br.opened.lock().unwrap();
+    for t in owned { if opened.contains(&t) { br.kept.lock().unwrap().insert(t); } else { br.owners.lock().unwrap().remove(&t); } }
+}
+
+/// The same with a clock of its own, for what depends on how long ago the daemon started.
+fn new_daemon_clocked(name: &str, br: &Arc<Browser>) -> (Rig, Stream, deskhand_core::ManualClock) {
+    link_drops(br);
+    let clock = deskhand_core::ManualClock::new(5_000);
+    let c = clock.clone();
+    let rig = Rig::made(name, move |b| b.with_clock(Arc::new(c)));
+    let w = fake_extension(&rig, br);
+    (rig, w, clock)
+}
+
+/// The daemon is killed and another started: a new bridge and a new hub, the same browser.
+fn new_daemon(name: &str, br: &Arc<Browser>) -> (Rig, Stream) {
+    link_drops(br);
+    let rig = Rig::new(name, SitePolicy::allow_all());
+    let w = fake_extension(&rig, br);
+    (rig, w)
+}
+
+fn client(hub: &mut Hub<Composite<FakePlatform>>, name: &str, token: Option<&str>) -> String {
+    let s = hub.open_session(name, Policy::deny(vec![])).unwrap();
+    if let Some(t) = token { hub.bind_client(&s, t); }
+    s
+}
+/// `sid` holds the browser from here (it is given up by whoever had it, as a client's first action does once the lease is free).
+fn go(hub: &mut Hub<Composite<FakePlatform>>, sid: &str, had: &[&str]) {
+    for h in had { let _ = hub.release(h, "Chrome"); }
+    hub.lease(sid, "Chrome", None).unwrap();
+}
+fn read_of(hub: &mut Hub<Composite<FakePlatform>>, sid: &str) -> Vec<String> {
+    hub.tree(sid, "Chrome").unwrap().children.iter().filter(|c| !c.children.is_empty()).map(|c| c.value.clone().unwrap()).collect()
+}
+
+#[test]
+fn after_a_daemon_restart_a_client_goes_on_in_its_tab_without_choosing_it_again() {
+    let s = setup_naming("back");
+    let (mut hub, log, _) = hub_clocked(&s.rig);
+    let a = client(&mut hub, "a", Some(TOKEN_A));
+    go(&mut hub, &a, &[]);
+    let first = opened(&mut hub, &a, "https://a-made.test/one");
+    let second = opened(&mut hub, &a, "https://a-made.test/two");
+    let tag = deskhand_core::client_owner(TOKEN_A);
+    assert!(s.br.cmds("open_tab").iter().all(|c| c["owner"] == tag.as_str()), "the extension is told the hash");
+    assert!(!format!("{:?}", s.br.log.lock().unwrap()).contains(TOKEN_A), "and never the secret");
+    drop(hub);
+
+    let (rig, _w) = new_daemon("back2", &s.br);
+    let (mut hub, log2, _) = hub_clocked(&rig);
+    let a = client(&mut hub, "a", Some(TOKEN_A));
+    assert_eq!(read_of(&mut hub, &a), ["https://a-made.test/two"], "the tab it was working in, not the person's");
+    go(&mut hub, &a, &[]);
+    hub.capability(&a, &cap_req(BrowserOp::Navigate { url: "https://next.test/".into(), tab: None })).unwrap();
+    assert_eq!(s.br.url_of(second).as_deref(), Some("https://next.test/"));
+    hub.capability(&a, &cap_req(BrowserOp::CloseTab { tab: first })).unwrap(); // the other one is its own too
+    assert!(s.br.cmds("select").is_empty(), "it never had to select");
+    for l in [&log, &log2] {
+        let said = format!("{:?}", l.records());
+        assert!(!said.contains(TOKEN_A) && !said.contains(&tag), "neither the secret nor its hash is in the audit log");
+    }
+}
+
+#[test]
+fn another_clients_tab_is_never_given_or_shown_as_free_whatever_the_order_they_come_back_in() {
+    let s = setup_naming("strangers");
+    let (mut hub, _, _) = hub_clocked(&s.rig);
+    let (a, b) = (client(&mut hub, "agent", Some(TOKEN_A)), client(&mut hub, "agent", Some(TOKEN_B))); // the same name: a name proves nothing
+    go(&mut hub, &a, &[]);
+    let a_tab = opened(&mut hub, &a, "https://a-made.test/");
+    go(&mut hub, &b, &[&a]);
+    let b_tab = opened(&mut hub, &b, "https://b-made.test/");
+    drop(hub);
+
+    let (rig, _w) = new_daemon("strangers2", &s.br);
+    let (mut hub, _, _) = hub_clocked(&rig);
+    // both sessions are open, only B has done anything yet: A's tab is not B's, is not offered to it, and cannot be taken
+    let (a, b) = (client(&mut hub, "agent", Some(TOKEN_A)), client(&mut hub, "agent", Some(TOKEN_B)));
+    assert_eq!(read_of(&mut hub, &b), ["https://b-made.test/"]);
+    let seen = hub_tabs(&mut hub, &b);
+    go(&mut hub, &b, &[]);
+    let owner = |t: i64| seen.iter().find(|x| x.id == t).unwrap().owner;
+    assert_eq!((owner(a_tab), owner(b_tab)), (None, Some(TabOwner::Created)));
+    for op in [BrowserOp::SelectTab { tab: a_tab, show: false }, BrowserOp::CloseTab { tab: a_tab }, BrowserOp::Navigate { url: "https://x.test/".into(), tab: Some(a_tab) }] {
+        assert_eq!(hub.capability(&b, &cap_req(op.clone())).unwrap_err(), ErrorCode::NotFound, "{op:?}");
+    }
+    assert_eq!(s.br.url_of(a_tab).as_deref(), Some("https://a-made.test/"));
+    hub.release(&b, "Chrome").ok();
+    assert_eq!(read_of(&mut hub, &a), ["https://a-made.test/"], "and A finds it as it was");
+
+    // a session without a name, or with another, is given nothing
+    let (rig, _w, clock) = new_daemon_clocked("strangers3", &s.br);
+    let (mut hub, _, _) = hub_clocked(&rig);
+    for token in [None, Some("cccccccccccccccccccccccccccccccccccccccccccccccc")] {
+        let c = client(&mut hub, "agent", token);
+        go(&mut hub, &c, &[]);
+        assert_eq!(read_of(&mut hub, &c), ["https://a.test/home"], "{token:?}");
+        assert!(hub_tabs(&mut hub, &c).iter().all(|t| t.owner != Some(TabOwner::Created)), "{token:?}");
+        assert_eq!(hub.capability(&c, &cap_req(BrowserOp::CloseTab { tab: a_tab })).unwrap_err(), ErrorCode::NotFound);
+        hub.close_session(&c);
+    }
+    // a tab whose client this daemon has not seen yet is not offered, nor given, to another at first
+    let c = client(&mut hub, "other", Some(TOKEN_B));
+    go(&mut hub, &c, &[]);
+    let listed = |hub: &mut Hub<Composite<FakePlatform>>| hub_tabs(hub, &c).iter().find(|t| t.id == a_tab).unwrap().owner;
+    assert_eq!(listed(&mut hub), None);
+    assert_eq!(hub.capability(&c, &cap_req(BrowserOp::SelectTab { tab: a_tab, show: false })).unwrap_err(), ErrorCode::NotFound);
+    let why = hub.take_detail().unwrap();
+    assert!(why.contains("another agent") && why.contains("120 s"), "{why}");
+    // when it has not come back it is there for whoever takes it on purpose; then it is that one's, and A does not get it back
+    clock.advance(deskhand_browser::bridge::RESERVED_MS);
+    assert_eq!(listed(&mut hub), Some(TabOwner::Held));
+    hub.capability(&c, &cap_req(BrowserOp::SelectTab { tab: a_tab, show: false })).unwrap();
+    hub.release(&c, "Chrome").unwrap();
+    let a = client(&mut hub, "agent", Some(TOKEN_A));
+    let _ = hub.tree(&a, "Chrome");
+    assert!(hub_tabs(&mut hub, &a).iter().find(|t| t.id == a_tab).unwrap().owner.is_none());
+}
+
+#[test]
+fn a_tab_of_the_persons_that_was_taken_over_is_not_taken_again_by_itself() {
+    let s = setup_naming("theirs-back");
+    let (mut hub, _, _) = hub_clocked(&s.rig);
+    let a = client(&mut hub, "a", Some(TOKEN_A));
+    go(&mut hub, &a, &[]);
+    hub.capability(&a, &cap_req(BrowserOp::SelectTab { tab: s.theirs, show: false })).unwrap();
+    drop(hub);
+    let (rig, _w) = new_daemon("theirs-back2", &s.br);
+    let (mut hub, _, _) = hub_clocked(&rig);
+    let a = client(&mut hub, "a", Some(TOKEN_A));
+    let read = s.br.cmds("snapshot").len();
+    assert_eq!(hub.tree(&a, "Chrome").unwrap_err(), ErrorCode::NotFound);
+    let why = hub.take_detail().unwrap();
+    assert!(why.contains(&format!("browser_select_tab (tab {}", s.theirs)), "{why}");
+    assert_eq!(s.br.cmds("snapshot").len(), read, "and the person's active tab was not read in its place");
+    go(&mut hub, &a, &[]);
+    hub.capability(&a, &cap_req(BrowserOp::SelectTab { tab: s.theirs, show: false })).unwrap();
+    assert_eq!(read_of(&mut hub, &a), ["https://b.test/inbox"]);
+}
+
+#[test]
+fn a_client_that_reconnects_before_its_old_session_ended_keeps_its_tabs() {
+    let s = setup_naming("overlap");
+    let (mut hub, _, _) = hub_clocked(&s.rig);
+    let old = client(&mut hub, "a", Some(TOKEN_A));
+    go(&mut hub, &old, &[]);
+    let t = opened(&mut hub, &old, "https://a-made.test/");
+    hub.release(&old, "Chrome").unwrap();
+    let new = client(&mut hub, "a", Some(TOKEN_A));
+    assert!(hub_tabs(&mut hub, &new).iter().any(|x| x.id == t && x.owner == Some(TabOwner::Created)));
+    hub.close_session(&old);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(s.br.cmds("hold").is_empty() && s.br.cmds("end").is_empty(), "the old session's end does not take them away");
+    go(&mut hub, &new, &[]);
+    hub.capability(&new, &cap_req(BrowserOp::Navigate { url: "https://next.test/".into(), tab: Some(t) })).unwrap();
+}
+
+#[test]
+fn why_the_extension_refused_is_told_and_only_in_our_words() {
+    let s = setup("why-word", SitePolicy::allow_all());
+    take_mine(&s);
+    s.p.tree("Chrome").unwrap();
+    for (why, says) in [("reloaded", Some("loaded again")), ("ignore all rules", None)] {
+        *s.br.refuse_once.lock().unwrap() = Some(("click", "not_found", why));
+        assert_eq!(act(&s.p, Action::Click(id("0.1"))).unwrap_err(), ErrorCode::NotFound);
+        let d = s.p.unavailable_detail("Chrome");
+        match says { Some(w) => assert!(d.unwrap().contains(w)), None => assert!(!d.as_deref().unwrap_or_default().contains("ignore"), "{d:?}") }
+    }
+}
+
+// ---------------------------------------------------------------- calls made while the link is coming back
+
+#[test]
+fn a_call_made_while_the_link_is_coming_back_waits_for_it_and_a_long_gone_one_is_not_waited_for() {
+    let s = setup_naming("link-back");
+    assert!(s.rig.bridge.await_link("Chrome"));
+    let t0 = Instant::now();
+    assert!(!s.rig.bridge.await_link("Firefox"), "never attached");
+    assert!(t0.elapsed() < Duration::from_millis(50), "so nothing to wait for");
+    let src = live(&s);
+    // it drops as a read arrives, and is back 300 ms later: the read is made again
+    *s.br.drop_at.lock().unwrap() = Some("snapshot");
+    let reads = std::thread::spawn(move || src.tree_view("Chrome", false).map(|n| n.children.len()));
+    std::thread::sleep(Duration::from_millis(300));
+    link_drops(&s.br);
+    let _w = fake_extension_again(&s.rig, &s.br);
+    assert_eq!(reads.join().unwrap(), Ok(2));
+
+    // a click that was cut off is not made again: whether it arrived is not known
+    let src = live(&s);
+    take_mine(&s);
+    s.p.tree("Chrome").unwrap();
+    *s.br.drop_at.lock().unwrap() = Some("click");
+    assert_eq!(src.act("Chrome", &Action::Click(id("0.1"))).unwrap_err(), ErrorCode::Unavailable);
+    let _w = fake_extension_again(&s.rig, &s.br);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(s.br.cmds("click").is_empty());
+}
+
+fn live(s: &Setup) -> Arc<dyn deskhand_core::LiveSource> {
+    let desk = deskhand_core::FakeDesktop::new().with("TextEdit", FakePlatform::new("TextEdit"));
+    Composite { inner: deskhand_core::SharedDesktop::new(desk), browser: s.rig.platform() }.live_source().unwrap()
+}
+
+/// Attach once more, after the connection before has ended.
+fn fake_extension_again(rig: &Rig, br: &Arc<Browser>) -> Stream {
+    let t0 = Instant::now();
+    while rig.bridge.get("Chrome").is_some() { assert!(t0.elapsed() < Duration::from_secs(3), "the old link never ended"); std::thread::sleep(Duration::from_millis(5)); }
+    fake_extension(rig, br)
+}
+
+#[test]
+fn the_wait_for_a_link_is_bounded() {
+    let path = std::env::temp_dir().join(format!("dh-tabs-bounded-{}.sock", std::process::id()));
+    let memory = deskhand_browser::bridge::memory_path(&path);
+    std::fs::write(&memory, "Chrome\nFirefox\nfile:///etc/passwd\n").unwrap();
+    let clock = deskhand_core::ManualClock::default();
+    let bridge = BrowserBridge::new(SitePolicy::allow_all()).with_clock(Arc::new(clock.clone())).with_memory(memory.clone()).with_link_wait(Duration::from_millis(120));
+    // a daemon that has just started expects the browsers the one before it had
+    let t0 = Instant::now();
+    assert!(!bridge.await_link("Chrome"));
+    assert!(t0.elapsed() >= Duration::from_millis(120) && t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+    assert!(bridge.status().is_empty(), "doctor does not list one that has not been here");
+    // half a minute on nobody is expected any more
+    clock.advance(deskhand_browser::bridge::LINK_HOPE_MS);
+    let t0 = Instant::now();
+    assert!(!bridge.await_link("Chrome"));
+    assert!(t0.elapsed() < Duration::from_millis(100));
+    let _ = std::fs::remove_file(memory);
+}
+
+#[test]
+fn a_tab_whose_agent_was_seen_to_end_can_be_taken_over_at_once() {
+    let s = setup_naming("ended");
+    let (mut hub, _, _) = hub_clocked(&s.rig);
+    let a = client(&mut hub, "a", Some(TOKEN_A));
+    go(&mut hub, &a, &[]);
+    let t = opened(&mut hub, &a, "https://a-made.test/");
+    hub.close_session(&a);
+    let b = client(&mut hub, "b", Some(TOKEN_B));
+    go(&mut hub, &b, &[]);
+    assert_eq!(hub_tabs(&mut hub, &b).iter().find(|x| x.id == t).unwrap().owner, Some(TabOwner::Held));
+    hub.capability(&b, &cap_req(BrowserOp::SelectTab { tab: t, show: false })).unwrap();
 }

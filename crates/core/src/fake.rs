@@ -11,9 +11,12 @@ type Drift = (usize, Box<dyn Fn(&mut Node) + Send>);
 pub struct FakeBus {
     sinks: Arc<Mutex<Vec<(u64, String, EventSink)>>>,
     next: Arc<Mutex<u64>>,
+    clients: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl FakeBus {
+    /// What the hub said of the clients that named themselves: (session, owner), in the order they came (`Platform::session_opened`).
+    pub fn clients(&self) -> Vec<(String, String)> { self.clients.lock().unwrap_or_else(|p| p.into_inner()).clone() }
     /// Deliver `event` to every subscriber of its app.
     pub fn emit(&self, event: Event) {
         let sinks: Vec<EventSink> = {
@@ -105,6 +108,10 @@ pub struct FakePlatform {
     /// Simulate another app's window over every point: a pointer action is refused (`foreground_required`) even with
     /// the app in front.
     pub covered: bool,
+    /// `act` refuses a pointer action with this code and leaves this note, like a backend whose window is minimized.
+    pub pointer_refusal: Option<(ErrorCode, String)>,
+    /// `Platform::presses_visible_part`: a pointer action on an element goes to the middle of what shows of it, like macOS.
+    pub presses_visible_part: bool,
     /// Every action that went out, in order (`activate <app>` for a bring-forward or a hand-back, else the action as the
     /// audit log describes it). A refused action is not here.
     pub sent: RefCell<Vec<String>>,
@@ -236,6 +243,8 @@ impl FakePlatform {
             enforce_front: false,
             window_raise_needs_front: false,
             covered: false,
+            pointer_refusal: None,
+            presses_visible_part: false,
             sent: RefCell::new(vec![]),
             shipped_app_hints: false,
             late_steal_focus: false,
@@ -486,6 +495,7 @@ impl FakePlatform {
 }
 
 impl Platform for FakePlatform {
+    fn session_opened(&self, session: &str, owner: &str) { self.bus.clients.lock().unwrap_or_else(|p| p.into_inner()).push((session.into(), owner.into())); }
     fn page_epoch(&self, _app: &str) -> Option<u64> { self.page_epoch.get() }
     fn focus_begin(&self, _app: &str, seq: u64, before: Option<&str>) {
         self.focus_calls.borrow_mut().push((seq, before.map(String::from)));
@@ -535,8 +545,8 @@ impl Platform for FakePlatform {
         }
     }
 
-    /// Like the macOS backend for a plan: a `cmd` chord is handled by the front app's menu bar. (`act` does
-    /// not refuse it here: the fake only forecasts.)
+    /// Like a backend that can only send input to the app in front (Windows, Wayland, and macOS where it cannot address a window or lend
+    /// the focus): a pointer action and a `cmd` chord need it. (`act` does not refuse it here: the fake only forecasts.)
     fn foreground(&self, app: &str, action: &Action) -> Foreground {
         match action {
             Action::Key(spec) if crate::parse_chord(spec).is_some_and(|c| c.mods.cmd) => {
@@ -551,6 +561,8 @@ impl Platform for FakePlatform {
             _ => Foreground::NotNeeded,
         }
     }
+
+    fn presses_visible_part(&self, _app: &str) -> bool { self.presses_visible_part }
 
     fn launch_needs_allow(&self) -> bool { self.launch_needs_allow }
 
@@ -599,7 +611,7 @@ impl Platform for FakePlatform {
     fn is_electron(&self, app: &str) -> bool { self.names_me(app) && self.electron }
     fn empty_tree_cause(&self, app: &str) -> Option<crate::EmptyTreeCause> { (self.names_me(app)).then_some(self.empty_cause).flatten() }
     fn unavailable_detail(&self, app: &str) -> Option<String> {
-        if app.is_empty() || self.names_me(app) { self.unavailable.borrow().clone().or_else(|| crate::take_ambiguous(app)) } else { None }
+        if app.is_empty() || self.names_me(app) { self.unavailable.borrow().clone().or_else(|| self.pointer_refusal.as_ref().map(|(_, why)| why.clone())).or_else(|| crate::take_ambiguous(app)) } else { None }
     }
     fn platform_calls(&self) -> Option<u64> { Some(self.calls.count()) }
 
@@ -756,6 +768,7 @@ impl FakePlatform {
         if self.unavailable.borrow().is_some() { return Err(ErrorCode::Unavailable); }
         if self.enforce_front && self.foreground(app, action) == Foreground::NotInFront { return Err(ErrorCode::ForegroundRequired); }
         if self.covered && matches!(action, Action::Pointer(_)) { return Err(ErrorCode::ForegroundRequired); }
+        if let (Some((code, _)), Action::Pointer(_)) = (&self.pointer_refusal, action) { return Err(*code); }
         if self.steal_focus && !matches!(action, Action::Activate) {
             *self.frontmost.borrow_mut() = Some(self.steal_focus_to.clone().unwrap_or_else(|| self.app.clone()));
         }

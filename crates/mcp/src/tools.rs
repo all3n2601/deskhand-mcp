@@ -2,7 +2,7 @@ use crate::backend::Backend;
 use crate::conditions::{self, Expect};
 use crate::rollback;
 use crate::selector_wait::{self, Wait};
-use deskhand_core::{BatchSummary, is_ref, long_role, menu, one_line, quote, quote_title, shown, token, Action, Base, CapResult, Capability, Check, Condition, ElementId, ErrorCode, Event, EventKind, Fmt, Fraction, MenuError, Metrics, Node, Outcome, Pointer, PointerArgs, RefError, ScrollUnit, SettleReport, TreeRead, Verb};
+use deskhand_core::{BatchSummary, is_ref, long_role, Aim, menu, one_line, parse_path, quote, quote_title, shown, token, Action, Base, CapResult, Capability, Check, Condition, ElementId, ErrorCode, Event, EventKind, Fmt, Fraction, MenuError, Metrics, Node, Outcome, Pointer, PointerArgs, RefError, ScrollUnit, SettleReport, TreeRead, Verb};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -111,7 +111,7 @@ pub fn list() -> Value {
         {
             "name": "clipboard_write",
             "title": "Write clipboard",
-            "description": "Replace the clipboard with this text. Off unless the person who started deskhand allowed it (`--clipboard write` or `both`). Overwrites what was there; to paste, put the caret where it should go and press_key cmd+v with the app in front.",
+            "description": "Replace the clipboard with this text. Off unless the person who started deskhand allowed it (`--clipboard write` or `both`). Overwrites what was there; to paste, put the caret where it should go and press_key cmd+v (Windows, Linux: with the app in front).",
             "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false}
         },
@@ -177,7 +177,7 @@ pub fn list() -> Value {
         {
             "name": "activate_app",
             "title": "Bring app to front",
-            "description": "Bring a running app to the front and check. The only tool that takes the front on purpose: use it only when a shortcut such as cmd+a needs the app in front, because it interrupts the person.",
+            "description": "Bring a running app to the front and check. The only tool that takes the front on purpose: use it only when a tool answers `foreground_required`, because it interrupts the person.",
             "inputSchema": {"type": "object", "properties": {"app": app()}, "required": ["app"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         },
@@ -208,7 +208,7 @@ pub fn list() -> Value {
         {
             "name": "press_key",
             "title": "Press a key",
-            "description": "Press a key or chord in the app without bringing it forward: `Return`, `Escape`, `Tab`, `F5`, `cmd+a`. Modifiers: cmd, ctrl, alt, shift; US-layout positions. `cmd` shortcuts need the app already in front, else `foreground_required`; other keys work in the background. Sends nothing and says `user_active` while the person uses the keyboard or mouse. Plain characters are refused in password fields. Effects are not generally read back: read the app afterwards.",
+            "description": "Press a key or chord in the app without bringing it forward: `Return`, `Escape`, `Tab`, `F5`, `cmd+a`. Modifiers: cmd, ctrl, alt, shift; US-layout positions. On macOS it works in the background, `cmd` too; elsewhere `foreground_required` unless in front. Sends nothing and says `user_active` while the person uses the keyboard or mouse. Plain characters are refused in password fields. Effects are not generally read back: read the app afterwards.",
             "inputSchema": {"type": "object", "properties": {
                 "app": app(),
                 "key": {"type": "string", "description": "e.g. Return, cmd+a, ctrl+alt+Left"},
@@ -265,7 +265,7 @@ pub fn list() -> Value {
         {
             "name": "click_at",
             "title": "Click",
-            "description": "Click at a screen point (`x`, `y` in points, as in `include_bounds`, `element_at`, `screenshot`) or an element's centre (`id`); `id` with `rx`, `ry` (0 to 1 across and down its bounds, `margin` points from the edges) clicks inside an element with no controls (canvas, chart, slider track). `count` 2 or 3 double or triple clicks; `button` `right` opens a context menu. Prefer `press` when the element has an id. Refused: `foreground_required` unless the app is in front (see `activate_app`) or another app's window covers the point; `invalid_input` if the point is in no window of the app; `user_active` (nothing sent) while the person uses the keyboard or mouse. Read back only for a checkbox or radio given by `id`.",
+            "description": "Click at a screen point (`x`, `y` in points, as in `include_bounds`, `element_at`, `screenshot`) or an element's centre (`id`); `id` with `rx`, `ry` (0 to 1 across and down its bounds, `margin` points from the edges) clicks inside an element with no controls (canvas, chart, slider track). `count` 2 or 3 double or triple clicks; `button` `right` opens a context menu. Prefer `press` when the element has an id. macOS: also a window that is covered or on another Space. Refused: `conflict` if minimized or hidden (an `id` is then pressed instead); `foreground_required` if not in front on Windows or Linux; `invalid_input` if the point is in no window of the app; `user_active` (nothing sent) while the person uses the keyboard or mouse. Read back only for a checkbox or radio given by `id`.",
             "inputSchema": {"type": "object", "properties": {
                 "app": app(),
                 "x": {"type": "number"},
@@ -315,7 +315,7 @@ pub fn list() -> Value {
         {
             "name": "scroll",
             "title": "Scroll",
-            "description": "Scroll at a screen point (`x`, `y`) or an element (`id`, optionally `rx`, `ry`): `dy` positive down, `dx` positive right; `unit` `lines` (default, max 200) or `pixels` (max 5000). With an `id` and `lines` the area's own scroll bars are moved first, which needs no pointer and works while the app is in the background (at most 100 lines an axis there); the answer says which route ran. An area with no scroll bar, `pixels`, and any `x`, `y` use the mouse wheel: same delivery and refusals as `click_at` (the app must be in front). To bring a known element into view use `perform` `scroll_to_visible`.",
+            "description": "Scroll at a screen point (`x`, `y`) or an element (`id`, optionally `rx`, `ry`): `dy` positive down, `dx` positive right; `unit` `lines` (default, max 200) or `pixels` (max 5000). With an `id` and `lines` the area's own scroll bars are moved first, which needs no pointer (at most 100 lines an axis in the background); the answer says which route ran. An area with no scroll bar, `pixels`, and any `x`, `y` use the mouse wheel: same delivery and refusals as `click_at`. To bring a known element into view use `perform` `scroll_to_visible`.",
             "inputSchema": {"type": "object", "properties": {
                 "app": app(),
                 "x": {"type": "number"},
@@ -605,6 +605,7 @@ pub(crate) fn render_for_model<B: Backend>(b: &mut B, app: &str, tree: &Node, ma
         Some(v)
     });
     let refs = b.refs();
+    refs.note_shown(app);
     let mut name = |path: &str| refs.name(app, path);
     let Some(below) = below else {
         return render_tree_in(tree, max_depth, max_lines, query, bounds, &|_| false, &mut Fmt::compact(&mut name));
@@ -615,10 +616,59 @@ pub(crate) fn render_for_model<B: Backend>(b: &mut B, app: &str, tree: &Node, ma
     render_tree_in(tree, max_depth, max_lines, query, bounds, &in_subtree, &mut Fmt::compact(&mut name))
 }
 
-/// What a model reads after a delta read: the same layout and names as `render_for_model`.
-pub(crate) fn delta_for_model<B: Backend>(b: &mut B, app: &str, delta: &deskhand_core::TreeDelta) -> String {
+/// A read of the app. Every read this crate makes goes through here or `numbered`, so that the names a page's elements were given
+/// (`e12`) are followed through all of them, also the ones nobody was shown (see `RefTable::note_read`).
+pub(crate) fn view<B: Backend>(b: &mut B, app: &str, menus: bool) -> Result<Node, ErrorCode> {
+    let t = b.tree_view(app, menus)?;
+    b.refs().note_read(app, menus, &t);
+    Ok(t)
+}
+
+/// `view`, numbered, as what changed since an earlier numbered read where that is asked for and smaller. A page is read whole and compared
+/// here: its elements' names need the whole read, and only what changed is still all that is shown.
+pub(crate) fn numbered<B: Backend>(b: &mut B, app: &str, menus: bool, since: Option<Base>) -> Result<TreeRead, ErrorCode> {
+    if deskhand_core::browser_names(app).is_empty() { return b.tree_read(app, menus, since); }
+    match b.tree_read(app, menus, None)? {
+        TreeRead::Full { tree, .. } => Ok(b.refs().number(app, menus, tree, since)),
+        TreeRead::Delta { .. } => Err(ErrorCode::Unsupported), // not an answer to a whole read
+    }
+}
+
+/// `id`, a position in the newest read this session made of the page, as a position in the page as it is now: read afresh, and the element
+/// looked for in it by the rule self-heal uses, or `not_found`. For what the page agent is asked about by position without the engine's
+/// self-heal in between. Gives the fresh read too.
+pub(crate) fn where_now<B: Backend>(b: &mut B, app: &str, id: &str) -> Result<(String, Node), ErrorCode> {
+    let (mut at, now) = all_now(b, app, &[id])?;
+    at.pop().flatten().map(|at| (at, now)).ok_or(ErrorCode::NotFound)
+}
+/// `where_now` for several elements, `None` for each that is gone or cannot be told from others.
+pub(crate) fn all_now<B: Backend>(b: &mut B, app: &str, ids: &[&str]) -> Result<(Vec<Option<String>>, Node), ErrorCode> {
+    let (then, forgotten) = (b.refs().latest_tree(app), b.refs().is_forgotten(app));
+    let now = view(b, app, false)?;
+    // (the daemon was lost earlier in this same call, and with it the read the position is one in: it is not taken for one in the new page)
+    let at: Vec<Option<String>> = ids.iter().map(|id| match &then { Some(t) => deskhand_core::reaim(t, id, &now), None => (!forgotten).then(|| id.to_string()) }).collect();
+    for (from, to) in ids.iter().zip(&at) { if let Some(to) = to { b.refs().moved_call(app, from, to); } }
+    Ok((at, now))
+}
+
+/// Marks a position in a delta as one of the earlier read, for `delta_for_model` alone.
+const BEFORE: char = '\u{1}';
+
+/// What a model reads after a delta read against the read numbered `base`: the same layout and names as `render_for_model`. An element
+/// that is gone has the name it had, which is never its position's new one.
+pub(crate) fn delta_for_model<B: Backend>(b: &mut B, app: &str, delta: &deskhand_core::TreeDelta, base: u64) -> String {
     let refs = b.refs();
-    let mut name = |path: &str| refs.name(app, path);
+    refs.note_shown(app);
+    let Some(then) = refs.read_numbered(app, base) else {
+        let mut name = |path: &str| refs.name(app, path);
+        return delta.render_in(&mut Fmt::compact(&mut name));
+    };
+    let mut delta = delta.clone();
+    for g in &mut delta.removed { g.node.id.insert(0, BEFORE); }
+    for m in &mut delta.moved { m.from.insert(0, BEFORE); }
+    let mut name = |path: &str| match path.strip_prefix(BEFORE) { Some(p) => refs.name_before(app, p, Some(then)), None => refs.name(app, path) };
+    // an element the page agent tells apart keeps its name when it moves: there is nothing to say about it
+    delta.moved.retain(|m| name(&m.from) != name(&m.to));
     delta.render_in(&mut Fmt::compact(&mut name))
 }
 
@@ -632,46 +682,118 @@ fn line_for_model<B: Backend>(b: &mut B, app: &str, n: &Node, bounds: bool) -> S
 /// Turn the names a model sends back into what the engine knows: `e12` into its position (in whatever
 /// app it was given for), `Button` into `AXButton`. `None` when nothing needs turning. A name this session
 /// never gave out, or one that belongs to another app, is refused before anything runs (fail closed).
-fn from_model<B: Backend>(b: &mut B, arguments: &Value) -> Result<Option<Value>, String> {
-    fn walk(v: &mut Value, app: Option<&str>, refs: &deskhand_core::RefTable, changed: &mut bool) -> Result<(), String> {
+///
+/// A page's element is where it is now, not where it was when its name was printed: a page redraws itself between two calls. One that is
+/// not in the newest read is looked for in one fresh read, and refused when it is not there either or cannot be told from others like it.
+/// A browser's two names (`Chrome`, the extension's, and `Google Chrome`) are one browser: a call that names the one with an element that
+/// was read under the other is for the app the element was read in.
+fn from_model<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Result<Option<Value>, String> {
+    /// The apps already read again for this call.
+    type Reread = Vec<(String, bool)>;
+    fn position<B: Backend>(b: &mut B, s: &str, app: &str, reread: &mut Reread) -> Result<String, String> {
+        loop {
+            let aim = if is_ref(s) { b.refs().aim(s, Some(app)) } else { Ok(b.refs().aim_position(s, app)) };
+            match aim {
+                Ok(Aim::At(p)) => {
+                    if is_ref(s) { b.refs().note_called(app, &p, s); }
+                    return Ok(p);
+                }
+                Ok(Aim::Lost { menus, role, title }) => {
+                    if !reread.contains(&(app.to_string(), menus)) {
+                        reread.push((app.to_string(), menus));
+                        // (an app that does not answer is the call's own error to give, or this one)
+                        if view(b, app, menus).is_ok() { continue; }
+                    }
+                    let was = match (role.is_empty(), title.is_empty()) {
+                        (true, _) => String::new(),
+                        (_, true) => format!(" (it was {})", token(deskhand_core::short_role(&role))),
+                        _ => format!(" (it was {} {})", token(deskhand_core::short_role(&role)), quote_title(&title)),
+                    };
+                    return Err(format!("error: not_found: the element {s} named{was} is no longer in the page of {}, or cannot be told from others like it now: nothing was done. Read the page again (read_tree or browser_form_snapshot) and use the name it gives", shown(app)));
+                }
+                Err(_) => return Err(format!("error: not_found: {s} is not a name this session gave out (names come from read_tree, find and return_state; read the app again, or use the position)")),
+            }
+        }
+    }
+    /// Gives the app the names inside belong to, when that is the same browser under its other name.
+    fn walk<B: Backend>(b: &mut B, v: &mut Value, app: Option<&str>, reread: &mut Reread, changed: &mut bool) -> Result<Option<String>, String> {
+        let mut other: Option<String> = None;
+        let mut settle = |x: Option<String>, s: &str| -> Result<(), String> {
+            let Some(x) = x else { return Ok(()) };
+            if other.as_ref().is_some_and(|o| *o != x) { return Err(format!("error: invalid_input: {s} names elements read under two names of one browser: read the page again under one of them")); }
+            other = Some(x);
+            Ok(())
+        };
         match v {
-            Value::Array(a) => { for x in a { walk(x, app, refs, changed)?; } }
+            Value::Array(a) => { for x in a { let o = walk(b, x, app, reread, changed)?; settle(o, "the call")?; } }
             Value::Object(m) => {
-                let here = m.get("app").and_then(Value::as_str).map(String::from).or_else(|| app.map(String::from));
+                let own = m.get("app").and_then(Value::as_str).map(String::from);
+                let here = own.clone().or_else(|| app.map(String::from));
                 for (k, x) in m.iter_mut() {
                     match (k.as_str(), &mut *x) {
                         ("id" | "to_id", Value::String(s)) if is_ref(s) => {
-                            let path = refs.resolve(s, here.as_deref()).map_err(|e| match e {
-                                RefError::Unknown => format!("error: not_found: {s} is not a name this session gave out (names come from read_tree, find and return_state; read the app again, or use the position)"),
-                                RefError::OtherApp(owner) => format!("error: invalid_input: {s} names an element of {}, not of {}", shown(&owner), shown(here.as_deref().unwrap_or(""))),
-                            })?.to_string();
+                            let owner = match b.refs().resolve(s, here.as_deref()) {
+                                Ok(_) => None,
+                                Err(RefError::OtherApp(o)) if here.as_deref().is_some_and(|h| { let n = deskhand_core::browser_names(h); !n.is_empty() && n == deskhand_core::browser_names(&o) }) => Some(o),
+                                Err(RefError::OtherApp(o)) => return Err(format!("error: invalid_input: {s} names an element of {}, not of {}", shown(&o), shown(here.as_deref().unwrap_or("")))),
+                                Err(RefError::Unknown) => return Err(format!("error: not_found: {s} is not a name this session gave out (names come from read_tree, find and return_state; read the app again, or use the position)")),
+                            };
+                            let of = owner.clone().or_else(|| here.clone());
+                            let path = match &of {
+                                Some(of) => position(b, s, of, reread)?,
+                                None => b.refs().resolve(s, None).map(String::from).unwrap_or_default(),
+                            };
+                            // every other name in the call must be of the same reading: one that is not is caught here
+                            settle(owner.or_else(|| here.clone()), s)?;
                             *s = path;
                             *changed = true;
+                        }
+                        // a bare position: of a page, where the element that was there when the model last read it is now
+                        ("id" | "to_id", Value::String(s)) if parse_path(s).is_some() && here.as_deref().is_some_and(|h| !deskhand_core::browser_names(h).is_empty()) => {
+                            let path = position(b, s, here.as_deref().unwrap_or_default(), reread)?;
+                            if path != *s { *s = path; *changed = true; }
                         }
                         ("role", Value::String(s)) => {
                             let long = long_role(s);
                             if long != *s { *s = long; *changed = true; }
                         }
-                        (_, Value::Object(_) | Value::Array(_)) => walk(x, here.as_deref(), refs, changed)?,
+                        (_, Value::Object(_) | Value::Array(_)) => { let o = walk(b, x, here.as_deref(), reread, changed)?; settle(o, "the call")?; }
                         _ => {}
                     }
+                }
+                // the object that names the app is where a name of the other one is put right
+                if let (Some(own), Some(o)) = (own, &other) {
+                    if own != *o { m.insert("app".into(), Value::String(o.clone())); *changed = true; }
+                    other = None;
                 }
             }
             _ => {}
         }
-        Ok(())
+        Ok(other)
     }
-    let mut v = arguments.clone();
-    let mut changed = false;
-    walk(&mut v, None, b.refs(), &mut changed)?;
-    Ok(changed.then_some(v))
+    // the tools for pages work in the extension's app alone: an element of the browser's window is not one of its page
+    let page_tool = crate::browser_tools::NAMES.contains(&name);
+    let mut reread = vec![];
+    loop {
+        let read_before = reread.len();
+        let (mut v, mut changed) = (arguments.clone(), false);
+        b.refs().new_call();
+        let app = |v: &Value| v.get("app").and_then(Value::as_str).map(String::from);
+        walk(b, &mut v, None, &mut reread, &mut changed)?;
+        if page_tool && app(&v) != app(arguments) {
+            let (of, not) = (app(&v).unwrap_or_default(), app(arguments).unwrap_or_default());
+            return Err(format!("error: invalid_input: the call names an element of {} (the browser's own window: menus, toolbar), not of the page in {}: read the page (read_tree or browser_form_snapshot with app {}) and use the name it gives", shown(&of), shown(&not), quote(&not)));
+        }
+        // a read made on the way moved the positions already found: all of them are of the newest read, or none is used
+        if reread.len() == read_before { return Ok(changed.then_some(v)); }
+    }
 }
 
 /// The element to act on: the `id` given, else the first one with this role (and title).
 fn target_id<B: Backend>(b: &mut B, app: &str, id: Option<String>, role: Option<String>, title: Option<&str>) -> Result<String, ToolResult> {
     match (id, role) {
         (Some(id), _) => Ok(id),
-        (None, Some(role)) => match b.tree_view(app, false) {
+        (None, Some(role)) => match view(b, app, false) {
             Ok(t) => t.find(&role, title).map(|n| n.id.clone()).ok_or_else(|| ToolResult::err(explain(ErrorCode::NotFound, Some(app)))),
             Err(c) => Err(fail(b, c, Some(app))),
         },
@@ -698,7 +820,7 @@ pub(crate) fn state_arg(return_state: Option<bool>, mode: Option<&str>) -> Resul
 /// `delta` (or `read_tree since`) has something to compare with.
 fn state_text<B: Backend>(b: &mut B, app: &str, state: State, redact: bool) -> String {
     let base = (state == State::Delta).then_some(Base::Latest);
-    match b.tree_read(app, false, base) {
+    match numbered(b, app, false, base) {
         Ok(TreeRead::Full { version, mut tree }) => {
             if redact { crate::conditions::blank_for_secret(&mut tree); }
             let tree = render_for_model(b, app, &tree, None, DEFAULT_MAX_LINES, None, false);
@@ -709,7 +831,7 @@ fn state_text<B: Backend>(b: &mut B, app: &str, state: State, redact: bool) -> S
         }
         Ok(TreeRead::Delta { version, base, mut delta }) => {
             if redact { crate::conditions::blank_delta(&mut delta); }
-            format!("version {version} (only what changed since version {base})\n{}", cut_lines(&delta_for_model(b, app, &delta), DEFAULT_MAX_LINES))
+            format!("version {version} (only what changed since version {base})\n{}", cut_lines(&delta_for_model(b, app, &delta, base), DEFAULT_MAX_LINES))
         }
         Err(c) => match b.error_detail() {
             Some(d) => format!("(could not re-read {}: {c}: {d})", shown(app)),
@@ -847,9 +969,10 @@ const BROUGHT_FORWARD_HINT: &str = "nothing was sent: deskhand was allowed to br
 /// outside its windows, or the person is at the mouse.
 fn explain_pointer(code: ErrorCode, app: Option<&str>) -> String {
     let hint = match code {
-        ErrorCode::ForegroundRequired => "nothing was sent: the app is not in front, or another app's window is on top at that point. Pointer actions only go to an app that is in front, never onto another app's window, and deskhand will not bring the app forward by itself. If bringing it forward is acceptable, call activate_app and retry; otherwise ask the person",
+        ErrorCode::ForegroundRequired => "nothing was sent: this system has no way to send a pointer action to a window that is behind others, and the app is not in front, or another app's window is on top at that point. A pointer action never lands on another app's window, and deskhand will not bring the app forward by itself. If bringing it forward is acceptable, call activate_app and retry; otherwise ask the person",
         ErrorCode::InvalidInput => "nothing was sent: the arguments were not valid, or that point is not inside any window of the app. Points are screen points (read_tree with include_bounds, element_at and screenshot give them)",
         ErrorCode::UserActive => "the person is using the keyboard or mouse, so nothing was sent. Try again in a moment, or ask them to pause",
+        ErrorCode::Conflict if !app.is_some_and(is_browser_app) => "nothing was sent: the window at that point cannot take a pointer action as it is now (minimized, its app hidden, or not read yet on another Space); the detail says which and what works instead",
         ErrorCode::Unsupported => "this platform sends no pointer events, or that element has no position on screen (read_tree with include_bounds shows which have one)",
         _ => return explain(code, app),
     };
@@ -1241,6 +1364,30 @@ fn batch_wait(plan: &[PlannedStep]) -> Result<(), String> {
 enum Stop { Failed, Held, NotReady }
 
 /// Check every step, then run them in order, stopping at the first failure.
+/// A step's arguments with its ids where their elements are now, when a step before it read its page again (`began`: the read the ids are
+/// positions in, by app). `None` when there is nothing to change; an error when an element is gone, or cannot be told from others.
+fn step_now<B: Backend>(b: &mut B, step: &Value, began: &[(String, Option<std::sync::Arc<Node>>)]) -> Result<Option<Value>, String> {
+    fn walk(v: &mut Value, then: &Node, now: &Node) -> Result<(), String> {
+        match v {
+            Value::Array(a) => a.iter_mut().try_for_each(|x| walk(x, then, now)),
+            Value::Object(m) => m.iter_mut().try_for_each(|(k, x)| match (k.as_str(), &mut *x) {
+                ("id" | "to_id", Value::String(s)) if then.find_by_id(s).is_some() => {
+                    *s = deskhand_core::reaim(then, s, now).ok_or_else(|| format!("error: not_found: the page changed in the steps before this one, and the element at {s} is gone or cannot be told from others like it now: nothing was done"))?;
+                    Ok(())
+                }
+                _ => walk(x, then, now),
+            }),
+            _ => Ok(()),
+        }
+    }
+    let Some(app) = step.get("app").and_then(Value::as_str) else { return Ok(None) };
+    let (Some(then), Some(now)) = (began.iter().find(|(a, _)| a == app).and_then(|(_, t)| t.clone()), b.refs().latest_tree(app)) else { return Ok(None) };
+    if std::sync::Arc::ptr_eq(&then, &now) { return Ok(None); }
+    let mut v = step.clone();
+    walk(&mut v, &then, &now)?;
+    Ok(Some(v))
+}
+
 fn run_steps<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
     let a: StepsArgs = match args(arguments) { Ok(a) => a, Err(e) => return e };
     let state = match state_arg(a.return_state, a.state_mode.as_deref()) { Ok(s) => s, Err(e) => return e };
@@ -1268,8 +1415,23 @@ fn run_steps<B: Backend>(b: &mut B, arguments: &Value) -> ToolResult {
     let mut journal = rollback::Journal::default();
     // what stopped the batch: the step, and whether it is held for the person's approval (not a failure) or the page was not ready
     let mut stopped: Option<(usize, Stop)> = None;
+    // the steps' ids are positions in the read that was the newest when the batch began; the steps read the pages again as they go
+    let mut began: Vec<(String, Option<std::sync::Arc<Node>>)> = vec![];
+    for ps in &plan {
+        let Some(app) = ps.args.get("app").and_then(Value::as_str) else { continue };
+        if !began.iter().any(|(a, _)| a == app) { let t = b.refs().latest_tree(app); began.push((app.to_string(), t)); }
+    }
     for (i, ps) in plan.iter().enumerate() {
         let (tool, step) = (&ps.tool, &ps.args);
+        let moved = match step_now(b, step, &began) {
+            Ok(m) => m,
+            Err(e) => {
+                lines.push(format!("{}. {tool}: FAILED {e}", i + 1));
+                stopped = Some((i, Stop::Failed));
+                break;
+            }
+        };
+        let step = moved.as_ref().unwrap_or(step);
         // a step marked risky is judged against the mode that applies now (the taint guard can raise it mid-batch), and a
         // refused one is never sent
         let refused = if ps.risky { marked_risky_refusal(b.risky_mode()) } else { None };
@@ -1390,7 +1552,28 @@ pub fn call<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Tool
     }
 }
 
+/// `arguments` for the page of the browser a call named by its desktop name (`Google Chrome`, the window: menus, toolbar), when the call
+/// looks for something by role or text and `r` says the window has none.
+fn in_the_page(name: &str, arguments: &Value, r: &ToolResult) -> Option<Value> {
+    if !matches!(name, "press" | "perform" | "set_value" | "append_text" | "type_text" | "find") || arguments.get("id").is_some_and(|i| !i.is_null()) { return None; }
+    let nothing = if name == "find" { !r.is_error && r.text.starts_with("no match in ") } else { arguments.get("role").is_some() && r.text.starts_with("error: not_found") };
+    if nothing { crate::browser_tools::extension_app(arguments) } else { None }
+}
+
 fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<ToolResult> {
+    let r = call_named(b, name, arguments)?;
+    let Some(page) = in_the_page(name, arguments, &r) else { return Some(r) };
+    let of = page["app"].as_str().unwrap_or_default().to_string();
+    match call_named(b, name, &page) {
+        // (no extension there, or the page has none either: what was said of the app that was named stands)
+        Some(p) if !["error: not_found", "error: unavailable", "no match in "].iter().any(|s| p.text.starts_with(s)) => {
+            Some(ToolResult { text: format!("{}\n(in the page, which is app {}: {} is the browser's own window)", p.text.trim_end(), quote(&of), shown(arguments["app"].as_str().unwrap_or_default())), ..p })
+        }
+        _ => Some(r),
+    }
+}
+
+fn call_named<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<ToolResult> {
     // a browser tool named by the desktop's name for the browser (`Google Chrome`) is the extension's (`Chrome`) before anything else: the
     // ids a page's snapshot gave belong to the app they were read under, and a fill under the other name would not find them
     let named;
@@ -1401,7 +1584,7 @@ fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Too
     // names the model read (`e12`, `Button`) are turned back into positions and `AX` roles first, so everything below
     // (and every trace and audit line) sees what it always saw
     let rewritten;
-    let arguments = match from_model(b, arguments) {
+    let arguments = match from_model(b, name, arguments) {
         Ok(Some(v)) => { rewritten = v; &rewritten }
         Ok(None) => arguments,
         Err(e) => return Some(ToolResult::err(e)),
@@ -1416,11 +1599,16 @@ fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Too
         n if crate::app_tools::NAMES.contains(&n) => return crate::app_tools::call(b, n, arguments), // zoom and quit_app
         n if crate::desktop_tools::NAMES.contains(&n) => return crate::desktop_tools::call(b, n, arguments), // list_displays, file pickers
         n if crate::media_tools::NAMES.contains(&n) => return crate::media_tools::call(b, n, arguments), // get_media_state, media_control
-        "run_steps" => run_steps(b, arguments),
+        "run_steps" => {
+            b.refs().positions_turned(true); // the steps' ids were, with the rest of this call
+            let r = run_steps(b, arguments);
+            b.refs().positions_turned(false);
+            r
+        }
         "wait_for" => conditions::wait_for(b, arguments),
         "element_at" => {
             let a: AtArgs = match args(arguments) { Ok(a) => a, Err(e) => return Some(e) };
-            match b.tree_view(&a.app, false) {
+            match view(b, &a.app, false) {
                 Ok(t) => match t.at_point(a.x, a.y) {
                     Some(n) => ToolResult::ok(line_for_model(b, &a.app, n, true)),
                     None => ToolResult::ok(format!("nothing in {} at ({}, {}) (the window may be elsewhere, or off this view: try include_menus on read_tree)", shown(&a.app), a.x, a.y)),
@@ -1493,7 +1681,7 @@ fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Too
             if a.text.as_deref().is_none_or(str::is_empty) && a.role.is_none() {
                 return Some(ToolResult::err("error: invalid_input: give `text` or `role` (or both)".into()));
             }
-            match b.tree_view(&a.app, a.include_menus == Some(true)) {
+            match view(b, &a.app, a.include_menus == Some(true)) {
                 Ok(t) => {
                     let limit = a.limit.unwrap_or(20).clamp(1, 100);
                     let (hits, more) = t.search(a.text.as_deref(), a.role.as_deref(), limit);
@@ -1521,15 +1709,26 @@ fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Too
         "read_text" => {
             let a: ReadTextArgs = match args(arguments) { Ok(a) => a, Err(e) => return Some(e) };
             // the compact view is enough unless the element is in a menu or scrolled out of view
-            let view = match b.tree_view(&a.app, false) {
-                Ok(t) if t.find_by_id(&a.id).is_some() => Ok(t),
-                Ok(_) => b.tree_view(&a.app, true),
-                Err(c) => Err(c),
+            // (a page has no menus of its own to look in, and its element is where it is now: a page redraws itself between two calls)
+            let read = if deskhand_core::browser_names(&a.app).is_empty() {
+                match view(b, &a.app, false) {
+                    Ok(t) if t.find_by_id(&a.id).is_some() => Ok((a.id.clone(), t)),
+                    Ok(_) => view(b, &a.app, true).map(|t| (a.id.clone(), t)),
+                    Err(c) => Err(c),
+                }
+            } else {
+                match where_now(b, &a.app, &a.id) {
+                    Err(ErrorCode::NotFound) => {
+                        let then = b.refs().latest_tree(&a.app);
+                        view(b, &a.app, true).and_then(|t| then.and_then(|x| deskhand_core::reaim(&x, &a.id, &t)).map(|id| (id, t)).ok_or(ErrorCode::NotFound))
+                    }
+                    r => r,
+                }
             };
-            match view {
-                Ok(t) => {
-                    let Some(n) = t.find_by_id(&a.id) else { return Some(ToolResult::err(explain(ErrorCode::NotFound, Some(&a.app)))) };
-                    let (role, name) = (token(deskhand_core::short_role(&n.role)), b.refs().name(&a.app, &a.id));
+            match read {
+                Ok((id, t)) => {
+                    let Some(n) = t.find_by_id(&id) else { return Some(ToolResult::err(explain(ErrorCode::NotFound, Some(&a.app)))) };
+                    let (role, name) = (token(deskhand_core::short_role(&n.role)), b.refs().name(&a.app, &id));
                     let Some(v) = &n.value else { return Some(ToolResult::ok(format!("{role} {name} has no readable text"))) };
                     let total = v.chars().count();
                     let (off, len) = (a.offset.unwrap_or(0), a.length.unwrap_or(4000).clamp(1, 20000));
@@ -1549,9 +1748,9 @@ fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Too
             let bounds = a.include_bounds == Some(true);
             // positions on screen are not part of what a delta compares, so a read that wants them is a full one
             let since = a.since.filter(|_| !bounds).map(Base::Version);
-            match b.tree_read(&a.app, a.include_menus == Some(true), since) {
+            match numbered(b, &a.app, a.include_menus == Some(true), since) {
                 Ok(TreeRead::Delta { version, base, delta }) => {
-                    let text = delta_for_model(b, &a.app, &delta);
+                    let text = delta_for_model(b, &a.app, &delta, base);
                     ToolResult::ok(format!("{}version {version} (only what changed since version {base})\n{}", ready_head(&ready), cut_lines(&text, a.max_lines.unwrap_or(DEFAULT_MAX_LINES))))
                 }
                 Ok(TreeRead::Full { version, tree }) => {
@@ -1582,7 +1781,7 @@ fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Too
             again["id"] = json!(id);
             again["verb"] = json!("focus");
             match call(b, "perform", &again) {
-                Some(focused) if !focused.is_error => ToolResult::ok(format!("{} (this element has no press action, so it was given keyboard focus, which is what clicking a field is for; nothing was clicked with a pointer: click_at, with the app in front, does a real click)", focused.text.trim_end())),
+                Some(focused) if !focused.is_error => ToolResult::ok(format!("{} (this element has no press action, so it was given keyboard focus, which is what clicking a field is for; nothing was clicked with a pointer: click_at does a real click)", focused.text.trim_end())),
                 _ => pressed,
             }
         }
@@ -1670,7 +1869,7 @@ fn call_tool<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Option<Too
             after.why = explain_pointer;
             let dry = a.dry_run == Some(true);
             // `scroll` of an element by lines goes first through the area's own scroll bars: no pointer and no event, so the app can stay in
-            // the background. Only an area with no bar to move (`unsupported`) goes on to the pointer, which needs the app in front; any
+            // the background. Only an area with no bar to move (`unsupported`) goes on to the pointer; any
             // other refusal (stopped, policy_blocked, risky_blocked, not_found, ...) is final. Pixels, a point and an anchored spot are the pointer's.
             let bars = match &p {
                 Pointer::Scroll { dx, dy, unit: ScrollUnit::Lines, .. } if name == "scroll" && a.rx.is_none() && a.ry.is_none() && a.margin.is_none() => a.id.as_ref().map(|id| (id, *dx, *dy)),
@@ -2330,5 +2529,28 @@ mod window_wait_tests {
         assert_eq!(window_wait_seconds(30_000), 30.0);
         assert_eq!(window_wait_seconds(60_000), 30.0);
         assert_eq!(window_wait_seconds(u64::MAX), 30.0);
+    }
+}
+
+#[cfg(test)]
+mod lost_daemon_tests {
+    use super::*;
+    use deskhand_core::{Engine, FakePlatform, Policy};
+
+    fn page(labels: &[&str]) -> Node {
+        let mut t = Node::new("", "AXApplication").with_children(labels.iter().map(|l| Node::new("", "AXPopUpButton").with_title(*l)).collect());
+        t.assign_ids();
+        t
+    }
+
+    /// The daemon goes away in the middle of a call, and the read the call's position is one in goes with it (`RefTable::forget`): the
+    /// position is not then taken for one in the page as it is now, where another control may stand.
+    #[test]
+    fn a_position_whose_read_was_lost_with_the_daemon_is_not_one_in_the_new_page() {
+        let mut b = crate::Local(Engine::new(FakePlatform::with_tree("Chrome", page(&["Shade", "Color"])), Policy::deny(vec![])));
+        b.refs().note_read("Chrome", false, &page(&["Color"]));
+        assert_eq!(where_now(&mut b, "Chrome", "0").unwrap().0, "1", "with the read: found again where it is now");
+        b.refs().forget();
+        assert_eq!(where_now(&mut b, "Chrome", "0").unwrap_err(), ErrorCode::NotFound);
     }
 }

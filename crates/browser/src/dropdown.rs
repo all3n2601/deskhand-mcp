@@ -10,13 +10,24 @@ use serde_json::Value;
 /// what is shown to the model is shortened, by the tool.
 pub const MAX_OPTIONS: usize = 200;
 pub const MAX_LABEL: usize = 1000;
-const MAX_VALUE: usize = 200;
+const MAX_VALUE: usize = MAX_LABEL; // whole, so that a long choice is recognised in it
 
 fn whole(v: &Value, k: &str) -> String {
     clean(v.get(k).and_then(Value::as_str).unwrap_or_default()).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn text(v: &Value, k: &str, max: usize) -> String { whole(v, k).chars().take(max).collect() }
+
+/// The page agent's own name for an element (`Node::key`): letters, digits and a dot, then the page's own `id` for it after a `#`.
+pub fn key(v: &Value) -> Option<String> { v.get("key").and_then(Value::as_str).and_then(checked_key) }
+
+/// `k` when it is shaped like a name the page agent makes up; the part after `#` is the page's text and is cleaned.
+pub fn checked_key(k: &str) -> Option<String> {
+    let (own, id) = k.split_once('#').map_or((k, ""), |(o, i)| (o, i));
+    if own.is_empty() || own.len() > 40 || !own.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.') { return None; }
+    let id: String = clean(id).chars().take(80).collect();
+    Some(if id.is_empty() { own.to_string() } else { format!("{own}#{id}") })
+}
 
 fn flag(v: &Value, k: &str) -> bool { v.get(k).and_then(Value::as_bool) == Some(true) }
 
@@ -33,7 +44,7 @@ pub fn state(answer: &Value, tab_index: usize) -> DropdownState {
         if all.is_empty() { return None; }
         let long = flag(o, "long") || all.chars().count() > MAX_LABEL;
         let label = all.chars().take(MAX_LABEL).collect();
-        Some(DropdownOption { id: format!("{tab_index}.{path}"), label, disabled: flag(o, "disabled"), submits: flag(o, "submits"), long })
+        Some(DropdownOption { id: format!("{tab_index}.{path}"), label, disabled: flag(o, "disabled"), submits: flag(o, "submits"), long, selected: flag(o, "selected"), key: key(o) })
     }).collect();
     let mut more = answer.get("more").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
     if options.len() > MAX_OPTIONS {
@@ -55,6 +66,9 @@ pub fn state(answer: &Value, tab_index: usize) -> DropdownState {
         control: answer.get("control").and_then(Value::as_str).filter(|p| parse_path(p).is_some()).map(|p| format!("{tab_index}.{p}")),
         cut: flag(answer, "cut"),
         pinned,
+        key: key(answer),
+        typed: answer.get("typed").is_some_and(Value::is_string).then(|| text(answer, "typed", MAX_VALUE)),
+        hidden: flag(answer, "hidden"),
     }
 }
 
@@ -72,8 +86,8 @@ mod tests {
         assert!(s.open && s.typeahead && !s.secret);
         assert_eq!(s.value.as_deref(), Some("Pick one"));
         assert_eq!(s.options, vec![
-            DropdownOption { id: "2.3.1".into(), label: "New York".into(), disabled: false, submits: false, long: false },
-            DropdownOption { id: "2.3.2".into(), label: "Ohio".into(), disabled: true, submits: false, long: false },
+            DropdownOption { id: "2.3.1".into(), label: "New York".into(), disabled: false, submits: false, long: false, ..Default::default() },
+            DropdownOption { id: "2.3.2".into(), label: "Ohio".into(), disabled: true, submits: false, long: false, ..Default::default() },
         ]);
         assert_eq!(s.more, 5);
         assert_eq!(s.control.as_deref(), Some("2.1.4"), "the control's own position, in the same tab");
@@ -102,7 +116,7 @@ mod tests {
         assert_eq!(s.options.len(), MAX_OPTIONS);
         assert_eq!(s.more, 7);
         assert!(s.options.iter().all(|o| o.label.chars().count() == MAX_LABEL && o.long), "cut to the bound and flagged");
-        assert_eq!(s.value.unwrap().chars().count(), MAX_VALUE);
+        assert_eq!(s.value.unwrap().chars().count(), 900, "a value as long as a label can be is whole");
         assert!(s.cut);
     }
 
@@ -121,5 +135,16 @@ mod tests {
         assert_eq!(s.pinned.as_deref(), Some("1.3.1"));
         assert_eq!(state(&json!({"kind": "custom", "open": true, "options": [{"id": "3.1", "label": "Ohio"}], "pinned": "3.9"}), 1).pinned, None, "not listed");
         assert_eq!(state(&json!({"kind": "custom", "open": true, "options": [{"id": "3.1", "label": "Ohio"}], "pinned": "../3.1"}), 1).pinned, None);
+    }
+
+    #[test]
+    fn a_name_the_page_agent_made_is_kept_and_anything_else_is_not() {
+        let s = state(&json!({"kind": "custom", "open": true, "key": "ab12.7#school\u{200b}-1", "typed": "", "hidden": true, "options": [{"id": "1", "label": "Ohio", "key": "ab12.9", "selected": true}, {"id": "2", "label": "Iowa", "key": "../x"}]}), 0);
+        assert_eq!(s.key.as_deref(), Some("ab12.7#school-1"));
+        assert_eq!((s.typed.as_deref(), s.hidden), (Some(""), true));
+        assert_eq!((s.options[0].key.as_deref(), s.options[0].selected), (Some("ab12.9"), true));
+        assert_eq!(s.options[1].key, None);
+        assert_eq!(checked_key(""), None);
+        assert_eq!(checked_key("a b"), None);
     }
 }

@@ -592,6 +592,8 @@ fn scripted_daemon(path: &Path, connections: usize, hang_up_after_trees: Option<
                 let req: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let result = match req["method"].as_str().unwrap() {
                     "session.open" => serde_json::json!({"session": format!("s{n}")}),
+                    "act" if req["params"]["action"].to_string().contains("hang up") => break, // no answer: gone
+                    "capability" if req.to_string().contains("hang up") => break,
                     "act" => serde_json::json!({"summary": "ok", "verified": true, "elapsed_ms": 0, "focus_stolen": false}),
                     "tree" => {
                         if hang_up_after_trees.is_some_and(|k| trees >= k) && n == 0 { break; } // no answer: gone
@@ -612,17 +614,58 @@ fn client_connects_again_after_the_connection_is_lost() {
     let _ = std::fs::remove_file(&path);
     let daemon = scripted_daemon(&path, 2, Some(1));
     let mut c = Client::connect(&path).unwrap();
-    assert!(c.tree("TextEdit").is_ok());
-    // the daemon hangs up while handling this request: whether it was handled is unknown, and we say so
-    assert_eq!(c.tree("TextEdit").unwrap_err(), ErrorCode::Unavailable);
+    assert!(c.act("TextEdit", &Action::Key("a".into())).is_ok());
+    let old = c.refs_mut().name("TextEdit", "0.1");
+    // the daemon hangs up while handling this action: whether it was handled is unknown, and we say so
+    assert_eq!(c.act("TextEdit", &Action::Key("hang up".into())).unwrap_err(), ErrorCode::Unavailable);
     // the next call opens a new connection and session by itself
     // the new session has read nothing: an id from before the break must not be acted on blindly
     assert_eq!(c.act("TextEdit", &append("0.1", "x")).unwrap_err(), ErrorCode::NotFound);
     assert!(c.tree("TextEdit").is_ok(), "reconnected");
     assert!(c.act("TextEdit", &append("0.1", "x")).is_ok(), "after a fresh read it may act again");
+    assert!(c.refs_mut().resolve(&old, None).is_err(), "a name from before the break is not good again because something read the app");
+    assert_ne!(c.refs_mut().name("TextEdit", "0.1"), old, "and is never given out a second time");
     drop(c);
     daemon.join().unwrap();
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_read_the_daemon_went_away_under_is_asked_again_and_an_action_is_not() {
+    let path = std::env::temp_dir().join(format!("dh-reread-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let daemon = scripted_daemon(&path, 2, Some(0)); // the first connection never answers a read
+    let mut c = Client::connect(&path).unwrap();
+    assert!(c.tree("TextEdit").is_ok(), "answered by the second connection, without the caller seeing the first one go");
+    assert!(c.session_was_reset());
+    // the only other connection is the live one: an action that is hung up on is reported, not sent again
+    assert_eq!(c.act("TextEdit", &Action::Key("hang up".into())).unwrap_err(), ErrorCode::Unavailable);
+    drop(c);
+    daemon.join().unwrap();
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The daemon may have done it before it went: a second try would open the page, or send the form, twice.
+#[test]
+fn a_capability_that_changes_something_is_never_asked_again() {
+    use deskhand_core::{BrowserOp, Capability};
+    let writes = [
+        Capability::ClipboardWrite { text: "hang up".into() },
+        Capability::Browser { app: "Chrome".into(), op: BrowserOp::OpenTab { url: "https://a.test/hang up".into() } },
+        Capability::Browser { app: "Chrome".into(), op: BrowserOp::UploadFile { id: "0.1".into(), paths: vec!["/hang up".into()] } },
+    ];
+    for (n, w) in writes.iter().enumerate() {
+        let path = std::env::temp_dir().join(format!("dh-once-{}-{n}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let daemon = scripted_daemon(&path, 2, None);
+        let mut c = Client::connect(&path).unwrap();
+        assert_eq!(c.capability(w).unwrap_err(), ErrorCode::Unavailable, "{w:?}");
+        // asked again, it would have used up the only other connection
+        assert!(c.tree("TextEdit").is_ok(), "{w:?}");
+        drop(c);
+        daemon.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 #[test]
@@ -652,7 +695,7 @@ fn after_a_reconnect_only_an_action_that_names_an_element_needs_a_fresh_read() {
     let daemon = scripted_daemon(&path, 2, Some(1));
     let mut c = Client::connect(&path).unwrap();
     assert!(c.tree("TextEdit").is_ok());
-    assert_eq!(c.tree("TextEdit").unwrap_err(), ErrorCode::Unavailable); // the daemon is gone; the next call reconnects
+    assert_eq!(c.act("TextEdit", &Action::Key("hang up".into())).unwrap_err(), ErrorCode::Unavailable); // the daemon is gone; the next call reconnects
     // ids are positions in a read this session never made: refused, as before
     let el = |id: &str| Spot::Element(ElementId(id.into()));
     for a in [
@@ -965,4 +1008,96 @@ fn the_client_asks_the_daemon_for_the_risky_mode_over_the_socket() {
     // a connection with no session (an approver's) gets no answer: `None`, and a marked step is refused
     let mut bare = Client::connect_bare(&d.path).unwrap();
     assert_eq!(bare.risky_mode(), None);
+}
+
+#[test]
+fn what_a_client_calls_itself_by_goes_on_as_a_hash_and_is_never_logged() {
+    let log = MemoryLog::new();
+    let d = Daemon::start_with("token", Policy::deny(vec![]), Box::new(log.clone()));
+    let secret = "0123456789abcdef0123456789abcdef";
+    let long = "x".repeat(129);
+    // no name, one too short to be a secret, too long, with a space, and a good one: all of them get a session
+    for t in [serde_json::Value::Null, "short".into(), long.as_str().into(), "0123456789abcdef 0123456789abcdef".into(), secret.into()] {
+        let mut s = Stream::connect(&d.path).unwrap();
+        let mut answers = BufReader::new(s.try_clone().unwrap()).lines();
+        writeln!(s, "{}", serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session.open", "params": {"name": "n", "client_token": t}})).unwrap();
+        assert!(answers.next().unwrap().unwrap().contains("\"session\""), "{t}");
+    }
+    let named = d.bus.clients();
+    assert_eq!(named.len(), 1, "only the good one names anybody: {named:?}");
+    assert_eq!(named[0].1, deskhand_core::client_owner(secret));
+    assert!(named[0].1.len() == 64 && !named[0].1.contains(secret));
+    let said = format!("{:?}", log.records());
+    assert!(said.contains("session.open") && !said.contains(secret) && !said.contains(&named[0].1), "{said}");
+}
+
+#[test]
+fn a_client_calls_itself_the_same_at_every_reconnect_and_no_two_clients_do() {
+    let path = std::env::temp_dir().join(format!("dh-token-again-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = bind(&path).unwrap();
+    // three connections, each cut at its first `tree`: what each called itself by
+    let daemon = std::thread::spawn(move || {
+        (0..3).map(|_| {
+            let s = listener.accept().unwrap();
+            let mut out = s.try_clone().unwrap();
+            let mut token = None;
+            for line in BufReader::new(s).lines() {
+                let Ok(line) = line else { break };
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if req["method"] == "session.open" { token = req["params"]["client_token"].as_str().map(String::from); }
+                if req["method"] == "tree" { break; }
+                writeln!(out, "{}", serde_json::json!({"jsonrpc": "2.0", "id": req["id"], "result": {"session": "s"}})).unwrap();
+            }
+            token.expect("every session names its client")
+        }).collect::<Vec<_>>()
+    });
+    let mut c = Client::connect_named(&path, "agent").unwrap();
+    assert!(c.tree("TextEdit").is_err()); // cut off, asked again on a new connection, and cut off there too
+    let mut other = Client::connect_named(&path, "agent").unwrap();
+    let _ = other.tree("TextEdit");
+    let t = daemon.join().unwrap();
+    assert!(t[0].len() >= 32 && t[0] == t[1] && t[0] != t[2], "{t:?}");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A daemon this client had started in place of a dead one meets the same client: under another name its browser tabs would not come back.
+#[test]
+fn a_daemon_started_in_place_of_a_lost_one_is_told_the_same_client_token() {
+    let path = std::env::temp_dir().join(format!("dh-revive-token-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let tokens = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let daemon = |path: std::path::PathBuf, tokens: std::sync::Arc<std::sync::Mutex<Vec<String>>>, dies: bool| {
+        let listener = bind(&path).unwrap();
+        std::thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            let mut out = stream.try_clone().unwrap();
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { break };
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let method = req["method"].as_str().unwrap();
+                if method == "session.open" { tokens.lock().unwrap().push(req["params"]["client_token"].as_str().unwrap().to_string()); }
+                if dies && method == "tree" { break; }
+                let result = match method { "session.open" => serde_json::json!({"session": "s"}), "tree" => serde_json::json!({"id": "", "role": "AXApplication"}), _ => serde_json::json!({}) };
+                writeln!(out, "{}", serde_json::json!({"jsonrpc": "2.0", "id": req["id"], "result": result})).unwrap();
+            }
+        })
+    };
+    let first = daemon(path.clone(), tokens.clone(), true);
+    let (p, t) = (path.clone(), tokens.clone());
+    let started = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = started.clone();
+    let mut c = Client::connect(&path).unwrap().on_daemon_gone(move || {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::fs::remove_file(&p);
+        daemon(p.clone(), t.clone(), false);
+        true
+    });
+    assert!(c.tree("TextEdit").is_ok());
+    first.join().unwrap();
+    let t = tokens.lock().unwrap();
+    assert_eq!((t.len(), started.load(std::sync::atomic::Ordering::SeqCst)), (2, 1));
+    assert!(t[0] == t[1] && t[0].len() >= 32, "the same secret both times");
+    drop(c);
+    let _ = std::fs::remove_file(&path);
 }

@@ -29,6 +29,8 @@ impl Home {
         c.env("DESKHAND_AUDIT", &self.audit).env("DESKHAND_NO_INDICATOR", "1");
         Mcp::spawn(c)
     }
+    /// Where the person's stop of the daemon on this socket is kept.
+    fn stop_file(&self) -> PathBuf { self.dir.join("d.sock.stopped") }
     fn log(&self) -> String { std::fs::read_to_string(self.dir.join("daemon.log")).unwrap_or_default() }
 }
 
@@ -207,4 +209,126 @@ fn a_daemon_that_is_signalled_says_so_in_its_log_and_the_next_start_keeps_the_ol
     assert!(ok, "{err2}");
     let log = h.log();
     assert!(log.contains("stopped by SIGTERM") && log.matches("--- started by deskhand mcp").count() == 2, "both starts are in it: {log}");
+}
+
+fn started_pid(log: &str) -> Vec<String> {
+    log.match_indices("daemon pid ").map(|(i, m)| log[i + m.len()..].chars().take_while(char::is_ascii_digit).collect()).collect()
+}
+
+/// An agent host ends a session by killing every process that carries the session's mark in its environment, wherever it was forked to.
+#[test]
+fn the_daemon_does_not_carry_the_environment_of_the_session_that_started_it() {
+    let h = Home::new();
+    let mut c = bin();
+    c.args(["mcp", "--daemon", "--socket"]).arg(&h.sock).args(["--start-daemon", "--", "--fake", "--audit"]).arg(&h.audit);
+    c.env("DESKHAND_AUDIT", &h.audit).env("DESKHAND_NO_INDICATOR", "1");
+    c.env("CLAUDE_CODE_SESSION_ID", "mark-one").env("T3CODE_THREAD_ID", "mark-two").env("A_HOST_NOBODY_KNOWS", "mark-three").env("ANTHROPIC_API_KEY", "mark-four");
+    let mut m = Mcp::spawn(c);
+    assert_eq!(m.handshake(), Some(60));
+    let (ok, err) = m.finish();
+    assert!(ok, "{err}");
+    let pid: String = err.split("(pid ").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect();
+    let env = if cfg!(target_os = "linux") {
+        String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/environ")).unwrap()).replace('\0', " ")
+    } else {
+        String::from_utf8_lossy(&Command::new("ps").args(["-E", "-ww", "-o", "command=", "-p", &pid]).output().unwrap().stdout).into_owned()
+    };
+    assert!(env.contains("DESKHAND_NO_INDICATOR=1") && env.contains("HOME="), "the environment can be read, and what the daemon uses is there: {env}");
+    assert!(!env.contains("mark-"), "nothing of the session is: {env}");
+}
+
+#[test]
+fn a_daemon_killed_under_a_running_server_is_started_again_by_the_next_call() {
+    let h = Home::new();
+    let mut m = h.mcp(&[]);
+    assert_eq!(m.handshake(), Some(60));
+    let read = |m: &mut Mcp| m.request("tools/call", json!({"name": "read_tree", "arguments": {"app": "TextEdit"}})).unwrap();
+    assert_ne!(read(&mut m)["result"]["isError"], true);
+    for round in 1..=3 {
+        let pid = started_pid(&h.log()).pop().unwrap();
+        assert!(Command::new("kill").args(["-KILL", &pid]).status().unwrap().success());
+        while Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success() { std::thread::sleep(std::time::Duration::from_millis(10)); }
+        let r = read(&mut m);
+        assert_ne!(r["result"]["isError"], true, "round {round}: the call that found it gone is answered by a new one: {r}");
+        assert_eq!(started_pid(&h.log()).len(), round + 1, "one start a round: {}", h.log());
+    }
+    let (ok, err) = m.finish();
+    assert!(ok, "{err}");
+}
+
+#[test]
+fn several_servers_that_lose_the_daemon_at_once_start_one() {
+    let h = Home::new();
+    let mut servers: Vec<Mcp> = (0..4).map(|_| h.mcp(&[])).collect();
+    for m in servers.iter_mut() { assert_eq!(m.handshake(), Some(60)); }
+    let pid = started_pid(&h.log()).pop().unwrap();
+    assert!(Command::new("kill").args(["-KILL", &pid]).status().unwrap().success());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let threads: Vec<_> = servers.into_iter().map(|mut m| std::thread::spawn(move || {
+        let r = m.request("tools/call", json!({"name": "read_tree", "arguments": {"app": "TextEdit"}})).unwrap();
+        (r["result"]["isError"] != true, m.finish())
+    })).collect();
+    for t in threads { let (answered, (ok, err)) = t.join().unwrap(); assert!(answered && ok, "{err}"); }
+    assert_eq!(started_pid(&h.log()).len(), 2, "the first start and one restart: {}", h.log());
+}
+
+/// A server that only found a daemon running, with stricter rules than its own flags would give, must not put its own in its place.
+#[test]
+fn a_daemon_with_other_flags_is_not_replaced_by_this_servers_when_it_dies() {
+    let h = Home::new();
+    let mut d = bin().args(["daemon", "--fake", "--deny", "TextEdit", "--socket"]).arg(&h.sock).arg("--audit").arg(&h.audit).stderr(Stdio::piped()).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(d.stderr.take().unwrap()).read_line(&mut first).unwrap();
+    let mut m = h.mcp(&[]);
+    assert!(m.handshake().is_some());
+    d.kill().unwrap();
+    d.wait().unwrap();
+    for _ in 0..2 {
+        let r = m.request("tools/call", json!({"name": "read_tree", "arguments": {"app": "TextEdit"}})).unwrap();
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("unavailable"), "{r}");
+    }
+    assert!(!h.log().contains("listening"), "nothing was started: {}", h.log());
+    let _ = m.finish();
+}
+
+#[test]
+fn a_stop_by_the_person_outlives_the_daemon_and_only_a_resume_lifts_it() {
+    let h = Home::new();
+    let file = h.stop_file();
+    let mut m = h.mcp(&[]);
+    assert!(m.handshake().is_some());
+    let append = |m: &mut Mcp| {
+        m.request("tools/call", json!({"name": "read_tree", "arguments": {"app": "TextEdit"}})).unwrap();
+        m.request("tools/call", json!({"name": "press_key", "arguments": {"app": "TextEdit", "key": "Tab"}})).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert!(!append(&mut m).contains("stopped"));
+    std::fs::write(&file, "").unwrap(); // what a stop leaves (the fake backend has no Escape key to press)
+    let kill = |h: &Home| {
+        let pid = started_pid(&h.log()).pop().unwrap();
+        assert!(Command::new("kill").args(["-KILL", &pid]).status().unwrap().success());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    kill(&h);
+    assert!(append(&mut m).contains("stopped"), "the new daemon is stopped too");
+    let o = bin().args(["resume", "--socket"]).arg(&h.sock).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert!(!append(&mut m).contains("stopped"));
+    assert!(!file.exists());
+    kill(&h);
+    assert!(!append(&mut m).contains("stopped"), "a resume holds for the next daemon as well");
+    let _ = m.finish();
+}
+
+/// Another audit log is not a way round a stop: it belongs to the socket.
+#[test]
+fn a_stop_holds_for_a_daemon_started_on_the_socket_with_another_audit_log_and_home() {
+    let h = Home::new();
+    std::fs::write(h.stop_file(), "").unwrap();
+    let mut d = bin().args(["daemon", "--fake", "--socket"]).arg(&h.sock).arg("--audit").arg(h.dir.join("other.jsonl")).env("HOME", &h.dir).stderr(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let _ = d.kill();
+    let mut said = String::new();
+    d.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    let _ = d.wait();
+    assert!(said.contains("the person stopped the agent"), "{said}");
 }

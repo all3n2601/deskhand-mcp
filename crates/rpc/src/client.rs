@@ -64,14 +64,18 @@ pub struct Client {
     held_windows: std::collections::HashMap<String, HashSet<String>>,
     /// How to open the session again if the daemon goes away (set once the first connection works).
     target: Option<Target>,
+    /// How to get a daemon back when a reconnect finds nobody listening (`on_daemon_gone`).
+    revive: Option<Revive>,
+    /// The next call only reads, so it may be sent again if the daemon goes away under it (set for a `capability`, whose name does not say).
+    only_reads: bool,
     /// The connection died: the next call opens a new one first.
     broken: bool,
     /// Set by a reconnect. The new session has read nothing, so the engine has no earlier read to check
     /// an element id against (self-heal has nothing to compare with): until this client has read an app
     /// again, it will not act on it. Otherwise a stale id from before the break would be used as it is.
     reconnected: bool,
-    /// Short names for the elements this client has read (R2.9). They are aliases for positions, so they
-    /// stay good across a reconnect.
+    /// Short names for the elements this client has read (R2.9). Forgotten by a reconnect: they are aliases for positions the new
+    /// session has not read, so the app must be read again and gives new ones.
     refs: deskhand_core::RefTable,
     read_since_reconnect: HashSet<String>,
     /// `error.data.detail` of the last failed call (see `Api::error_detail`).
@@ -80,14 +84,30 @@ pub struct Client {
     last_approval: Option<ApprovalNotice>,
     /// The approval id to send with the next `act` or `capability` (and only that one).
     approval_id: Option<String>,
+    /// What the daemon said it was started with (`session.open`, `set_started_with`).
+    started_with: Option<String>,
     /// The id the daemon gave this client's session (`session.open`), so a lease listing can say which leases are this client's.
     session: Option<String>,
     /// R7.6: the last failed call was refused because the person took the app or window back (`error.data.holder` = `person`).
     last_person: bool,
 }
 
+/// Starts a daemon in place of one that is gone; whether one is there now.
+type Revive = Box<dyn Fn() -> bool + Send>;
+
 #[derive(Clone)]
-struct Target { path: PathBuf, name: String, allow: Option<Vec<String>>, deny: Vec<String> }
+struct Target {
+    path: PathBuf, name: String, allow: Option<Vec<String>>, deny: Vec<String>,
+    /// What this client calls itself by to the daemon (`session.open`, `client_token`, protocol 0.15.0): a secret made once and sent again
+    /// at every reconnect, so that the browser tabs it had come back to it and to nobody else. Never logged. `None`: no random numbers.
+    token: Option<String>,
+}
+
+fn new_token() -> Option<String> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).ok()?;
+    Some(b.iter().map(|x| format!("{x:02x}")).collect())
+}
 
 impl Client {
     /// The names this client has given to elements (see `deskhand_core::RefTable`).
@@ -111,10 +131,20 @@ impl Client {
         self
     }
 
+    /// When a reconnect finds no daemon, call `f` to start one, then open the session again.
+    pub fn on_daemon_gone(mut self, f: impl Fn() -> bool + Send + 'static) -> Self {
+        self.revive = Some(Box::new(f));
+        self
+    }
+
+    /// The fingerprint of the flags and settings the daemon was started with; `None` from one that does not say.
+    pub fn started_with(&self) -> Option<&str> { self.started_with.as_deref() }
+
     /// Open a session that is narrower than the daemon's policy.
     pub fn connect_with(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String]) -> Result<Self, ErrorCode> {
-        let mut c = Self::open(path, name, allow, deny)?;
-        c.target = Some(Target { path: path.to_path_buf(), name: name.to_string(), allow: allow.map(<[String]>::to_vec), deny: deny.to_vec() });
+        let token = new_token();
+        let mut c = Self::open(path, name, allow, deny, token.as_deref())?;
+        c.target = Some(Target { path: path.to_path_buf(), name: name.to_string(), allow: allow.map(<[String]>::to_vec), deny: deny.to_vec(), token });
         Ok(c)
     }
 
@@ -122,14 +152,14 @@ impl Client {
     /// `resume` (lifting a stop). The daemon refuses it on a connection that has a session, which is how an
     /// agent's MCP bridge always connects. Every other call on this connection says `no_session`.
     pub fn connect_bare(path: &Path) -> Result<Self, ErrorCode> {
-        Self::open_inner(path, "", None, &[], false)
+        Self::open_inner(path, "", None, &[], false, None)
     }
 
-    fn open(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String]) -> Result<Self, ErrorCode> {
-        Self::open_inner(path, name, allow, deny, true)
+    fn open(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String], token: Option<&str>) -> Result<Self, ErrorCode> {
+        Self::open_inner(path, name, allow, deny, true, token)
     }
 
-    fn open_inner(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String], session: bool) -> Result<Self, ErrorCode> {
+    fn open_inner(path: &Path, name: &str, allow: Option<&[String]>, deny: &[String], session: bool, token: Option<&str>) -> Result<Self, ErrorCode> {
         CONNECT_FAILURE.with(|c| *c.borrow_mut() = None);
         let stream = Stream::connect(path).map_err(|e| {
             CONNECT_FAILURE.with(|c| *c.borrow_mut() = Some((e.kind(), e.to_string())));
@@ -152,12 +182,13 @@ impl Client {
                 }
             }
         });
-        let mut c = Self { writer, responses, events, next_id: 1, held: HashSet::new(), held_windows: Default::default(), target: None, broken: false, reconnected: false, refs: Default::default(), read_since_reconnect: HashSet::new(), last_detail: None, last_approval: None, approval_id: None, session: None, last_person: false };
+        let mut c = Self { writer, responses, events, next_id: 1, held: HashSet::new(), held_windows: Default::default(), target: None, revive: None, only_reads: false, broken: false, reconnected: false, refs: Default::default(), read_since_reconnect: HashSet::new(), last_detail: None, last_approval: None, approval_id: None, started_with: None, session: None, last_person: false };
         c.call("hello", json!({"protocol_version": PROTOCOL_VERSION}))?;
         // the client's own pid goes with the session so a quit never takes the app that runs this process (zoom and quit_app)
         if session {
-            let v = c.call("session.open", json!({"name": name, "allow": allow, "deny": deny, "pid": std::process::id()}))?;
+            let v = c.call("session.open", json!({"name": name, "allow": allow, "deny": deny, "pid": std::process::id(), "client_token": token}))?;
             c.session = v["session"].as_str().map(String::from);
+            c.started_with = v["started_with"].as_str().map(String::from);
         }
         Ok(c)
     }
@@ -291,11 +322,19 @@ impl Client {
     /// (the first action takes them again); subscriptions are not carried over.
     fn reconnect(&mut self) -> Result<(), ErrorCode> {
         let Some(t) = self.target.clone() else { return Err(ErrorCode::Unavailable) };
-        let mut fresh = Self::open(&t.path, &t.name, t.allow.as_deref(), &t.deny)?;
+        let open = || Self::open(&t.path, &t.name, t.allow.as_deref(), &t.deny, t.token.as_deref());
+        let mut fresh = match open() {
+            Ok(c) => c,
+            // the session is opened here and not by who started the daemon: with this client's own name for itself, by which its tabs come back
+            Err(e) => if self.revive.as_ref().is_some_and(|f| f()) { open()? } else { return Err(e) },
+        };
         // swap the connections: `fresh` now holds the dead one, and dropping it shuts that socket down
         std::mem::swap(&mut self.writer, &mut fresh.writer);
         std::mem::swap(&mut self.responses, &mut fresh.responses);
         std::mem::swap(&mut self.events, &mut fresh.events);
+        // another daemon, with other rules, took the place of the one `revive` was meant for: that one is not to be started over it
+        if fresh.started_with != self.started_with { self.revive = None; }
+        std::mem::swap(&mut self.started_with, &mut fresh.started_with);
         self.next_id = fresh.next_id;
         std::mem::swap(&mut self.session, &mut fresh.session);
         self.held.clear();
@@ -303,10 +342,25 @@ impl Client {
         self.broken = false;
         self.reconnected = true;
         self.read_since_reconnect.clear();
+        // a tool may read the app itself before it acts, which would pass for the agent's fresh read: an old name must not get that far
+        self.refs.forget();
         Ok(())
     }
 
+    /// One call, and once more if the daemon went away under a call that only reads: asking again is then what the caller would do, on
+    /// the new session. An action is never sent twice: whether the daemon carried it out before it went is not known.
     fn call_inner(&mut self, method: &str, params: Value) -> Result<Value, (ErrorCode, Option<String>)> {
+        const READS: &[&str] = &["tree", "plan", "apps", "app_infos", "diagnostics", "metrics", "risky_mode", "lease.list"];
+        let reads = std::mem::take(&mut self.only_reads) || READS.contains(&method);
+        if !reads { return self.exchange(method, params); }
+        let connected = !self.broken;
+        match self.exchange(method, params.clone()) {
+            Err((ErrorCode::Unavailable, _)) if connected && self.broken => self.exchange(method, params),
+            r => r,
+        }
+    }
+
+    fn exchange(&mut self, method: &str, params: Value) -> Result<Value, (ErrorCode, Option<String>)> {
         let unavailable = (ErrorCode::Unavailable, None);
         self.last_detail = None;
         self.last_approval = None;
@@ -423,6 +477,16 @@ fn decode_error(e: &Value) -> ErrorCode {
         Some(INVALID_PARAMS) => ErrorCode::InvalidInput,
         Some(APP_ERROR) => ErrorCode::Unsupported,
         _ => ErrorCode::Unsupported,
+    }
+}
+
+/// Whether a capability changes nothing, so that it may be asked for twice. A new one is not on the list until someone puts it there.
+fn only_reads(req: &deskhand_core::Capability) -> bool {
+    use deskhand_core::Capability::*;
+    match req {
+        ListDisplays | Screenshot { .. } | Zoom { .. } | Ocr { .. } | MenuList { .. } | Windows { .. } | FilePickerState { .. } => true,
+        Browser { op, .. } => !op.is_write(),
+        ClipboardRead | ClipboardWrite { .. } | OpenResource { .. } | FilePickerChoose { .. } => false,
     }
 }
 
@@ -570,6 +634,7 @@ impl Api for Client {
             if self.broken { self.reconnect()?; }
             if !self.held.contains(app) && !by_window { self.lease(app, None)?; }
         }
+        self.only_reads = only_reads(req);
         let r = match (self.typed("capability", params.clone()), &write_app) {
             (Err(ErrorCode::NoLease), Some(app)) if by_window => { self.resync_leases(app); return Err(ErrorCode::NoLease); }
             (Err(ErrorCode::NoLease), Some(app)) => {

@@ -48,7 +48,7 @@ function makeBrowser(opts = {}) {
     hang: new Set(),        // urls that never finish loading
     add: (t) => { const id = t.id ?? nextId++; tabs.set(id, { id, windowId: 1, index: id, active: false, status: "complete", title: "", ...t }); return id; },
     fire,
-    lastWindow: 1,
+    lastWindow: 1, notDrawn: 0, disk: JSON.parse(JSON.stringify(opts.disk ?? {})),
   };
   const land = (id, url) => {
     const t = tabs.get(id);
@@ -58,6 +58,7 @@ function makeBrowser(opts = {}) {
       fire(id, { status: "loading" });
       if (b.hang.has(url)) return;
       t.url = b.redirects.get(url) ?? url; t.pendingUrl = undefined; t.title = "title of " + t.url; t.status = "complete";
+      fire(id, { url: t.url });
       fire(id, { status: "complete" });
     }, 5);
   };
@@ -70,16 +71,21 @@ function makeBrowser(opts = {}) {
       update: async (id, props) => {
         if (!tabs.has(id)) throw new Error("No tab with id: " + id);
         if (props.url) land(id, props.url);
+        if (props.autoDiscardable !== undefined) tabs.get(id).autoDiscardable = props.autoDiscardable;
+        if (props.active) { (b.shown ??= []).push(id); if (!b.staysFrozen) tabs.get(id).frozen = false; } // seeing a frozen tab wakes it
         if (props.active) { const w = tabs.get(id).windowId; for (const t of tabs.values()) if (t.windowId === w) t.active = t.id === id; }
         return { ...tabs.get(id) };
       },
       remove: async (id) => { log.removed.push(id); tabs.delete(id); },
-      captureVisibleTab: async (windowId, opts) => { log.captured.push([windowId, opts.format]); return "data:image/png;base64," + b.png; },
+      captureVisibleTab: async (windowId, opts) => { if (b.captureHangs) await new Promise(() => {}); if (b.notDrawn-- > 0) throw new Error("Failed to capture tab: image readback failed"); log.captured.push([windowId, opts.format]); return "data:image/png;base64," + b.png; },
       onUpdated: { addListener: (f) => updated.push(f), removeListener: (f) => { const i = updated.indexOf(f); if (i >= 0) updated.splice(i, 1); } },
-      onActivated: { addListener() {} },
+      reload: async (id) => { const t = tabs.get(id); if (!t) throw new Error("No tab with id: " + id); (b.reloaded ??= []).push(id); if (b.crashesAgain) { fire(id, { status: "loading" }); setTimeout(() => fire(id, { status: "complete" }), 5); return; } t.discarded = false; land(id, t.url); },
+      onActivated: { addListener: (f) => (b.activated ??= []).push(f) },
+      onCreated: { addListener: (f) => (b.tabMade ??= []).push(f) },
+      onReplaced: { addListener: (f) => (b.tabReplaced ??= []).push(f) },
       onRemoved: { addListener: (f) => b.tabGone.push(f) },
     },
-    storage: { local: { get: async (k) => (k === "tabMode" ? (b.tabMode ? { tabMode: b.tabMode } : {}) : b.switchOn ? { [k]: true } : {}) }, onChanged: { addListener: (f) => b.storageListeners.push(f) } },
+    storage: { local: { set: async (o) => { Object.assign(b.disk, JSON.parse(JSON.stringify(o))); }, remove: async (k) => { delete b.disk[k]; }, get: async (k) => (k in b.disk ? { [k]: JSON.parse(JSON.stringify(b.disk[k])) } : k === "keptTabs" ? {} : k === "tabMode" ? (b.tabMode ? { tabMode: b.tabMode } : {}) : b.switchOn ? { [k]: true } : {}) }, onChanged: { addListener: (f) => b.storageListeners.push(f) } },
     get debugger() { return debuggerApi; },
   };
   const debuggerApi = {
@@ -89,6 +95,7 @@ function makeBrowser(opts = {}) {
       sendCommand: async ({ tabId }, method, params) => {
         b.dbgLog.push([method, params, tabId]);
         if (b.sendDelay) await new Promise((r) => b.realTimeout(r, b.sendDelay));
+        if (method === "Page.captureScreenshot") { if (b.noAttachedShot) throw new Error("Unable to capture screenshot"); return { data: b.png }; }
         if (method === "Input.dispatchKeyEvent" && b.keyDelayMs) await new Promise((r) => b.realTimeout(r, b.keyDelayMs)); // a page whose keydown handler takes this long
         if ((method === "Input.dispatchKeyEvent" || method === "Input.insertText") && b.keyFails) throw new Error("Cannot dispatch");
         if (method === "Input.dispatchKeyEvent" && b.keyOpensDialog && params.type !== "keyUp") { b.emit("Page.javascriptDialogOpening", { type: "confirm", message: "Really?" }, tabId); await new Promise((res) => (b.releaseKey = res)); } // not answered until the dialog is
@@ -116,7 +123,7 @@ function makeBrowser(opts = {}) {
         const tid = b.add({ url: "", active: true, status: "loading", pendingUrl: url, windowId: id }); land(tid, url);
         return { id, tabs: [...first, tabs.get(tid)].map((t) => ({ ...t })) };
       },
-      get: async (id) => { if (![...tabs.values()].some((t) => t.windowId === id) && id !== 1) throw new Error("No window with id: " + id); return { id }; },
+      get: async (id) => { if (![...tabs.values()].some((t) => t.windowId === id) && id !== 1) throw new Error("No window with id: " + id); return { id, focused: false, state: "normal", ...(b.windowIs ?? {}) }; },
       remove: async (id) => { log.windowsRemoved.push(id); },
       // every window the fake has tabs in, after the delay (a startup that lists windows while a prompt is being opened)
       getAll: async () => { if (opts.getAllDelay) await new Promise((r) => realSetTimeout(r, opts.getAllDelay)); const ids = [...new Set([...tabs.values()].map((t) => t.windowId))]; return ids.map((id) => ({ id, tabs: [...tabs.values()].filter((t) => t.windowId === id).map((t) => ({ ...t })) })); },
@@ -163,7 +170,7 @@ function makeBrowser(opts = {}) {
   // timers run 50x faster so the 8 s load limit is a fraction of a second
   const fast = (f, ms, ...a) => { b.delays.push(ms); return setTimeout(f, Math.max(1, Math.floor((ms ?? 0) / 50)), ...a); };
   b.alarmCreates = 0; b.alarmPeriods = [];
-  if (opts.alarms) chrome.alarms = { create: async (name, info) => { b.alarmCreates++; b.alarmPeriods.push(info.periodInMinutes); b.alarms.set(name, info); }, get: async (name) => b.alarms.get(name), onAlarm: { addListener: (f) => b.alarmListeners.push(f) } };
+  if (opts.alarms) chrome.alarms = { create: async (name, info) => { b.alarmCreates++; b.alarmPeriods.push(info.periodInMinutes); b.alarms.set(name, info); }, get: async (name) => b.alarms.get(name), clear: async (name) => b.alarms.delete(name), onAlarm: { addListener: (f) => b.alarmListeners.push(f) } };
   if (opts.alarms && opts.alarmsBefore) b.alarms.set("deskhand-keepalive", opts.alarmsBefore);
   b.hostMissing = !!opts.hostMissing;
   b.fireAlarm = (name) => b.alarmListeners.forEach((f) => f({ name }));
@@ -172,7 +179,7 @@ function makeBrowser(opts = {}) {
   if (opts.firefox) Object.defineProperty(chrome, "debugger", { value: undefined, configurable: true });
   const ctx = vm.createContext({
     ...(opts.firefox ? { browser: chrome } : {}),
-    chrome, crypto: globalThis.crypto, navigator: opts.navigator ?? { userAgent: opts.firefox ? "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0" : "Chrome" }, setTimeout: fast, clearTimeout, console, Uint8Array, Blob, atob, btoa, String, Math, Number, Set, Map, URL, Promise, Array, Object,
+    chrome, crypto: globalThis.crypto, navigator: opts.navigator ?? { userAgent: opts.firefox ? "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0" : "Chrome" }, setTimeout: fast, clearTimeout, console, Uint8Array, TextEncoder, Date: opts.Date ?? Date, Blob, atob, btoa, String, Math, Number, Set, Map, URL, Promise, Array, Object,
     createImageBitmap: async () => ({ width: b.picture.w, height: b.picture.h }),
     OffscreenCanvas: class { constructor(w, h) { this.w = w; this.h = h; b.canvas = [w, h]; } getContext() { return { drawImage() {} }; } async convertToBlob() { return new Blob([Buffer.from("SMALLER")]); } },
   });
@@ -427,15 +434,230 @@ async function ask(b, msg) {
   const mine = b.add({ url: "https://mine.test/", title: "mine" });
   const front = b.add({ url: "https://front.test/", title: "front", active: true });
   const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
-  const taken = b.log.captured.length;
+  let taken = b.log.captured.length;
   check("a tab of the person's that is not showing is still never brought forward for a picture", (await ask(b, { cmd: "screenshot", tab: mine, expect_url: "https://mine.test/" })).err === "not_found" && b.log.captured.length === taken && b.tabs.get(front).active === true);
   // a tab in the agent's group that the daemon did not open (the person dragged theirs in) is not the agent's either
   const dragged = b.add({ url: "https://dragged.test/", title: "dragged" });
   await b.ctx.chrome.tabs.group({ groupId: b.tabs.get(t).groupId, tabIds: [dragged] });
   const moved = (await ask(b, { cmd: "open_tab", url: "https://a.test/moved" })).ok.tab;
   b.tabs.get(moved).groupId = -1; // the person dragged it out of the group and into their own tabs
-  check("nor one of the agent's that the person has taken out of the group", (await ask(b, { cmd: "screenshot", tab: moved, expect_url: "https://a.test/moved" })).err === "not_found" && b.log.captured.length === taken && b.tabs.get(front).active === true);
+  check("one of the agent's own that the person has taken out of the group still is, and their tab comes back", !!(await ask(b, { cmd: "screenshot", tab: moved, expect_url: "https://a.test/moved" })).ok?.png_b64 && b.log.captured.length === ++taken && b.tabs.get(front).active === true);
   check("nor a person's tab that was dragged into the group", (await ask(b, { cmd: "screenshot", tab: dragged, expect_url: "https://dragged.test/" })).err === "not_found" && b.log.captured.length === taken && b.tabs.get(front).active === true);
+}
+{
+  // ---- whose a tab is: it comes back to the client that had it, by a secret's hash, and to nobody else ----
+  const A = "a".repeat(64), B = "b".repeat(64);
+  const b = makeBrowser({ groups: true });
+  b.add({ url: "https://mine.test/", active: true });
+  const theirs = b.add({ url: "https://theirs.test/" });
+  b.port().deliver({ type: "ready", tab_lease_s: 600 });
+  const one = (await ask(b, { cmd: "open_tab", url: "https://a.test/one", owner: A })).ok.tab;
+  const two = (await ask(b, { cmd: "open_tab", url: "https://a.test/two", owner: A })).ok.tab;
+  const other = (await ask(b, { cmd: "open_tab", url: "https://b.test/", owner: B })).ok.tab;
+  const nameless = (await ask(b, { cmd: "open_tab", url: "https://n.test/" })).ok.tab;
+  await ask(b, { cmd: "select", tab: one, show: false, owner: A });
+  const hello = b.sent.find((m) => m.type === "hello");
+  check("the extension says it keeps whose a tab is", hello.owner === 1);
+  let l = (await ask(b, { cmd: "tabs" })).ok;
+  check("the tab list says whose each is, and nothing of the person's or of a client without a name", l.find((t) => t.tab === one).owner === A && l.find((t) => t.tab === other).owner === B && !("owner" in l.find((t) => t.tab === nameless)) && !("owner" in l.find((t) => t.tab === theirs)), JSON.stringify(l));
+  check("its own tabs are asked not to be unloaded", b.tabs.get(one).autoDiscardable === false && b.tabs.get(theirs).autoDiscardable === undefined);
+  b.port().drop(); await sleep(20);
+  l = (await ask(b, { cmd: "tabs" })).ok;
+  check("the link drops: all of them are held, still marked", [one, two, other, nameless].every((id) => l.find((t) => t.tab === id).held) && l.find((t) => t.tab === two).owner === A);
+  check("a client nobody knows gets nothing", JSON.stringify((await ask(b, { cmd: "reclaim", owner: "c".repeat(64) })).ok) === JSON.stringify({ tabs: [] }));
+  for (const bad of [undefined, null, "", "a", A.toUpperCase(), A + "a", { length: 64 }]) check(`an owner that is not one (${JSON.stringify(bad)?.slice(0, 12)}) is refused`, (await ask(b, { cmd: "reclaim", owner: bad })).err === "invalid_input");
+  let r = (await ask(b, { cmd: "reclaim", owner: A })).ok;
+  check("the client that had them gets its own back, and which one it was in", JSON.stringify(r.tabs) === JSON.stringify([one, two]) && r.current === one, JSON.stringify(r));
+  l = (await ask(b, { cmd: "tabs" })).ok;
+  check("they are held no more; the others' are", !l.find((t) => t.tab === one).held && l.find((t) => t.tab === other).held && l.find((t) => t.tab === nameless).held);
+  check("one that was not given back cannot be navigated", (await ask(b, { cmd: "navigate", tab: other, url: "https://x.test/" })).err === "not_found");
+  // another takes a kept tab over on purpose: it is that one's from there, and its first owner is told which it lost
+  b.port().drop(); await sleep(20);
+  await ask(b, { cmd: "select", tab: one, show: false, owner: B });
+  r = (await ask(b, { cmd: "reclaim", owner: A })).ok;
+  check("a tab another client took over does not come back", JSON.stringify(r) === JSON.stringify({ tabs: [two], lost: one, open: true }), JSON.stringify(r));
+  // one of the person's that was taken over is let go with the link, and not given back
+  await ask(b, { cmd: "select", tab: theirs, show: false, owner: A });
+  b.port().drop(); await sleep(20);
+  r = (await ask(b, { cmd: "reclaim", owner: A })).ok;
+  check("one of the person's that was taken over is not given back: it is named, as let go", !r.tabs.includes(theirs) && r.lost === theirs && r.open === true, JSON.stringify(r));
+  // the session is over: what is marked as its is kept with the mark
+  await ask(b, { cmd: "end", owner: A, lease_s: 600 });
+  check("the end of a client's session keeps its tabs for the lease", (await ask(b, { cmd: "tabs" })).ok.find((t) => t.tab === two).held === true);
+  check("and with no lease closes them", (await ask(b, { cmd: "reclaim", owner: A })).ok.tabs.includes(two) && !(await ask(b, { cmd: "end", owner: A, lease_s: 0 })).err && !b.tabs.has(two) && b.tabs.has(theirs));
+}
+{
+  // a worker that was stopped and started again still knows whose they are
+  const A = "a".repeat(64);
+  const b = makeBrowser({ groups: true, orphans: [{ url: "https://left.test/", id: 1 }], session: { ownedTabs: { created: [100], lease_ms: 600000, owners: [[100, A], [7, "junk"]], last: [[A, 100]] } } });
+  const r = (await ask(b, { cmd: "reclaim", owner: A })).ok;
+  check("the mark outlives the worker", JSON.stringify(r) === JSON.stringify({ tabs: [100], current: 100 }), JSON.stringify(r));
+}
+{
+  // the extension is reloaded or updated (session storage is emptied), or the browser restarted (new ids too)
+  const A = "a".repeat(64);
+  const first = makeBrowser({ groups: true });
+  const t = (await ask(first, { cmd: "open_tab", url: "https://a.test/form?secret=1", owner: A })).ok.tab;
+  const u = (await ask(first, { cmd: "open_tab", url: "https://a.test/twice", owner: A })).ok.tab;
+  await sleep(60);
+  const disk = first.disk;
+  check("what is kept on disk has no address in it", disk.keptTabs?.tabs?.length === 2 && !/a\.test|secret/.test(JSON.stringify(disk)), JSON.stringify(disk));
+  const again = async (tabs, extra = {}) => { const b = makeBrowser({ groups: true, disk, ...extra }); b.groups.set(900, { id: 900, windowId: 1, title: "Deskhand" }); for (const x of tabs) b.add(x); return { b, r: (await ask(b, { cmd: "reclaim", owner: A })).ok }; };
+  // the fake's tabs are added after the worker has started, so it finds them at its second look: as after a restart
+  const later = async (tabs) => { const { b } = await again(tabs); await sleep(80); return (await ask(b, { cmd: "reclaim", owner: A })).ok; };
+  let r = await later([{ id: t, url: "https://a.test/form?secret=1" }, { id: u, url: "https://a.test/twice" }]);
+  check("reloaded: the same tab at the same address is the agent's again, whatever group it is in", JSON.stringify(r) === JSON.stringify({ tabs: [t, u], current: u }), JSON.stringify(r));
+  r = await later([{ id: t, url: "https://bank.test/" }]);
+  check("the same id at another address is not", JSON.stringify(r.tabs) === "[]", JSON.stringify(r));
+  r = await later([{ id: 501, url: "https://a.test/form?secret=1", groupId: 900 }]);
+  check("restarted: a tab in the Deskhand group at the address, under a new id, is", JSON.stringify(r.tabs) === "[501]", JSON.stringify(r));
+  r = await later([{ id: 501, url: "https://a.test/form?secret=1", groupId: -1 }]);
+  check("one at that address that is not in the group is the person's", JSON.stringify(r.tabs) === "[]", JSON.stringify(r));
+  r = await later([{ id: 501, url: "https://a.test/twice", groupId: 900 }, { id: 502, url: "https://a.test/twice", groupId: 900 }]);
+  check("two at the address: it cannot be told which, so neither", JSON.stringify(r.tabs) === "[]", JSON.stringify(r));
+  const old = JSON.parse(JSON.stringify(disk)); old.keptTabs.at -= 3600_000;
+  const b = makeBrowser({ groups: true, disk: old }); b.add({ id: t, url: "https://a.test/form?secret=1" }); await sleep(120);
+  check("one whose lease is over is left alone", JSON.stringify((await ask(b, { cmd: "reclaim", owner: A })).ok.tabs) === "[]" && b.tabs.has(t));
+}
+{
+  // the machine sleeps past the lease: the agent gets a moment to come back before its tab goes
+  let now = 1_000_000_000_000;
+  class Clock extends Date { static now() { return now; } }
+  const b = makeBrowser({ groups: true, alarms: true, Date: Clock });
+  b.add({ url: "https://mine.test/", active: true });
+  b.port().deliver({ type: "ready", tab_lease_s: 600 });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  b.port().drop(); await sleep(20);
+  now += 8 * 3600_000; b.fireAlarm("deskhand-keepalive"); await sleep(30);
+  check("a lease that ran out while the machine slept is not over the moment it wakes", b.tabs.has(t));
+  for (let i = 0; i < 3; i++) { now += 45_000; b.fireAlarm("deskhand-keepalive"); await sleep(20); }
+  check("but two minutes later it is", !b.tabs.has(t));
+}
+{
+  // a page that was unloaded, crashed or frozen in the background
+  const b = makeBrowser({ groups: true });
+  b.pageAnswer = async (c) => ({ ok: { did: c?.cmd } });
+  const front = b.add({ url: "https://mine.test/", active: true });
+  const mine = b.add({ url: "https://asleep.test/", discarded: true, status: "unloaded" });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  Object.assign(b.tabs.get(t), { discarded: true, status: "unloaded" });
+  let r = await ask(b, { cmd: "form", tab: t });
+  check("an unloaded tab of the agent's is loaded again before it is read", r.ok?.did === "form" && b.reloaded?.join() === String(t), JSON.stringify(r));
+  b.tabs.get(t).status = "unloaded"; // crashed: not `discarded`
+  const before = (b.scripted ?? []).length;
+  r = await ask(b, { cmd: "click", tab: t, el: "1" });
+  check("what would change the page is not sent to the page that was loaded in its place", r.err === "not_found" && r.why === "reloaded" && (b.scripted ?? []).length === before && b.tabs.get(t).status === "complete", JSON.stringify(r));
+  b.crashesAgain = true; b.tabs.get(t).status = "unloaded";
+  r = await ask(b, { cmd: "text", tab: t });
+  check("a page that crashes again is said to", r.err === "unavailable" && r.why === "crashed", JSON.stringify(r));
+  b.crashesAgain = false; b.tabs.get(t).status = "complete";
+  await ask(b, { cmd: "text", tab: mine });
+  check("a tab of the person's is never loaded for a read", !b.reloaded.includes(mine) && b.tabs.get(mine).discarded === true);
+  b.shown = []; b.tabs.get(t).frozen = true;
+  r = await ask(b, { cmd: "click", tab: t, el: "1" });
+  check("a frozen one is shown for a moment, which wakes it, and the person's tab comes back", r.ok?.did === "click" && b.shown.join() === `${t},${front}` && b.tabs.get(front).active, JSON.stringify([r, b.shown]));
+  b.staysFrozen = true; b.tabs.get(t).frozen = true;
+  r = await ask(b, { cmd: "text", tab: t });
+  check("one that stays frozen is said to", r.err === "unavailable" && r.why === "frozen", JSON.stringify(r));
+}
+{
+  // waiting for something only a drawn page has
+  const setup = async (windowIs) => {
+    const b = makeBrowser({ groups: true });
+    b.windowIs = windowIs;
+    const front = b.add({ url: "https://mine.test/", active: true });
+    const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/lazy" })).ok.tab;
+    b.shown = [];
+    b.pageAnswer = async (c) => { const seen = b.tabs.get(t).active; if (seen) b.drawn = true; return { ok: { visible: b.drawn && !b.never ? 1 : 0, hidden: 0, waited_ms: c.wait_ms, page_hidden: !seen } }; };
+    return { b, front, t, wait: () => ask(b, { cmd: "wait_selector", tab: t, selector: ".x", wait_ms: 2000 }) };
+  };
+  let s = await setup({});
+  let r = await s.wait();
+  check("a wait that finds nothing in a background page shows it for a moment, and the person's tab comes back", r.ok?.visible === 1 && s.b.shown.join() === `${s.t},${s.front}` && !r.ok.undrawn, JSON.stringify([r, s.b.shown]));
+  s = await setup({}); s.b.never = true;
+  r = await s.wait();
+  check("when it still finds nothing it says the page is not drawn, and has waited no longer than asked", r.ok?.visible === 0 && r.ok.undrawn === true && r.ok.waited_ms === 2000, JSON.stringify(r));
+  await s.wait();
+  check("a page is shown once, not at every wait", s.b.shown.length === 2, JSON.stringify(s.b.shown));
+  s = await setup({ focused: true });
+  r = await s.wait();
+  check("never while the person is in that window", s.b.shown.length === 0 && r.ok?.undrawn === true, JSON.stringify([r, s.b.shown]));
+  s = await setup({ state: "minimized" });
+  await s.wait();
+  check("nor in a minimized one, where it would draw nothing", s.b.shown.length === 0);
+}
+{
+  // a tab the agent's click opens is the agent's; one that appears for another reason is not. The opener the browser names is the tab that is
+  // showing, here the person's, as in Chrome 160
+  const A = "a".repeat(64);
+  const b = makeBrowser({ groups: true });
+  const link = "https://child.test/one";
+  b.pageAnswer = async (c) => (c?.cmd === "click" ? { ok: { opens: c.el === "1" ? link : undefined } } : { ok: true });
+  const front = b.add({ url: "https://mine.test/", active: true });
+  b.activated.forEach((f) => f({ tabId: front, windowId: 1 }));
+  await sleep(5);
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one", owner: A })).ok.tab;
+  const open = (url, o = {}) => { const id = b.add({ url: "", openerTabId: front, ...o }); if (o.active) for (const x of b.tabs.values()) x.active = x.id === id; b.tabMade.forEach((f) => f({ ...b.tabs.get(id) })); setTimeout(() => { b.tabs.get(id).url = url; }, 2); return id; };
+  const isAgents = async (id) => (await ask(b, { cmd: "tabs" })).ok.find((x) => x.tab === id).owner === A;
+  const early = open(link); await sleep(40);
+  check("a tab at that address with nothing clicked by the agent is not taken", !(await isAgents(early)));
+  let p = ask(b, { cmd: "click", tab: t, el: "1" });
+  await sleep(1);
+  const child = open(link, { active: true });
+  let r = await p;
+  check("a tab that a click opened is the agent's, in its group, and the person's tab is in front again", b.tabs.get(child).groupId === b.tabs.get(t).groupId && b.tabs.get(front).active === true && (await isAgents(child)));
+  check("the answer to the click names it, and not the address", r.ok?.opened === child && r.ok.opens === undefined, JSON.stringify(r));
+  const second = open(link); await sleep(40);
+  check("one click, one tab: a second at the same address is the person's", !(await isAgents(second)));
+  // the person's tab may still be waiting for its address when the agent clicks a link to the same one: it was there before the click
+  const waiting = open(link); await sleep(4);
+  r = await ask(b, { cmd: "click", tab: t, el: "1" }); await sleep(40);
+  check("a tab made before the click is the person's, even when it is still being looked at", !(await isAgents(waiting)) && r.ok?.opened === undefined, JSON.stringify(r));
+  p = ask(b, { cmd: "click", tab: t, el: "1" });
+  const strangers = [open("https://elsewhere.test/", { openerTabId: t }), open("chrome://newtab/", { openerTabId: t }), open(link, { pinned: true })];
+  r = await p; await sleep(40);
+  check("a tab at another address, a new tab of the person's (which names the tab in front as its opener) and a pinned one are not", (await Promise.all(strangers.map(isAgents))).every((x) => !x) && r.ok?.opened === undefined, JSON.stringify(r));
+  const at = Date.now();
+  await ask(b, { cmd: "click", tab: t, el: "2" });
+  check("a click on what opens nothing is not held up", Date.now() - at < 30);
+  check("the client gets it with the rest", (await ask(b, { cmd: "reclaim", owner: A })).ok.tabs.includes(child), JSON.stringify(r));
+
+  // with the debugger the page's own window.open is known too
+  b.switchOn = true;
+  const d = (await ask(b, { cmd: "open_tab", url: "https://a.test/two", owner: A })).ok.tab;
+  b.pageAnswer = async (c) => { if (c?.cmd === "click") { b.emit("Page.windowOpen", { url: "https://pop.test/", userGesture: true }, d); pop = open("https://pop.test/", { windowId: 7 }); } return { ok: {} }; };
+  let pop;
+  r = await ask(b, { cmd: "click", tab: d, el: "2" });
+  check("a popup the debugger announced is the agent's, in whatever window", r.ok?.opened === pop && (await isAgents(pop)), JSON.stringify(r));
+  b.emit("Page.windowOpen", { url: "javascript:alert(1)" }, d);
+  // a dialog while a page loads or is left
+  b.hang.add("https://a.test/next");
+  setTimeout(() => b.emit("Page.javascriptDialogOpening", { type: "beforeunload", message: "" }, d), 20);
+  const t0 = Date.now();
+  r = await ask(b, { cmd: "navigate", tab: d, url: "https://a.test/next" });
+  check("a navigation that a dialog holds is answered at once, and says so", r.ok?.dialog === true && r.ok.url === "https://a.test/next" && Date.now() - t0 < 120, JSON.stringify(r));
+}
+{
+  // pictures: a window the browser does not draw, and the debugger's way
+  const b = makeBrowser({ groups: true });
+  b.pageAnswer = async () => ({ ok: { shown: false } });
+  const front = b.add({ url: "https://mine.test/", active: true });
+  const t = (await ask(b, { cmd: "open_tab", url: "https://a.test/one" })).ok.tab;
+  b.notDrawn = 2;
+  check("a window that takes a moment to be drawn is asked again", !!(await ask(b, { cmd: "screenshot", tab: t, expect_url: "https://a.test/one" })).ok);
+  b.notDrawn = 99;
+  let r = await ask(b, { cmd: "screenshot", tab: t, expect_url: "https://a.test/one" });
+  check("one that is not drawn is said to be", r.err === "unavailable" && r.why === "not_drawn" && b.tabs.get(front).active === true, JSON.stringify(r));
+  b.captureHangs = true;
+  r = await ask(b, { cmd: "screenshot", tab: t });
+  check("nor is a browser that never answers for such a window waited for", r.err === "unavailable" && r.why === "not_drawn" && b.tabs.get(front).active === true, JSON.stringify(r));
+  b.captureHangs = false;
+  b.switchOn = true; b.shown = [];
+  r = await ask(b, { cmd: "screenshot", tab: t, expect_url: "https://a.test/one" });
+  check("with the debugger the picture is taken where the tab is, and nothing in the window changes", !!r.ok?.png_b64 && r.ok.restored === true && b.shown.length === 0, JSON.stringify(r).slice(0, 200));
+  b.pageAnswer = async () => ({ ok: { shown: true } });
+  r = await ask(b, { cmd: "screenshot", tab: t, expect_url: "https://a.test/one" });
+  check("and a password that shows is not photographed that way either", r.err === "permission_denied", JSON.stringify(r));
 }
 {
   // a worker stopped and started again: what it opened is held for the lease, still in the group, and the next session can take it over
@@ -1670,35 +1892,74 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   check("while the new port's own command 1 is answered on it", await until(() => p2.sent.some((m) => m.id === 1 && Array.isArray(m.ok))), JSON.stringify(p2.sent));
 }
 {
-  // quick retries after a lost connection: 1, 2, 4, 8, 16 s, and then the alarm alone
-  const quick = (b) => b.delays.filter((d) => [1000, 2000, 4000, 8000, 16000].includes(d)); // (the 5 s ping and 20 s stable timer are not among them)
+  // quick retries after a lost connection: close together at first, about 31 s in all, and then the alarm alone
+  const WHOLE = [250, 500, 1000, 1000, 2000, 2000, 3000, 3000, 4000], N = 12; // and three of 5 s, which the ping timer shares: counted by the ports
+  const quick = (b) => b.delays.filter((d) => WHOLE.includes(d));
   const b = makeBrowser({ alarms: true, hostMissing: true });
-  await until(() => b.ports.length >= 6, 5000);
-  await sleep(400); // longer than the 16 s retry at 50x, so a sixth would have shown
-  check("reconnect attempts back off 1 s, 2 s, 4 s, 8 s, 16 s", JSON.stringify(quick(b)) === "[1000,2000,4000,8000,16000]", JSON.stringify(quick(b)));
-  check("and then there are no more: the alarm is the only trigger", b.ports.length === 6 && quick(b).length === 5, String(b.ports.length));
+  await until(() => b.ports.length >= N + 1, 5000);
+  await sleep(400); // longer than any retry at 50x, so another would have shown
+  check("reconnect attempts start at a quarter of a second and slow down to 5 s", JSON.stringify(quick(b)) === JSON.stringify(WHOLE), JSON.stringify(quick(b)));
+  check("and then there are no more: the alarm is the only trigger", b.ports.length === N + 1, String(b.ports.length));
   b.fireAlarm("deskhand-keepalive");
   await sleep(60);
-  check("an alarm tries once, and a failed one does not start the quick retries again", b.ports.length === 7 && quick(b).length === 5, String(b.ports.length));
+  check("an alarm tries once, and a failed one does not start the quick retries again", b.ports.length === N + 2 && quick(b).length === WHOLE.length, String(b.ports.length));
   // a connection that does not stay up does not bring them back (two profiles of one browser replace each other's connection, and
   // would otherwise take it back from each other every second)
   b.hostMissing = false;
   b.fireAlarm("deskhand-keepalive");
-  await until(() => b.ports.length >= 8 && !b.port().disconnected, 3000);
+  await until(() => b.ports.length >= N + 3 && !b.port().disconnected, 3000);
   b.port().deliver({ type: "ready" });
   b.port().drop();
   await sleep(100);
-  check("a connection that did not stay up does not reset the quick retries", b.ports.length === 8 && quick(b).length === 5, String(b.ports.length));
+  check("a connection that did not stay up does not reset the quick retries", b.ports.length === N + 3 && quick(b).length === WHOLE.length, String(b.ports.length));
   b.fireAlarm("deskhand-keepalive");
-  await until(() => b.ports.length >= 9 && !b.port().disconnected, 3000);
+  await until(() => b.ports.length >= N + 4 && !b.port().disconnected, 3000);
   b.port().deliver({ type: "ready" });
   await sleep(450); // 20 s at 50x speed is 400 ms
   b.hostMissing = true;
   b.port().drop();
-  check("one that stayed up for 20 s does: the quick retries start again with 1 s", await until(() => quick(b).length >= 6, 3000) && quick(b)[5] === 1000, JSON.stringify(quick(b)));
-  await until(() => quick(b).length >= 10, 5000);
+  check("one that stayed up for 20 s does: the quick retries start again with the shortest", await until(() => quick(b).length > WHOLE.length, 3000) && quick(b)[WHOLE.length] === 250, JSON.stringify(quick(b)));
+  await until(() => b.ports.length >= 2 * N + 4, 5000);
   await sleep(400);
-  check("and it is the whole schedule again, then nothing more", JSON.stringify(quick(b).slice(5)) === "[1000,2000,4000,8000,16000]", JSON.stringify(quick(b)));
+  check("and it is the whole schedule again, then nothing more", JSON.stringify(quick(b).slice(WHOLE.length)) === JSON.stringify(WHOLE) && b.ports.length === 2 * N + 4, JSON.stringify([quick(b), b.ports.length]));
+}
+{
+  // a link that was up and is lost again and again: each time the retries start over, unless the daemon said that another connection
+  // of this browser took the place (two profiles would take it from each other for ever)
+  const firsts = (b) => b.delays.filter((d) => d === 250).length;
+  const run = async (words) => {
+    const b = makeBrowser();
+    for (let i = 0; i < 3; i++) {
+      const n = b.ports.length;
+      b.port().deliver({ type: "ready", says_replaced: 1 });
+      if (words) b.port().deliver({ type: "replaced" });
+      b.port().drop();
+      await until(() => b.ports.length > n, 2000);
+    }
+    return firsts(b);
+  };
+  const lost = await run(false), taken = await run(true);
+  check("a link lost three times in a row is retried after a quarter of a second each time", lost === 3, String(lost));
+  check("one whose place another profile took is not: its retries slow down", taken === 1, String(taken));
+}
+{
+  // two more alarms while the daemon answers, 10 s and 20 s after the first, so that a stopped worker is back within 10 s
+  const b = makeBrowser({ alarms: true });
+  const extra = () => ["deskhand-keepalive-2", "deskhand-keepalive-3"].filter((n) => b.alarms.has(n));
+  await sleep(10);
+  check("before the daemon has answered there is one alarm", extra().length === 0, JSON.stringify([...b.alarms]));
+  b.port().deliver({ type: "ready" });
+  check("once it has there are three", await until(() => extra().length === 2), JSON.stringify([...b.alarms]));
+  const [x, y] = ["deskhand-keepalive-2", "deskhand-keepalive-3"].map((n) => b.alarms.get(n));
+  check("10 s apart, each every 30 s", x && y && Math.abs(y.when - x.when - 10_000) < 50 && x.periodInMinutes === 0.5 && y.periodInMinutes === 0.5, JSON.stringify([x, y]));
+  b.hostMissing = true;
+  b.port().drop();
+  await until(() => b.ports.length >= 13, 5000);
+  await sleep(300);
+  const n = b.ports.length;
+  b.fireAlarm("deskhand-keepalive-3");
+  check("each of them connects a worker whose port is gone", await until(() => b.ports.length === n + 1), String(b.ports.length - n));
+  check("they go again when the daemon has not answered for ten attempts", await until(() => extra().length === 0), JSON.stringify([...b.alarms]));
 }
 {
   // a daemon that is restarted: the browser finds it again within the quick retries, with no alarm
@@ -1720,7 +1981,7 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
     await sleep(100);
     const n = b.ports.length;
     await sleep(500);
-    check(`"${why}" starts no quick retries`, b.ports.length === n && !b.delays.includes(16000) && n <= 3, String(b.ports.length));
+    check(`"${why}" starts no quick retries`, b.ports.length === n && !b.delays.includes(3000) && n <= 3, String(b.ports.length));
     b.fireAlarm("deskhand-keepalive");
     check("but the alarm tries again", await until(() => b.ports.length === n + 1));
   }
@@ -1730,7 +1991,7 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   const b = makeBrowser({ alarms: true, hostMissing: true });
   check("one listener each for startup and install", b.startupListeners.length === 1 && b.installedListeners.length === 1);
   check("it connects when the worker evaluates", b.ports.length >= 1);
-  await until(() => b.ports.length >= 6, 5000);
+  await until(() => b.ports.length >= 13, 5000);
   await sleep(400);
   const n = b.ports.length;
   b.startupListeners.forEach((f) => f());
@@ -2085,6 +2346,16 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   let threw = false;
   try { for (const f of b.runtimeListeners) f({ type: "deskhand-event", url: "https://a.test/", event: {} }, { tab: { id: a } }, () => {}); } catch (_) { threw = true; }
   check("#73: a page event on a port that has closed does not throw", !threw);
+}
+{
+  // the page agent of a background tab waits by the worker's clock (its page's timers are slowed): only a page agent of a tab, and never long
+  const b = makeBrowser();
+  const nap = (sender, ms) => new Promise((r) => { let kept = false; const t = Date.now(); for (const f of b.runtimeListeners) kept = f({ type: "deskhand-sleep", ms }, sender, (x) => r({ x, took: Date.now() - t })) === true || kept; if (!kept) r({ x: undefined }); });
+  const woke = await nap({ id: "fakeextid", tab: { id: 1 } }, 60);
+  check("a page agent's wait is answered", woke.x === true, JSON.stringify(woke));
+  const long = await nap({ id: "fakeextid", tab: { id: 1 } }, 3_600_000);
+  check("a wait is a second at most", long.x === true && long.took < 1500, JSON.stringify(long));
+  check("another extension's or an extension page's wait is not answered", (await nap({ id: "other", tab: { id: 1 } }, 1)).x === undefined && (await nap({ id: "fakeextid" }, 1)).x === undefined);
 }
 {
   // released is forgotten when the daemon goes away (a new session starts with nothing let go)

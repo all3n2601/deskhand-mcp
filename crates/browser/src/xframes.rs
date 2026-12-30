@@ -164,6 +164,7 @@ fn mark_all(n: &mut Node, mark: &str) {
     n.title = clean(&n.title);
     n.value = n.value.take().map(|v| clean(&v));
     n.anchor = n.anchor.take().map(|v| clean(&v));
+    n.key = n.key.take().and_then(|k| crate::dropdown::checked_key(&k));
     for c in &mut n.children { mark_all(c, mark); }
 }
 

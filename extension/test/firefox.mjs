@@ -636,7 +636,7 @@ await check("browser_close_tab closes a tab the agent opened", async () => {
 });
 
 // 15. health check (R6.6): a link that goes quiet, and an event page that is suspended while the daemon is away
-await check("a link that goes quiet: calls fail at once saying it is reconnecting, then the watchdog reconnects", async () => {
+await check("a link that goes quiet: a call made meanwhile waits for the watchdog, which connects through a new host, and is served", async () => {
   const ok0 = await until(async () => doctor().includes("answers pings"), 20_000);
   assert(ok0 !== null, "doctor never said it answers pings: " + doctor());
   const pids = hostPids();
@@ -647,7 +647,7 @@ await check("a link that goes quiet: calls fail at once saying it is reconnectin
   const silentAt = await until(async () => doctor().includes("not answering pings"), 30_000);
   assert(silentAt !== null, "never judged silent: " + doctor());
   const r = await tool("browser_tabs");
-  assert(r.error && /reconnect/i.test(r.text), "a call over a quiet link did not fail saying it reconnects:\n" + r.text);
+  assert(!r.error && r.ms < 25_000, `a call made while the link was quiet (${r.ms} ms):\n${r.text}`);
   const back = await until(async () => doctor().includes("answers pings") && !hostPids().every((p) => p === pids[0]), 60_000);
   assert(back !== null, "the extension never reconnected: " + doctor());
   killTree(pids[0]);
