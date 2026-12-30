@@ -2813,7 +2813,18 @@ fn type_secret_at_caret(app: &str, secret: &deskhand_core::Secret) -> Result<Out
 /// Where the keyboard focus is after an app was lent the focus.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FocusNow { Same, Moved { secure: bool }, Unread }
+enum FocusNow { Same, Moved, Secure, Unread }
+
+/// Whether a key can change what is in a text field: characters, the deleting keys, and paste, cut, undo and redo. A `ctrl` letter
+/// without `cmd` is one of the text system's editing keys (`ctrl+k`, `ctrl+d`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn edits_a_field(chord: &deskhand_core::Chord) -> bool {
+    use deskhand_core::{Key, Named};
+    match chord.key {
+        Key::Char(c) => !chord.mods.cmd || matches!(c.to_ascii_lowercase(), 'v' | 'x' | 'z' | 'y'),
+        Key::Named(n) => matches!(n, Named::Space | Named::Backspace | Named::Delete),
+    }
+}
 
 /// Whether a key that was judged for the control that had the focus may still go out. `had`: some control had it. A key that is
 /// harmless even in a password field always may; anything else needs a focus that can be told, and text goes only where it was judged for.
@@ -2822,11 +2833,12 @@ fn key_after_lending(chord: &deskhand_core::Chord, had: bool, now: FocusNow) -> 
     if deskhand_core::password_safe_chord(chord) { return Ok(()); }
     match now {
         FocusNow::Same => Ok(()),
-        FocusNow::Moved { secure: true } => Err((ErrorCode::Unsupported, "the app moved its keyboard focus to a password field (passwords are for the person). Nothing was sent")),
-        FocusNow::Moved { secure: false } if chord.types_text() => Err((ErrorCode::Conflict, "the app moved its keyboard focus to another control. Nothing was sent. Focus the one you mean (perform focus, or click_at) and press the key again")),
-        FocusNow::Moved { secure: false } => Ok(()),
-        // no control had the focus and none has: a shortcut is the app's own, and there is no field for it to go into
-        FocusNow::Unread if !had && !chord.types_text() => Ok(()),
+        FocusNow::Secure => Err((ErrorCode::Unsupported, "the control with the keyboard focus is a password field now (passwords are for the person). Nothing was sent")),
+        FocusNow::Moved if chord.types_text() => Err((ErrorCode::Conflict, "the app moved its keyboard focus to another control. Nothing was sent. Focus the one you mean (perform focus, or click_at) and press the key again")),
+        FocusNow::Moved => Ok(()),
+        // no control had the focus and none is seen to have it now: a shortcut of the app itself may go, but not one that would edit a
+        // field, as a focus the app restores a moment later could be a password field
+        FocusNow::Unread if !had && !edits_a_field(chord) => Ok(()),
         FocusNow::Unread => Err((ErrorCode::Conflict, "the control with the keyboard focus could no longer be read, so deskhand cannot tell where the key would go. Nothing was sent. Focus one (perform focus, or click_at) and try again")),
     }
 }
@@ -2870,8 +2882,11 @@ fn press_chord(app: &str, spec: &str) -> Result<Outcome, ErrorCode> {
     // the lent focus can put the caret in another control (a window opened behind restores its own): what the key may not go to is judged again
     if lent.is_some() {
         let now = match focused_element(app) {
-            Ok((_, now)) if el.as_ref() == Some(&now) => FocusNow::Same,
-            Ok((_, now)) => { let f = ax::facts(&now); FocusNow::Moved { secure: is_secure(&f.role, f.subrole.as_deref()) } }
+            // the same field too: one with a "show password" switch can have become secure since
+            Ok((_, now)) => {
+                let f = ax::facts(&now);
+                if is_secure(&f.role, f.subrole.as_deref()) { FocusNow::Secure } else if el.as_ref() == Some(&now) { FocusNow::Same } else { FocusNow::Moved }
+            }
             Err(_) => FocusNow::Unread,
         };
         // what `focused_element` noted is about a key that is not sent; one that is sent must not carry it
@@ -4370,14 +4385,14 @@ mod tests {
         let go = |s: &str, had: bool, now: FocusNow| key_after_lending(&deskhand_core::parse_chord(s).unwrap(), had, now).map_err(|(c, _)| c);
         for s in ["a", "cmd+v", "cmd+a", "Delete"] {
             assert_eq!(go(s, true, FocusNow::Same), Ok(()), "{s}");
-            assert_eq!(go(s, true, FocusNow::Moved { secure: true }), Err(ErrorCode::Unsupported), "{s} into a password field");
+            assert_eq!(go(s, true, FocusNow::Secure), Err(ErrorCode::Unsupported), "{s} into a password field");
             assert_eq!(go(s, true, FocusNow::Unread), Err(ErrorCode::Conflict), "{s}: what cannot be read is not taken for safe");
         }
-        assert_eq!(go("a", true, FocusNow::Moved { secure: false }), Err(ErrorCode::Conflict), "text goes only where it was judged for");
-        assert_eq!(go("cmd+s", true, FocusNow::Moved { secure: false }), Ok(()), "a shortcut is the app's");
+        assert_eq!(go("a", true, FocusNow::Moved), Err(ErrorCode::Conflict), "text goes only where it was judged for");
+        assert_eq!(go("cmd+s", true, FocusNow::Moved), Ok(()), "a shortcut is the app's");
         assert_eq!(go("cmd+n", false, FocusNow::Unread), Ok(()), "an app with nothing focused, before or after");
-        assert_eq!(go("a", false, FocusNow::Unread), Err(ErrorCode::Conflict));
-        for now in [FocusNow::Moved { secure: true }, FocusNow::Unread] { assert_eq!(go("Return", true, now), Ok(()), "moves and submits only"); }
+        for s in ["a", "cmd+v", "cmd+x", "cmd+z", "cmd+shift+z", "ctrl+k", "Delete"] { assert_eq!(go(s, false, FocusNow::Unread), Err(ErrorCode::Conflict), "{s} could edit a field that gets the focus late"); }
+        for now in [FocusNow::Secure, FocusNow::Unread] { assert_eq!(go("Return", true, now), Ok(()), "moves and submits only"); }
     }
 
     #[test]
