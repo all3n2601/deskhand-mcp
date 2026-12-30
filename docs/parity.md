@@ -41,7 +41,7 @@ Until these are built, `deskhand-mcp` stays the browser path (said in every doc)
 
 | Munim tool | deskhand status | What we have | Roadmap |
 |---|---|---|---|
-| `browser_open_tab` | have | `browser_open_tab`: a background tab in a "Deskhand" group in the person's window (a window of its own where Chrome has no tab groups), address checked before and after redirects, kept for 15 minutes when the agent disconnects, so a next session can take it over (`DESKHAND_TAB_LEASE_SECS`; extension) | R6.1 |
+| `browser_open_tab` | have | `browser_open_tab`: a background tab in a "Deskhand" group in the person's window (a window of its own where Chrome has no tab groups), address checked before and after redirects, kept for 15 minutes when the agent disconnects: the same client gets it back by itself, also after a daemon restart, and another session can take it over (`DESKHAND_TAB_LEASE_SECS`; extension) | R6.1 |
 | `browser_list_tabs` | have | ours is `browser_tabs`: id, title, address, active, yours; forbidden tabs by id only | R6.1 |
 | `browser_use_tab` | have | `browser_select_tab` with `show` false: takes the tab over and leaves it where it is (not shown, not moved, not reloaded); forbidden sites refused | R6.1 |
 | `browser_release_tab` | have | `browser_release_tab`: a tab the agent opened or took over stays open and is no longer the agent's | R6.1 |

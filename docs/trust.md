@@ -169,6 +169,17 @@ After the secret the daemon asks the kernel again and refuses if the process on 
 
 **Upgrading.** A `deskhand-browser-host` installed before this change sends `hello` first and is refused (`no_secret`) until `deskhand browser install` is run again, which replaces the copy; then reload the extension or restart the browser. An old daemon with a new host never made a token file, and the host stops with `no session secret at ...`. The extension reconnects by itself either way.
 
+## Whose a browser tab is after a restart
+
+A tab the agent opened outlives the daemon (it is kept for its lease), so somebody has to say whose it is when a daemon is there again. The session name cannot: every client can say it. So each client process makes up a secret when it starts (`client_token`, 32 random bytes from the system) and sends it in `session.open`; it is the same at every reconnect of that process and in no other. The daemon keeps only a SHA-256 of it, gives that to the extension as the owner of each tab the session opens, and after a restart or a dropped link asks the extension for the tabs of that owner.
+
+- Neither the secret nor the hash is written to the audit log, the daemon's log or an error, and neither is shown to a model.
+- A tab is given back only when the hash is the same. A client without a secret (an older one), or whose secret is malformed, gets nothing by itself and takes a kept tab over with `browser_select_tab`, as before. A new `deskhand mcp` process is another client.
+- A tab of a client that is connected cannot be selected by another. For 120 s after a daemon started, one of a client it has not seen yet cannot either: that client may still be on its way back. A tab whose session was seen to end is free at once.
+- Only tabs the agent opened are kept in this way. A tab of the person's that was taken over is let go when the link drops, and `--ask-actions browser_select_tab` asks again.
+
+**What this does not give.** It keeps agents that behave from getting each other's tabs. A program that runs as the same user and can read the client's memory, or stand in for the extension on the bridge, is not held off by it (see the bridge above).
+
 ## Replay goes through the same gates (R7.2)
 
 `deskhand replay` calls the engine's `tree`, `act` and `plan`, never a platform, so policy, the risky gate, budgets, the taint guard, the user stop and secret bindings apply to a replay under the replaying command's flags, not the recording's. In-process it defaults to `--risky deny`. A refusal ends the run (exit 2) and is never treated as a divergence. See [replay.md](replay.md).

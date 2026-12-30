@@ -2,11 +2,16 @@
 
 All notable changes to deskhand are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows [semantic versioning](docs/versioning.md) (crates, wire protocol and tool surface each have their own rules there).
 
-The wire protocol stands at `0.14.0`; releases are listed below, newest first. Entries are summaries of merged pull requests, not a commit log, and the `#` numbers of the earliest ones refer to pull requests of the archived repository [all3n2601/deskhand](https://github.com/all3n2601/deskhand).
+The wire protocol stands at `0.15.0`; releases are listed below, newest first. Entries are summaries of merged pull requests, not a commit log, and the `#` numbers of the earliest ones refer to pull requests of the archived repository [all3n2601/deskhand](https://github.com/all3n2601/deskhand).
 
 This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on macOS, Rust on Windows and Linux) that began as a modified version of [Munim Computer Use](https://github.com/munimtechnologies/munim-computer-use). Its code was replaced by this engine, a separate rewrite; the first release of the engine is 0.13.2, on the same npm package and MCP registry entry. The old releases (0.11.0 to 0.12.2) are listed at the end of this file.
 
 ## [Unreleased]
+
+- **An agent keeps its browser tabs when the daemon is restarted.** Its calls answered `not_found: no such tab` until it thought of `browser_select_tab`. The client now names itself with a random secret in `session.open` (`client_token`, protocol 0.15.0, additive), the extension keeps a hash of it beside each tab the client opened, and the tabs come back by themselves to that client and to no other, with what was typed in them. Ids from before the restart must be read again. Another agent cannot take such a tab over in the first two minutes after a daemon started.
+- **A browser call made while the extension is reconnecting waits for it** (at most 14 s) instead of failing at once with `unavailable`: after the native host or the daemon was killed, the extension's worker was stopped or the extension was reloaded. A call that was already sent is never sent twice. The extension also comes back sooner: its first retry is after 250 ms, and a stopped worker is woken within about 10 s.
+- **The agent's tab works in a window that is minimized, covered, hidden or on another Space, and when the browser put it to sleep.** A discarded or crashed tab is loaded again and a frozen one woken; content that is drawn only when the page is visible is waited for by showing the tab for a moment; a picture that cannot be taken says why instead of hanging. A tab that the person closed is reported as closed, and the person's own page is no longer read in its place.
+- **A tab opened by the agent's click (`target=_blank`, a popup) is the agent's**, and the click's answer names it. `browser_open_tab` and `browser_navigate` say at once when a JavaScript dialog holds the page.
 
 ## [0.13.6] - 2026-12-30
 
