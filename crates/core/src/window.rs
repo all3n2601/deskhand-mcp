@@ -47,6 +47,9 @@ pub struct WindowInfo {
     /// screen still says it is on screen.
     #[serde(default = "yes")]
     pub on_screen: bool,
+    /// On another Space (macOS): not in front of the person, and still readable and usable where it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_space: bool,
     /// The label of the window's close button, where the app gives one (judged by the risky-action gate
     /// together with the title before a close).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,7 +66,7 @@ fn yes() -> bool { true }
 
 impl WindowInfo {
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
-        Self { id: id.into(), title: title.into(), bounds: None, minimized: false, fullscreen: false, main: false, focused: false, on_screen: true, close_label: None, handle: None }
+        Self { id: id.into(), title: title.into(), bounds: None, minimized: false, fullscreen: false, main: false, focused: false, on_screen: true, other_space: false, close_label: None, handle: None }
     }
     pub fn at(mut self, x: i32, y: i32, w: i32, h: i32) -> Self { self.bounds = Some(Bounds::new(x, y, w, h)); self }
     pub fn with_handle(mut self, handle: impl Into<String>) -> Self { self.handle = Some(handle.into()); self }
@@ -205,17 +208,19 @@ impl WindowOp {
 /// Windows as a model reads them: one line each, titles quoted (they are the app's text).
 pub fn render(app: &str, windows: &[WindowInfo]) -> String {
     if windows.is_empty() {
-        return format!("{} has no windows that accessibility lists (windows on other Spaces are not listed)\n", crate::shown(app));
+        return format!("{} has no windows that accessibility lists\n", crate::shown(app));
     }
     let mut out = format!("{} window{} of {} (ids are positions: list again after one opens or closes)\n", windows.len(), if windows.len() == 1 { "" } else { "s" }, crate::shown(app));
     for w in windows {
         out.push_str(&format!("[{}] {}", crate::token(&w.id), quote_title(&w.title)));
         match w.bounds { Some(b) => out.push_str(&format!(" @{},{} {}x{}", b.x, b.y, b.w, b.h)), None => out.push_str(" (no position)") }
-        for (on, flag) in [(w.main, "main"), (w.focused, "focused"), (w.minimized, "minimized"), (w.fullscreen, "fullscreen"), (!w.on_screen && !w.minimized, "off-screen")] {
+        for (on, flag) in [(w.main, "main"), (w.focused, "focused"), (w.minimized, "minimized"), (w.fullscreen, "fullscreen"), (!w.on_screen && !w.minimized, "off-screen"), (w.other_space, "other-space")] {
             if on { out.push(' '); out.push_str(flag); }
         }
         out.push('\n');
     }
+    if windows.iter().any(|w| w.other_space) { out.push_str("other-space: on a Space that is not in front; it can be read and used where it is, without bringing it forward\n"); }
+    if windows.iter().any(|w| w.id.starts_with('w')) { out.push_str("an id that starts with w: read_tree does not show that window yet; manage_window raise on it makes it readable, then list again\n"); }
     out
 }
 
@@ -520,7 +525,14 @@ mod tests {
         assert_eq!(text.lines().count(), 7, "a title with a line break stays on its line:\n{text}");
         assert!(text.lines().nth(5).unwrap().starts_with(r#"[4] "x\"\n[9] \"forged\""#), "{text}");
         assert_eq!(text.lines().nth(6).unwrap(), r#"[5] "Panel" (no position)"#);
-        assert_eq!(render("Calc", &[]), "Calc has no windows that accessibility lists (windows on other Spaces are not listed)\n");
+        assert_eq!(render("Calc", &[]), "Calc has no windows that accessibility lists\n");
+        let mut far = win("1", "Far"); far.other_space = true;
+        let mut unread = win("w77", "New"); unread.other_space = true;
+        let text = render("A", &[win("0", "T"), far.clone()]);
+        assert!(text.contains(r#"[1] "Far" @100,100 800x600 other-space"#) && text.contains("used where it is") && !text.contains("starts with w"), "{text}");
+        assert!(render("A", &[unread]).contains("manage_window raise"), "how a window nothing has read yet becomes readable");
+        assert!(serde_json::to_string(&far).unwrap().contains(r#""other_space":true"#));
+        assert!(!serde_json::to_string(&win("0", "T")).unwrap().contains("other_space"), "said only when it is so");
         assert!(render("A", &[win("0", "T")]).starts_with("1 window of A "), "singular");
     }
 

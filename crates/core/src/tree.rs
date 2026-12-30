@@ -71,6 +71,44 @@ pub const INTERACTIVE_ROLES: &[&str] = &[
 /// Roles that stand between the user and the rest of the app until dismissed.
 pub const DIALOG_ROLES: &[&str] = &["AXSheet", "AXPopover"];
 
+/// Roles that cut off what is in them, and whether nothing further out does (a window, and what has a window of its own or is drawn over one: a sheet
+/// can be wider than the window it hangs from).
+fn cut(role: &str) -> Option<bool> {
+    match role {
+        "AXScrollArea" => Some(false),
+        "AXWindow" | "AXSheet" | "AXDrawer" | "AXPopover" | "AXMenu" => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether an element of this role cuts off what is inside it.
+pub fn cuts_off(role: &str) -> bool { cut(role).is_some() }
+/// Whether an element of this role is the last one that does, going outwards.
+pub fn cuts_off_last(role: &str) -> bool { cut(role) == Some(true) }
+
+impl Node {
+    /// The middle of what shows of the element `id`: its frame cut by every scroll area it is in and by its window. A document in a
+    /// scroll area reports the frame of all of it, whose middle can be outside the window. `None` when it has no place, or nothing of it shows.
+    pub fn visible_center(&self, id: &str) -> Option<(i32, i32)> {
+        let mut above: Vec<&Node> = vec![];
+        let mut cur = self;
+        while cur.id != id {
+            above.push(cur);
+            cur = cur.children.iter().find(|c| c.id == id || id.strip_prefix(c.id.as_str()).is_some_and(|r| r.starts_with('.')))?;
+        }
+        let mut b = cur.bounds?;
+        for n in above.iter().rev().filter(|n| cuts_off(&n.role)) {
+            if let Some(o) = n.bounds {
+                let (x, y) = (b.x.max(o.x), b.y.max(o.y));
+                b = Bounds::new(x, y, (b.x + b.w).min(o.x + o.w) - x, (b.y + b.h).min(o.y + o.h) - y);
+                if b.w <= 0 || b.h <= 0 { return None; }
+            }
+            if cuts_off_last(&n.role) { break; }
+        }
+        Some(b.center())
+    }
+}
+
 /// Characters that are not printable but are harmless to show as they are: the space separators
 /// (a narrow no-break space is common in macOS file names) and combining accents (macOS file names
 /// are often stored decomposed).
@@ -707,6 +745,24 @@ fn edit_distance(a: &str, b: &str, max: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_element_is_aimed_at_where_it_shows() {
+        let at = |mut n: Node, x, y, w, h| { n.bounds = Some(Bounds::new(x, y, w, h)); n };
+        let mut area = at(Node::new("0.0", "AXScrollArea"), 20, 100, 200, 300);
+        area.children = vec![at(Node::new("0.0.0", "AXTextArea"), 20, -900, 200, 3000), at(Node::new("0.0.1", "AXButton"), 20, 900, 50, 20)];
+        let mut sheet = at(Node::new("0.1", "AXSheet"), -100, 60, 700, 100);
+        sheet.children = vec![at(Node::new("0.1.0", "AXButton"), -90, 70, 40, 20)];
+        let mut win = at(Node::new("0", "AXWindow"), 0, 50, 500, 200);
+        win.children = vec![area, sheet];
+        let mut root = Node::new("", "AXApplication");
+        root.children = vec![win];
+        assert_eq!(root.visible_center("0.0.0"), Some((120, 175)), "cut by the scroll area and by the window");
+        assert_eq!(root.visible_center("0.0.1"), None, "scrolled out of view");
+        assert_eq!(root.visible_center("0.1.0"), Some((-70, 80)), "a sheet is not cut by its window");
+        assert_eq!(root.visible_center("0"), Some((250, 150)));
+        assert_eq!(root.visible_center("0.7"), None);
+    }
 
     #[test]
     fn a_label_naming_a_secret_is_seen_whole_words_for_pin_and_otp() {

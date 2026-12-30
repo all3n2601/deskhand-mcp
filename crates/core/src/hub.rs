@@ -308,6 +308,7 @@ impl HubActJob {
         // R4.9: a backend may keep why a call failed per thread: ask here, on the thread that made the call, and carry the answer
         let detail = match &result {
             Err(ErrorCode::Unavailable | ErrorCode::NotFound) => src.unavailable_detail(app),
+            Err(e) if crate::engine::not_sent_has_a_reason(action, *e) => src.unavailable_detail(app),
             // a browser says in words why a secret was not typed into a page (not bound to its site, not a password field)
             Err(ErrorCode::PolicyBlocked | ErrorCode::Unsupported | ErrorCode::VerifyFailed) if matches!(action, Action::TypeSecret { .. }) => src.unavailable_detail(app),
             _ => None,
@@ -1903,7 +1904,7 @@ mod tests {
             Ok(TreeRead::Full { tree, .. }) => Ok(tree.note),
             other => Err(other.map(|_| ())),
         };
-        let shipped = "hint: cmd shortcuts need it in front; no scroll_to_visible/increment on some controls";
+        let shipped = "hint: no scroll_to_visible/increment on some controls";
         assert_eq!(note(&mut h, &a), Ok(Some(shipped.to_string())));
         assert_eq!(note(&mut h, &a), Ok(None), "told once");
         assert_eq!(note(&mut h, &b), Ok(Some(shipped.to_string())), "b is told for itself");

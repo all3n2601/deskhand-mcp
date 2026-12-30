@@ -1,11 +1,11 @@
 //! The foreground rule (`--foreground block|ask|allow`): what happens to a pointer action or a `cmd` chord aimed at an
-//! app that is not in front. The fake refuses those the way the macOS backend does (`enforce_front`), and logs every
+//! app that is not in front. The fake refuses those the way a backend that needs the front does (`enforce_front`), and logs every
 //! action that went out (`sent`), so the order of bring-forward, act and hand-back is visible.
 use crate::*;
 
 const APP: &str = "TextEdit";
 
-/// A fake whose front app is Terminal and which refuses, like macOS, a pointer action or a `cmd` chord while
+/// A fake whose front app is Terminal and which refuses a pointer action or a `cmd` chord while
 /// TextEdit is not in front.
 fn fake() -> FakePlatform {
     let mut p = FakePlatform::new(APP);
@@ -347,4 +347,34 @@ fn a_raise_that_stays_inside_the_app_never_needs_the_front() {
         let plan = e.plan(APP, &window(WindowOp::Raise)).unwrap();
         assert!(plan.notes.iter().any(|n| n.contains("the app is not activated")), "{:?}", plan.notes);
     }
+}
+
+#[test]
+fn a_pointer_action_the_backend_could_not_send_says_why() {
+    let mut p = FakePlatform::new("TextEdit");
+    p.pointer_refusal = Some((ErrorCode::Conflict, "the window is minimized".into()));
+    let mut e = Engine::new(p, Policy::deny(vec![]));
+    let click = Action::Pointer(Pointer::Click { at: Spot::Point { x: 10, y: 20 }, button: Button::Left, count: 1 });
+    assert_eq!(e.act("TextEdit", &click).unwrap_err(), ErrorCode::Conflict);
+    assert_eq!(e.take_detail().as_deref(), Some("the window is minimized"));
+}
+
+#[test]
+fn the_risky_gate_judges_the_point_the_backend_presses() {
+    // a long document in a scroll area: the middle of its whole frame is far below the window, the middle of what shows is on Send
+    let at = |id: &str, role: &str, title: &str, b: (i32, i32, i32, i32)| { let mut n = Node::new(id, role); n.title = title.into(); n.bounds = Some(crate::Bounds::new(b.0, b.1, b.2, b.3)); n };
+    let mut area = at("0.0", "AXScrollArea", "", (0, 0, 200, 200));
+    area.children = vec![at("0.0.0", "AXTextArea", "text", (0, 0, 200, 4000))];
+    let mut win = at("0", "AXWindow", "W", (0, 0, 400, 5000));
+    win.children = vec![area, at("0.1", "AXButton", "Send", (80, 80, 40, 40))];
+    let mut root = Node::new("", "AXApplication");
+    root.children = vec![win];
+    let run = |visible: bool| {
+        let mut p = FakePlatform::with_tree("Mail", root.clone());
+        p.presses_visible_part = visible;
+        let mut e = Engine::new(p, Policy::deny(vec![])).with_risky(crate::RiskyMode::Deny);
+        e.act("Mail", &Action::Pointer(Pointer::Click { at: Spot::Element(crate::ElementId("0.0.0".into())), button: Button::Left, count: 1 })).map(|_| ())
+    };
+    assert_eq!(run(true), Err(ErrorCode::RiskyBlocked), "the press lands on Send");
+    assert_eq!(run(false), Ok(()), "a backend that presses the middle of the frame does not press Send");
 }
