@@ -67,6 +67,12 @@ impl RefTable {
         }
     }
 
+    /// Drop every name (the counter goes on, so none is given out twice): what they stood for was read in a session that is gone.
+    pub fn forget(&mut self) {
+        self.by_key.clear();
+        self.by_ref.clear();
+    }
+
     pub fn len(&self) -> usize {
         self.by_key.len()
     }

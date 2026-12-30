@@ -58,8 +58,12 @@ pub fn connect_or_start(cli: &Cli, sock: &Path) -> Result<Client, String> {
 /// With `--start-daemon`, a daemon that ends while this server runs is started again by the next call that finds it gone, exactly as
 /// it would have been at the start (same lock, same flags). Without this the server stayed attached to nothing: every call answered
 /// `unavailable` until some other session happened to start a daemon.
+///
+/// Only when that daemon was started with the very flags this server would use: one it merely found running may have stricter rules (a
+/// deny list, a site list), and ending it must not be a way to swap them for this server's. A stop by the person outlives the daemon
+/// (`Engine::keep_stop_in`), so a restart does not lift it.
 fn restarting(c: Client, cli: &Cli, sock: &Path) -> Client {
-    if !cli.start_daemon { return c; }
+    if !cli.start_daemon || c.started_with() != Some(deskhand_rpc::flags_fingerprint(&cli.daemon_args).as_str()) { return c; }
     let (cli, sock) = (cli.clone(), sock.to_path_buf());
     c.on_daemon_gone(move || start(&cli, &sock).map_err(|e| eprintln!("the daemon is gone and could not be started again: {e}")).ok())
 }

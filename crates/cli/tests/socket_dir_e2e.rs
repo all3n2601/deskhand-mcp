@@ -23,7 +23,7 @@ fn a_symlinked_xdg_runtime_dir_is_refused_in_every_spelling_and_the_client_names
 
     for tail in ["", "/", "/.", "//"] {
         let xdg = format!("{}{tail}", link.display());
-        let d = bin().args(["daemon", "--fake"]).env("XDG_RUNTIME_DIR", &xdg).stdin(Stdio::null()).output().unwrap();
+        let d = bin().args(["daemon", "--fake", "--audit"]).arg(base.join("audit.jsonl")).env("XDG_RUNTIME_DIR", &xdg).stdin(Stdio::null()).output().unwrap();
         let said = String::from_utf8_lossy(&d.stderr).to_string();
         assert!(!d.status.success(), "daemon started with XDG_RUNTIME_DIR={xdg}: {said}");
         assert!(said.contains("symbolic link"), "{xdg}: {said}");

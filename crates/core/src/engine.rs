@@ -320,6 +320,8 @@ pub struct Engine<P: Platform> {
     undo: Stacks,
     /// The person pressed Escape twice (or `stop` was called): actions are refused until `resume`.
     stopped: bool,
+    /// Where a stop is kept so that it outlives this process (`keep_stop_in`).
+    stop_file: Option<std::path::PathBuf>,
     risky: RiskyMode,
     budgets: Budgets,
     /// One budget per actor (session), made when it first acts or reads.
@@ -556,7 +558,7 @@ fn plan_shows_app_text(action: &Action, p: &Plan) -> bool {
 impl<P: Platform> Engine<P> {
     pub fn new(platform: P, policy: Policy) -> Self {
         let pixels = platform.pixel_provider().map(crate::PixelSource::new); // wave4/ocr: the backend's own fallback for an empty tree, if it has one
-        Self { platform, activity: None, policy, metrics: Metrics::default(), refs: Default::default(), self_heal: false, focus_settle: Duration::ZERO, act_seq: 0, counted_steals: vec![], seq_actor: vec![], focus_pending: vec![], actor_policy: None, actor_host: vec![], actor_host_saturated: false, served: HashMap::new(), served_epoch: HashMap::new(), views: Views::default(), actor: String::new(), pixels, clipboard: ClipboardMode::Off, undo: Stacks::default(), stopped: false, risky: RiskyMode::Allow, budgets: Budgets::default(), budget_state: HashMap::new(), clock: Box::new(SystemClock), last_detail: None, keep_read: false, last_read: None, fingerprints: Fingerprints::default(), guards: Guards::default(), windows_served: HashMap::new(), pixel_seen: HashMap::new(), pixel_ctx: None, secrets: Secrets::none(), approvals: Approvals::default(), approver_present: false, presented_approval: None, last_approval: None, approved_hosts: Default::default(), tab_cache: Default::default(), prefetch: Default::default(), tab_cache_ms: 1_000, approval_clock: Default::default(), foreground_rule: ForegroundRule::Block, policy_note: None, protected: crate::Protected::default(), brought_forward: vec![], boundary_calls: Default::default() }
+        Self { platform, activity: None, policy, metrics: Metrics::default(), refs: Default::default(), self_heal: false, focus_settle: Duration::ZERO, act_seq: 0, counted_steals: vec![], seq_actor: vec![], focus_pending: vec![], actor_policy: None, actor_host: vec![], actor_host_saturated: false, served: HashMap::new(), served_epoch: HashMap::new(), views: Views::default(), actor: String::new(), pixels, clipboard: ClipboardMode::Off, undo: Stacks::default(), stopped: false, stop_file: None, risky: RiskyMode::Allow, budgets: Budgets::default(), budget_state: HashMap::new(), clock: Box::new(SystemClock), last_detail: None, keep_read: false, last_read: None, fingerprints: Fingerprints::default(), guards: Guards::default(), windows_served: HashMap::new(), pixel_seen: HashMap::new(), pixel_ctx: None, secrets: Secrets::none(), approvals: Approvals::default(), approver_present: false, presented_approval: None, last_approval: None, approved_hosts: Default::default(), tab_cache: Default::default(), prefetch: Default::default(), tab_cache_ms: 1_000, approval_clock: Default::default(), foreground_rule: ForegroundRule::Block, policy_note: None, protected: crate::Protected::default(), brought_forward: vec![], boundary_calls: Default::default() }
     }
 
     fn platform_tree(&self, app: &str) -> Result<Node, ErrorCode> {
@@ -856,6 +858,22 @@ impl<P: Platform> Engine<P> {
     pub fn stop(&mut self) {
         if !self.stopped { self.metrics.user_stops += 1; }
         self.stopped = true;
+        self.write_stop();
+    }
+
+    /// Keep the stop in a file while it holds, and start stopped if the file is there: a daemon that dies and is started again must not
+    /// take that for the person's `resume`. A file that cannot be looked at counts as a stop.
+    pub fn keep_stop_in(&mut self, file: std::path::PathBuf) {
+        self.stopped |= file.try_exists().unwrap_or(true);
+        self.stop_file = Some(file);
+        if self.stopped { self.write_stop(); }
+    }
+
+    fn write_stop(&self) {
+        let Some(f) = &self.stop_file else { return };
+        if let Err(e) = std::fs::write(f, "Stopped by the person (Escape twice). `deskhand resume --daemon` lifts it.\n") {
+            eprintln!("warning: the stop holds, but could not be written to {} and a restart of the daemon would lose it: {e}", f.display());
+        }
     }
 
     /// Accept actions again. A stop the platform saw but nobody has noticed yet is registered first, so it
@@ -864,6 +882,11 @@ impl<P: Platform> Engine<P> {
         self.poll_stop();
         let was = std::mem::replace(&mut self.stopped, false);
         if was { self.metrics.resumes += 1; }
+        if let Some(f) = &self.stop_file {
+            if let Err(e) = std::fs::remove_file(f) {
+                if e.kind() != std::io::ErrorKind::NotFound { eprintln!("warning: resumed, but {} could not be removed: a restart of the daemon would be stopped again: {e}", f.display()); }
+            }
+        }
         was
     }
 
@@ -871,6 +894,7 @@ impl<P: Platform> Engine<P> {
         if self.platform.take_user_stop() {
             self.metrics.user_stops += 1;
             self.stopped = true;
+            self.write_stop();
         }
     }
 

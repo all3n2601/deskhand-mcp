@@ -1201,6 +1201,12 @@ impl<P: Platform> Hub<P> {
         self.log("person", "resume", None, Some(format!("was_stopped={was}")), "ok");
     }
 
+    /// See `Engine::keep_stop_in`.
+    pub fn keep_stop_in(&mut self, file: std::path::PathBuf) { self.engine.keep_stop_in(file); }
+
+    /// Notice a stop the person has asked for since the last action (it is otherwise noticed by the next one).
+    pub fn notice_stop(&mut self) -> bool { self.engine.is_stopped() }
+
     /// Record that a session tried to resume and was refused.
     pub fn note_resume_refused(&mut self, sid: &str) {
         self.log(sid, "resume", None, None, ErrorCode::PolicyBlocked.as_str());

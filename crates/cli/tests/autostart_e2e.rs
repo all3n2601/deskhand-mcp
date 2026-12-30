@@ -269,3 +269,50 @@ fn several_servers_that_lose_the_daemon_at_once_start_one() {
     for t in threads { let (answered, (ok, err)) = t.join().unwrap(); assert!(answered && ok, "{err}"); }
     assert_eq!(started_pid(&h.log()).len(), 2, "the first start and one restart: {}", h.log());
 }
+
+/// A server that only found a daemon running, with stricter rules than its own flags would give, must not put its own in its place.
+#[test]
+fn a_daemon_with_other_flags_is_not_replaced_by_this_servers_when_it_dies() {
+    let h = Home::new();
+    let mut d = bin().args(["daemon", "--fake", "--deny", "TextEdit", "--socket"]).arg(&h.sock).arg("--audit").arg(&h.audit).stderr(Stdio::piped()).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(d.stderr.take().unwrap()).read_line(&mut first).unwrap();
+    let mut m = h.mcp(&[]);
+    assert!(m.handshake().is_some());
+    d.kill().unwrap();
+    d.wait().unwrap();
+    for _ in 0..2 {
+        let r = m.request("tools/call", json!({"name": "read_tree", "arguments": {"app": "TextEdit"}})).unwrap();
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("unavailable"), "{r}");
+    }
+    assert!(!h.log().contains("listening"), "nothing was started: {}", h.log());
+    let _ = m.finish();
+}
+
+#[test]
+fn a_stop_by_the_person_outlives_the_daemon_and_only_a_resume_lifts_it() {
+    let h = Home::new();
+    let file = h.dir.join("audit.jsonl.stopped");
+    let mut m = h.mcp(&[]);
+    assert!(m.handshake().is_some());
+    let append = |m: &mut Mcp| {
+        m.request("tools/call", json!({"name": "read_tree", "arguments": {"app": "TextEdit"}})).unwrap();
+        m.request("tools/call", json!({"name": "press_key", "arguments": {"app": "TextEdit", "key": "Tab"}})).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    };
+    assert!(!append(&mut m).contains("stopped"));
+    std::fs::write(&file, "").unwrap(); // what a stop leaves (the fake backend has no Escape key to press)
+    let kill = |h: &Home| {
+        let pid = started_pid(&h.log()).pop().unwrap();
+        assert!(Command::new("kill").args(["-KILL", &pid]).status().unwrap().success());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    kill(&h);
+    assert!(append(&mut m).contains("stopped"), "the new daemon is stopped too");
+    let o = bin().args(["resume", "--socket"]).arg(&h.sock).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert!(!append(&mut m).contains("stopped"));
+    assert!(!file.exists());
+    kill(&h);
+    assert!(!append(&mut m).contains("stopped"), "a resume holds for the next daemon as well");
+    let _ = m.finish();
+}

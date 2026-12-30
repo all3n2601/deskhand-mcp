@@ -592,6 +592,7 @@ fn scripted_daemon(path: &Path, connections: usize, hang_up_after_trees: Option<
                 let req: serde_json::Value = serde_json::from_str(&line).unwrap();
                 let result = match req["method"].as_str().unwrap() {
                     "session.open" => serde_json::json!({"session": format!("s{n}")}),
+                    "act" if req["params"]["action"].to_string().contains("hang up") => break, // no answer: gone
                     "act" => serde_json::json!({"summary": "ok", "verified": true, "elapsed_ms": 0, "focus_stolen": false}),
                     "tree" => {
                         if hang_up_after_trees.is_some_and(|k| trees >= k) && n == 0 { break; } // no answer: gone
@@ -612,14 +613,32 @@ fn client_connects_again_after_the_connection_is_lost() {
     let _ = std::fs::remove_file(&path);
     let daemon = scripted_daemon(&path, 2, Some(1));
     let mut c = Client::connect(&path).unwrap();
-    assert!(c.tree("TextEdit").is_ok());
-    // the daemon hangs up while handling this request: whether it was handled is unknown, and we say so
-    assert_eq!(c.tree("TextEdit").unwrap_err(), ErrorCode::Unavailable);
+    assert!(c.act("TextEdit", &Action::Key("a".into())).is_ok());
+    let old = c.refs_mut().name("TextEdit", "0.1");
+    // the daemon hangs up while handling this action: whether it was handled is unknown, and we say so
+    assert_eq!(c.act("TextEdit", &Action::Key("hang up".into())).unwrap_err(), ErrorCode::Unavailable);
     // the next call opens a new connection and session by itself
     // the new session has read nothing: an id from before the break must not be acted on blindly
     assert_eq!(c.act("TextEdit", &append("0.1", "x")).unwrap_err(), ErrorCode::NotFound);
     assert!(c.tree("TextEdit").is_ok(), "reconnected");
     assert!(c.act("TextEdit", &append("0.1", "x")).is_ok(), "after a fresh read it may act again");
+    assert!(c.refs_mut().resolve(&old, None).is_err(), "a name from before the break is not good again because something read the app");
+    assert_ne!(c.refs_mut().name("TextEdit", "0.1"), old, "and is never given out a second time");
+    drop(c);
+    daemon.join().unwrap();
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_read_the_daemon_went_away_under_is_asked_again_and_an_action_is_not() {
+    let path = std::env::temp_dir().join(format!("dh-reread-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let daemon = scripted_daemon(&path, 2, Some(0)); // the first connection never answers a read
+    let mut c = Client::connect(&path).unwrap();
+    assert!(c.tree("TextEdit").is_ok(), "answered by the second connection, without the caller seeing the first one go");
+    assert!(c.session_was_reset());
+    // the only other connection is the live one: an action that is hung up on is reported, not sent again
+    assert_eq!(c.act("TextEdit", &Action::Key("hang up".into())).unwrap_err(), ErrorCode::Unavailable);
     drop(c);
     daemon.join().unwrap();
     let _ = std::fs::remove_file(&path);
@@ -652,7 +671,7 @@ fn after_a_reconnect_only_an_action_that_names_an_element_needs_a_fresh_read() {
     let daemon = scripted_daemon(&path, 2, Some(1));
     let mut c = Client::connect(&path).unwrap();
     assert!(c.tree("TextEdit").is_ok());
-    assert_eq!(c.tree("TextEdit").unwrap_err(), ErrorCode::Unavailable); // the daemon is gone; the next call reconnects
+    assert_eq!(c.act("TextEdit", &Action::Key("hang up".into())).unwrap_err(), ErrorCode::Unavailable); // the daemon is gone; the next call reconnects
     // ids are positions in a read this session never made: refused, as before
     let el = |id: &str| Spot::Element(ElementId(id.into()));
     for a in [

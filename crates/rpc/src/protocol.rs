@@ -55,7 +55,18 @@ use deskhand_core::lockhold::path;
 /// `capability` or `lease.acquire` that the person's take-back caused carries `error.data.holder` = `"person"`, set from who the hub
 /// found holding it (never read from the detail's words, which carry session names and window titles). Absent: not the person, or a
 /// daemon from before the field.
-pub const PROTOCOL_VERSION: &str = "0.14.0";
+///
+/// 0.15.0 (additive): `session.open` answers `started_with`, a fingerprint of the flags the daemon was started with, so a client that
+/// would start a daemon in place of a lost one can tell whether it would be the same one. `null` from a daemon that was not told.
+pub const PROTOCOL_VERSION: &str = "0.15.0";
+
+static STARTED_WITH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Say what this daemon was started with (its flags without the program, the command and `--socket`). Once, before it serves.
+pub fn set_started_with(flags: &[String]) { let _ = STARTED_WITH.set(flags_fingerprint(flags)); }
+
+/// The flags in order, as a hash: a flag can hold a path or an app's name, and every client is told this.
+pub fn flags_fingerprint(flags: &[String]) -> String { deskhand_core::sha256::hex(flags.join("\0").as_bytes()) }
 
 /// Largest accepted request line, in bytes.
 pub const MAX_LINE: usize = 1 << 20;
@@ -624,7 +635,7 @@ fn dispatch<P: Platform>(hub: &mut Hub<P>, conn: &mut ConnState, id: Value, meth
                 Ok(sid) => {
                     conn.session = Some(sid.clone());
                     conn.opened = Some(sid.clone());
-                    ok(id, json!({"session": sid}))
+                    ok(id, json!({"session": sid, "started_with": STARTED_WITH.get()}))
                 }
                 Err(c) => app_err(id, c, c.as_str()),
             }
