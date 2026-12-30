@@ -64,7 +64,7 @@ fn norm(s: &str) -> String {
     same.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// The label a model means: what it read is printed with `\u{27}` for an apostrophe, and it may send that back as it is.
+/// The label a model means: a character that is printed as an escape (`\u{ad}`) may be sent back as it was printed.
 fn meant(want: &str) -> String {
     let mut out = String::new();
     let mut rest = want;

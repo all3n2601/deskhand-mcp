@@ -479,7 +479,8 @@ OPTIONS:
                    type_text, type_secret, press_key, launch_app, activate_app, menu_action, undo, click_at, hover, drag,
                    scroll, manage_window, clipboard_write, open_resource, file_picker_choose, browser_open_tab, browser_select_tab, browser_navigate, browser_handle_dialog
   --foreground m   `mcp`/`daemon`: a pointer action (click_at, hover, drag, a point or pixel scroll) or a cmd chord on an app
-                   that is not in front. block (default): refused (`foreground_required`). allow: bring the app forward for
+                   that is not in front, where the system cannot send it there (Windows, Linux; macOS can, so there it is
+                   sent and nothing comes forward). block (default): refused (`foreground_required`). allow: bring the app forward for
                    that one action, act, then hand the front back to the app that was in front. ask: the same once a person
                    approves (`approval_required` first; one approval, one use). Never while the person is using the keyboard
                    or mouse; the allow and deny lists, the stop key, budgets and --risky still apply. A client of a daemon

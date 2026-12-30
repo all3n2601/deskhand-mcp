@@ -142,7 +142,7 @@ pub use window::{apply as apply_window, check as check_window, close_risk, failu
 // ---- end wave3/windows ----
 pub use views::{Base, Views, TreeRead, TreeReadWire, KEPT_VIEWS};
 pub use settle::{Recv, SettleConfig, SettleEnd, SettleReport, Settler, DEFAULT_CAP_MS, DEFAULT_QUIET_MS, EVENT_BUFFER, MAX_QUIET_MS};
-pub use tree::{child_id, long_role, name_looks_secret, short_role, Bounds, Fmt, one_line, parse_path, quote, quote_title, shown, snippet, token, Node, INTERACTIVE_ROLES, MAX_TITLE_CHARS};
+pub use tree::{child_id, cuts_off, cuts_off_last, long_role, name_looks_secret, short_role, Bounds, Fmt, one_line, parse_path, quote, quote_title, shown, snippet, token, Node, INTERACTIVE_ROLES, MAX_TITLE_CHARS};
 // ---- taint guard and shadow policy (wave 2) ----
 pub use fake_desktop::{CallHook, FakeDesktop, LiveCaps, SharedDesktop};
 pub use shadow::{ShadowConfig, ShadowHit, ShadowReport, RULES as SHADOW_RULES};
@@ -317,10 +317,14 @@ pub trait Platform {
         Err(ErrorCode::Unsupported)
     }
     // ---- end r4.5 secrets ----
-    /// Whether this action only works while the app is in front (on macOS a `cmd` chord, which the front
-    /// app's menu bar handles), and if so whether it is. A dry run reports it; `act` refuses such an action
+    /// Whether this action only works while the app is in front (synthetic input on Windows and X11; on macOS only where a window cannot
+    /// be addressed), and if so whether it is. A dry run reports it; `act` refuses such an action
     /// with `ForegroundRequired`.
     fn foreground(&self, _app: &str, _action: &Action) -> Foreground { Foreground::NotNeeded }
+
+    /// Whether a pointer action on an element goes to the middle of what shows of it (`Node::visible_center`) and not to the middle of its
+    /// whole frame. The risky-action gate judges the point the backend will press.
+    fn presses_visible_part(&self, _app: &str) -> bool { false }
     /// How long the person has been away from the keyboard and mouse, in seconds (`None`: cannot tell). The engine reads
     /// it before it brings an app forward for one action (`--foreground allow`) and before it hands the front back.
     fn user_idle_secs(&self) -> Option<f64> { None }

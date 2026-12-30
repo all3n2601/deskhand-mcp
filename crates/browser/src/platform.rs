@@ -470,6 +470,8 @@ impl<P: Platform> Platform for Composite<P> {
         v
     }
     fn own_name(&self, app: &str) -> Option<String> { self.inner.own_name(app) }
+    /// Of a page nothing is promised: the extension, not the desktop backend, says where it presses there.
+    fn presses_visible_part(&self, app: &str) -> bool { !self.handles(app) && !self.browser.serves_browser_ops(app) && self.inner.presses_visible_part(app) }
     fn apps(&self) -> Result<Vec<String>, ErrorCode> { self.inner.apps() }
     fn app_infos(&self) -> Result<Vec<deskhand_core::AppInfo>, ErrorCode> { self.inner.app_infos() } // zoom and quit_app
     fn quit_refusal(&self, app: &str, host_pids: &[u32]) -> Option<String> { self.inner.quit_refusal(app, host_pids) }

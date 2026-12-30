@@ -84,7 +84,7 @@ For an app that brings itself forward when it is merely asked (a XAML app), noth
 
 ## Foreground actions and the pointer
 
-Accessibility actions never need the app in front. Pointer actions (`click_at`, `hover`, `drag`, and `scroll` at a point or in pixels) and `cmd` chords do: the events go to the app's process, and macOS only lets an app in front act on them sensibly. What the engine does when the target is not in front is one global rule.
+Accessibility actions never need the app in front. On **macOS** pointer actions (`click_at`, `hover`, `drag`, and `scroll` at a point or in pixels) and `cmd` chords do not either: see [Background input on macOS](#background-input-on-macos). On **Windows and Linux X11** the system gives synthetic input to the window in front, so there they need it, and what the engine does when the target is not in front is one global rule. On macOS the rule comes into play only where the private calls below are missing or switched off.
 
 | Rule | Behaviour |
 |---|---|
@@ -92,7 +92,7 @@ Accessibility actions never need the app in front. Pointer actions (`click_at`, 
 | `ask` | The same as `allow` once a person approves. The first call answers `approval_required`, naming the app, the action and the app now in front. An approval is good for one use, like any other. An `ask` rule on `activate_app` also holds the bring-forward and merges with `--foreground ask` into one approval. |
 | `allow` | The engine brings that app forward for that one action (through the same path as `activate_app`, so the same policy), acts, then hands the front back to the app that was in front, by the hand-back above. The result says what it did. |
 
-Set it with `--foreground block|ask|allow` on `deskhand mcp` and `deskhand daemon`, or with a top-level `"foreground"` key in the policy file. It is global, not per app, and it applies only to a call that would otherwise answer `foreground_required`.
+Set it with `--foreground block|ask|allow` on `deskhand mcp` and `deskhand daemon`, or with a top-level `"foreground"` key in the policy file. It is global, not per app, and it applies only to a call that would otherwise answer `foreground_required` (on macOS: normally none, so nothing is brought forward even under `allow`).
 
 **What `allow` never overrides.** `user_active` (if you are using the keyboard or mouse, nothing is activated and nothing is sent), the stop key, the per-minute budgets, the risky-label gate, the app allow and deny lists (they are checked first, so a denied app is never brought forward), and a window covering the point after the app is forward (still refused, and the front is handed back). `dry_run` and the plan say "would bring X forward (--foreground allow)" and do nothing.
 
@@ -102,15 +102,34 @@ Set it with `--foreground block|ask|allow` on `deskhand mcp` and `deskhand daemo
 
 **The agent pointer in pictures.** A full-screen screenshot or OCR taken within about a second of a pointer action can capture the agent pointer overlay (drawn by deskhand, not app content).
 
-**Your real pointer is never moved.** Pointer events are addressed to the app's own process (`CGEventPostToPid`), not posted to the system, so the cursor you see does not jump and a mouse you are holding is not hijacked. What does change, briefly, is which app is in front: that is why `allow` exists as an opt-in and why it hands the front back. What it cannot do is click an app that stays behind other windows: that needs private macOS interfaces ([vs-munim.md](vs-munim.md)).
+**Your real pointer is never moved.** Pointer events are addressed to one window of the app's own process, not posted to the system, so the cursor you see does not jump and a mouse you are holding is not hijacked.
 
 **The pointer overlay (macOS).** For a pointer action that passed every gate, a small pointer glides to the target (start, then end, for a drag), rings on a click and fades about a second after the last event. It is drawn by the same helper process as the activity pill, is click-through, never takes focus, and does not count as a window covering the target. It is not shown for `press`, `set_value` and the other accessibility actions, never for a call a gate refused, and draws no text from any app. `--no-indicator` and `DESKHAND_NO_INDICATOR=1` turn it off along with the pill. It is for you to see, not a safeguard ([trust.md](trust.md)).
 
-**Not yet checked live.** The bring-forward, the hand-back after it, and the overlay have been tested against the fake platform and the wire, not run against real apps ([manual-tests.md](manual-tests.md) has the checklist).
+**Not yet checked live.** Background input is checked live ([manual-tests.md](manual-tests.md), "Window states"). The bring-forward, the hand-back after it, and the overlay have been tested against the fake platform and the wire, not run against real apps ([manual-tests.md](manual-tests.md) has the checklist).
+
+### Background input on macOS
+
+A mouse event carries the number of the window it is for and the point inside that window. The app hit-tests it there, whatever lies on top of the window on screen and whichever Space is in front. So:
+
+| The window is | A click, drag or scroll at a point |
+|---|---|
+| in front, behind others, covered, in full screen, on another Space | is delivered to that window; nothing comes forward |
+| minimized, or its app is hidden | cannot be delivered: a single click on an element is pressed through accessibility instead and a scroll moves the scroll bars; anything else is refused (`conflict`, nothing sent) with what works |
+| not one of the app's, or the point is in none of its windows | is refused (`invalid_input`, nothing sent) |
+| owned by an app that does not answer (hung) | is refused (`unavailable`, nothing sent, so nothing happens later when it wakes) |
+
+- **It cannot land on another app.** The event goes to one process and names one of its windows. For an element that is the window the element is in; for a point it is the app's frontmost window there, else its window on another Space (when several overlap there, its main one, and the result says so; if the main one is not among them, or accessibility has not read the window yet, nothing is sent and the answer is `conflict`: `manage_window` `raise` first).
+- **The focus is lent, not taken.** Many views ignore the first click on an inactive window, and a `cmd` chord is looked up only by an app that takes itself for the active one. For the length of the action the target alone is told that it is active and that this is its key window, and then that it no longer is. The app in front is told nothing: it stays in front, its window stays active, and what you type goes to it. If the app reacts by really coming forward, that is a focus steal and the watch above hands the front back.
+- **What was ignored is said.** A click that a checkbox, radio button or switch did not take is repeated as an accessibility press and read back; a scroll that moved nothing is made with the scroll bars. For any other click the result says whether anything deskhand can read changed, and otherwise that the app may have ignored it. It is never called verified.
+- **Your hands come first**, as for every synthetic input: nothing is sent while you use the keyboard or mouse (`user_active`), and policy, leases, budgets, the risky gate and the stop key are checked as before.
+- **Hover is the weak one.** The event arrives, but most views draw hover states from tracking areas, which follow the real cursor.
+
+This uses private macOS calls (`CGEventSetWindowLocation`, `SLEventPostToPid`, `SLPSPostEventRecordTo`, `_AXUIElementGetWindow`, `_AXUIElementCreateWithRemoteToken`, `SLSCopySpacesForWindows`), looked up by name when first needed, never linked. Where one is gone, or with `DESKHAND_PRIVATE_API=off` in the environment of the process that acts (the daemon), deskhand falls back to the public way: the app must be in front, nothing may cover the point, and the table above applies.
 
 ## App hints: what the engine has learned about an app
-The first `read_tree` of an app in a session carries one short line on its root, `-- hint: Electron app; background typing verified; cmd shortcuts need it in front` (at most 120 characters, nothing when nothing is known, so an ordinary app costs no bytes). It is shown again only if something new was learned since that session last saw it, and never in a delta.
+The first `read_tree` of an app in a session carries one short line on its root, `-- hint: Electron app; background typing verified; may take the front seconds after launch or an action` (at most 120 characters, nothing when nothing is known, so an ordinary app costs no bytes). It is shown again only if something new was learned since that session last saw it, and never in a delta.
 
-- **Sources:** a table of shipped defaults, applied only where the backend says it was measured (macOS; elsewhere a hint holds only what was learned), for behaviour measured in this project (Electron apps need the accessibility opt-in; VS Code takes the front seconds after a launch; `cmd` chords need the front app; TextEdit refuses `scroll_to_visible` and `increment` on text areas), plus what happened in this process: background typing read back, not read back or failed read-back; a `cmd` chord refused with `foreground_required`; `unsupported` for `scroll_to_visible`, `increment` or `set_value`; an app that came to the front late; an empty read; the Electron test.
+- **Sources:** a table of shipped defaults, applied only where the backend says it was measured (macOS; elsewhere a hint holds only what was learned), for behaviour measured in this project (Electron apps need the accessibility opt-in; VS Code takes the front seconds after a launch; TextEdit refuses `scroll_to_visible` and `increment` on text areas), plus what happened in this process: background typing read back, not read back or failed read-back; a `cmd` chord refused with `foreground_required`; `unsupported` for `scroll_to_visible`, `increment` or `set_value`; an app that came to the front late; an empty read; the Electron test.
 - **Privacy:** the profile lives in memory, per process; it is never written, sent or logged. It holds only the app's name (as a lookup key, for apps the policy let the session use) and counters and flags. No title, value, id, path or typed character is ever stored, so one session's lessons carry none of its content to another session reading the same app. A session whose policy blocks an app is refused the read and gets no hint.
 - **Not checked live:** the Electron test on a real installed app (`Platform::is_electron`, macOS: the same path test as the accessibility opt-in) and the late-steal lesson against a real late steal.

@@ -1,6 +1,6 @@
 //! App fingerprints: what this process has learned about how an app behaves, and a few things already
 //! measured for well-known apps, boiled down to one short line a model can use before it acts
-//! (`Electron app; background typing verified; cmd shortcuts need it in front`).
+//! (`Electron app; background typing verified; no increment on some controls`).
 //!
 //! Strictly passive and strictly content-free:
 //! - **Learned from what happened**, in this process only: a verified or unread typing result while the
@@ -13,7 +13,7 @@
 //!   another session that reads the same app.
 //! - **Shipped defaults** are a short table of behaviours measured in this project (see `docs/focus.md` and
 //!   the roadmap notes): Electron apps need the accessibility opt-in, VS Code takes the front seconds
-//!   after it is launched, `cmd` shortcuts are handled by the front app's menu bar, TextEdit refuses
+//!   after it is launched, TextEdit refuses
 //!   `scroll_to_visible` and `increment` on text areas.
 //!
 //! Everything that decides something is a pure function (`lesson`, `hint_line`, `defaults_for`) with
@@ -36,7 +36,8 @@ impl Traits {
     pub const NONE: Traits = Traits(0);
     /// Ships the Electron framework: its accessibility tree is off until a client opts in.
     pub const ELECTRON: Traits = Traits(1);
-    /// `cmd` shortcuts go through the front app's menu bar, so they need the app in front.
+    /// `cmd` shortcuts need the app in front: learned when one was refused (`foreground_required`), never assumed, since macOS lends
+    /// a background app the focus for one.
     pub const CMD_NEEDS_FRONT: Traits = Traits(1 << 1);
     /// Comes to the front by itself some time after it is launched or acted on.
     pub const LATE_FRONT: Traits = Traits(1 << 2);
@@ -100,11 +101,11 @@ pub fn lesson(action: &Action, in_front: Option<bool>, result: Result<bool, Erro
 /// roadmap notes. Names are compared in lower case, exactly.
 const DEFAULTS: &[(&[&str], Traits)] = &[
     // Electron apps read as empty or partial until the accessibility opt-in; VS Code was seen taking the front
-    // 3 to 6 s after a quiet launch; a cmd chord went to the front app's menu bar, not to a background app
-    (&["code", "visual studio code"], Traits::ELECTRON.or(Traits::LATE_FRONT).or(Traits::CMD_NEEDS_FRONT)),
-    (&["slack", "t3 code"], Traits::ELECTRON.or(Traits::CMD_NEEDS_FRONT)),
-    // measured on a background TextEdit: cmd+a and cmd+z were ignored; a text area refuses both verbs
-    (&["textedit"], Traits::CMD_NEEDS_FRONT.or(Traits::NO_SCROLL_TO_VISIBLE).or(Traits::NO_INCREMENT)),
+    // 3 to 6 s after a quiet launch
+    (&["code", "visual studio code"], Traits::ELECTRON.or(Traits::LATE_FRONT)),
+    (&["slack", "t3 code"], Traits::ELECTRON),
+    // a text area refuses both verbs
+    (&["textedit"], Traits::NO_SCROLL_TO_VISIBLE.or(Traits::NO_INCREMENT)),
 ];
 
 /// The shipped facts for an app (by name, case-insensitive).
@@ -279,11 +280,11 @@ mod tests {
     fn shipped_defaults_are_found_by_name_ignoring_case_and_spaces_at_the_ends() {
         for name in ["Code", "code", " Visual Studio Code ", "VISUAL STUDIO CODE"] {
             let t = defaults_for(name);
-            assert!(t.has(Traits::ELECTRON) && t.has(Traits::LATE_FRONT) && t.has(Traits::CMD_NEEDS_FRONT), "{name}");
+            assert!(t.has(Traits::ELECTRON) && t.has(Traits::LATE_FRONT) && !t.has(Traits::CMD_NEEDS_FRONT), "{name}");
         }
         for name in ["Slack", "T3 Code"] { assert!(defaults_for(name).has(Traits::ELECTRON), "{name}"); }
         let te = defaults_for("TextEdit");
-        assert!(te.has(Traits::NO_SCROLL_TO_VISIBLE) && te.has(Traits::NO_INCREMENT) && te.has(Traits::CMD_NEEDS_FRONT) && !te.has(Traits::ELECTRON));
+        assert!(te.has(Traits::NO_SCROLL_TO_VISIBLE) && te.has(Traits::NO_INCREMENT) && !te.has(Traits::CMD_NEEDS_FRONT) && !te.has(Traits::ELECTRON));
         // nothing is assumed about an app that is not in the table, nor about a lookalike
         for name in ["Finder", "", "Code Helper", "TextEdit 2", "Zen"] { assert_eq!(defaults_for(name), Traits::NONE, "{name:?}"); }
     }
@@ -339,7 +340,7 @@ mod tests {
         // learned facts add to the shipped ones
         f.learn("TextEdit", Lesson::NoSetValue);
         let h = f.hint("TextEdit", true).unwrap();
-        assert!(h.contains("cmd shortcuts need it in front") && h.contains("no scroll_to_visible/increment") && h.contains("set_value unsupported"), "{h}");
+        assert!(h.contains("no scroll_to_visible/increment") && h.contains("set_value unsupported"), "{h}");
         // the counters do not overflow
         let mut p = Profile::default();
         p.typing.ok = u32::MAX;

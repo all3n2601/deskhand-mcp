@@ -285,13 +285,18 @@ fn policy_still_governs_a_browser_like_any_app() {
 #[test]
 fn composite_uses_the_bridge_when_attached_and_the_desktop_backend_otherwise() {
     let rig = Rig::new("composite");
-    let c = Composite { inner: FakePlatform::new("Chrome"), browser: rig.platform() };
+    let mut inner = FakePlatform::new("Chrome");
+    inner.presses_visible_part = true;
+    let c = Composite { inner, browser: rig.platform() };
+    assert!(c.presses_visible_part("Chrome"));
     // no extension attached: "Chrome" is answered by the inner (desktop) backend
     assert_eq!(c.tree("Chrome").unwrap().role, "AXApplication");
     assert!(c.tree("Chrome").unwrap().find("AXWebArea", None).is_none());
     let _ext = fake_extension(&rig, "chrome");
     wait_attached(&rig, "Chrome");
     assert!(c.tree("Chrome").unwrap().find("AXWebArea", None).is_some());
+    // where a page is pressed is the extension's to say, so the gate judges both places there and the backend's one for the rest
+    assert!(!c.presses_visible_part("Chrome") && !c.presses_visible_part("Google Chrome") && c.presses_visible_part("TextEdit"));
     // other apps never go near the bridge
     assert_eq!(c.tree("TextEdit").unwrap_err(), ErrorCode::NotFound);
     let d = c.diagnostics();

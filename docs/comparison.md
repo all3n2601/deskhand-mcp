@@ -7,7 +7,7 @@ Projects change quickly: if a row is out of date, [open an issue](https://github
 ## The short version
 
 - deskhand is built for **a person who has to say what an agent may touch, approve the risky parts and check afterwards**: policy and approvals the model cannot change, a stored-secret path the model never sees, writes read back, a hash-chained audit log.
-- It is **not** the most capable or the most widely used project here. [Munim Computer Use](https://github.com/munimtechnologies/munim-computer-use) and [Cua Driver](https://github.com/trycua/cua) work on all three desktop platforms with signed or scripted installs and can act in the background without bringing an app forward. deskhand's signed download is macOS only, and its pointer tools need the app in front unless you allow a bring-forward ([limits](../README.md#limits)).
+- It is **not** the most capable or the most widely used project here. [Munim Computer Use](https://github.com/munimtechnologies/munim-computer-use) and [Cua Driver](https://github.com/trycua/cua) work on all three desktop platforms with signed or scripted installs and can act in the background without bringing an app forward. deskhand's signed download is macOS only, and its pointer tools work in the background only on macOS ([limits](../README.md#limits)).
 - For the browser alone, [Playwright MCP](https://github.com/microsoft/playwright-mcp), [Browser Use](https://github.com/browser-use/browser-use) and [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) are much more widely used. deskhand's browser tools exist so one agent can use desktop apps and signed-in browser pages under the same rules.
 
 ## Desktop and browser tools side by side
@@ -17,7 +17,7 @@ Projects change quickly: if a row is out of date, [open an issue](https://github
 | Platforms | macOS (signed download); Linux and Windows build from source and run in CI | macOS, Windows, Linux | macOS, Windows, Linux | Windows 10/11 | macOS 15+ |
 | Reads the UI through | accessibility tree with ids; OCR only for apps with an empty tree | accessibility tree with ids, OCR fallback, screenshots | accessibility tree plus screenshots | UI Automation tree, optional screenshot | accessibility inspection with numbered ids, screenshots |
 | Browser | Chrome and Firefox through an extension, on tabs the agent opened or took over | Chrome through an extension | Chrome through CDP | DOM mode for browsers | not found in docs |
-| Acts in the background without bringing the app forward | partly: accessibility actions yes, pointer tools need the app in front by default | yes on macOS | "when the app and platform support it" | partly (direct input needs a "desktop ownership" lease) | claims it for background clicks |
+| Acts in the background without bringing the app forward | yes on macOS; elsewhere accessibility actions yes, pointer tools need the app in front by default | yes on macOS | "when the app and platform support it" | partly (direct input needs a "desktop ownership" lease) | claims it for background clicks |
 | Per-app / per-site rules | allow, deny, ask for apps and sites; capabilities per app (read, act, input, screenshot, clipboard, files, foreground); hot-reloaded policy file | allow, ask, block per app and site; a "read only" level | manifest that allow-lists tools, apps, files, clipboard and browser origins | tool allow and exclude lists, control policies (relaxed, balanced, strict) | background-only agent policy |
 | Human approval of a risky action | yes (`ask` rules; approval dialog, Touch ID mode, MCP elicitation) | yes (ask rules) | no built-in approval dialog | a consent countdown before AI control | foreground actions need explicit consent |
 | Stored secrets the model never sees | `type_secret` from the keychain or a vault file, bound to apps, and, on web pages, to sites you list (in [PR #76](https://github.com/all3n2601/deskhand-mcp/pull/76), not yet released); `browser_request_credentials` (you type it) | `browser_request_credentials` | refuses input to OS credential prompts; no vault found | not found in docs | not found in docs |
@@ -52,7 +52,7 @@ Also looked at and left out of the tables: [UI-TARS Desktop](https://github.com/
 
 **Behind:**
 - Signed downloads are macOS only; Linux and Windows are built from source and have much less real-app evidence.
-- The pointer tools need the app in front by default; Munim and Cua document background pointer input.
+- Background pointer input is macOS only, and not for a minimized window or a hidden app; Munim and Cua document it more widely.
 - Far fewer users: it is a young project, and the browser side has been run against test pages and a few real application forms, not a wide range of signed-in sites.
 - No visual perception beyond OCR for empty trees; tools built on screenshots and vision models cover apps whose UI is not accessible, and deskhand does not.
 

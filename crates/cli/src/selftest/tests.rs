@@ -572,13 +572,14 @@ fn real_pointer_calls(calls: &[Value]) -> Vec<&Value> {
 
 #[test]
 fn the_pointer_check_sends_nothing_real_before_a_yes() {
-    // the fake platform has no front: even the dry run says the click would be done, which on a real desktop is the bug
+    // the dry run says it would be done: the steps go to the window behind, each after a yes; here none was given
     let mut svc = FakeSvc::new(tmp_path("pointer"));
-    let (v, calls, fg) = ctx_run("r1.3-pointer", &mut svc, engine_desk());
-    assert_eq!(v.status, Status::Fail);
-    assert!(v.reason.contains("dry run") && v.reason.contains("foreground_required"), "{}", v.reason);
-    assert_eq!(fg, 0);
-    assert!(svc.asked.is_empty(), "the dry run is judged before anything is asked");
+    svc.started = true;
+    svc.handler = addressed(false);
+    let desk = svc.session("x").unwrap();
+    let (v, calls, fg) = ctx_run("r1.3-pointer", &mut svc, desk);
+    assert_eq!(v.status, Status::Skip, "{}", v.reason);
+    assert_eq!((fg, svc.asked.len()), (0, 4), "one question per step");
     assert!(real_pointer_calls(&calls).is_empty(), "the dry run is the only pointer call: {calls:?}");
     assert!(!svc.fg_running);
 
@@ -593,6 +594,32 @@ fn the_pointer_check_sends_nothing_real_before_a_yes() {
     assert!(svc.asked[0].contains("PROBE") && svc.asked[0].contains("MUST be refused"), "{}", svc.asked[0]);
     assert!(real_pointer_calls(&calls).is_empty(), "no real pointer call without a yes: {calls:?}");
     assert!(!svc.fg_running, "the --foreground allow daemon starts only at a yes");
+}
+
+/// A daemon that sends pointer events to a window wherever it is.
+fn addressed(hover_fails: bool) -> Handler {
+    let others = blocking(false);
+    Rc::new(RefCell::new(move |name: &str, a: &Value| match name {
+        "click_at" if a["dry_run"] == true => Reply::ok("dry run, nothing was changed: would pointer click (1, 2)"),
+        "hover" if hover_fails => Reply::err("error: unavailable: no"),
+        _ => (others.borrow_mut())(name, a),
+    }))
+}
+
+#[test]
+fn the_pointer_steps_behind_the_terminal_need_no_foreground_daemon_and_a_failed_one_fails() {
+    for hover_fails in [false, true] {
+        let mut svc = FakeSvc::new(tmp_path(if hover_fails { "pointer5" } else { "pointer6" }));
+        svc.started = true;
+        svc.handler = addressed(hover_fails);
+        svc.answers = VecDeque::from(vec![true, true, false, true]);
+        let desk = svc.session("x").unwrap();
+        let (v, calls, fg) = ctx_run("r1.3-pointer", &mut svc, desk);
+        assert_eq!(v.status, if hover_fails { Status::Fail } else { Status::Pass }, "{}", v.reason);
+        assert_eq!((fg, svc.fg_running), (0, false), "nothing is brought forward");
+        let sent: Vec<&str> = real_pointer_calls(&calls).iter().map(|c| c["tool"].as_str().unwrap()).collect();
+        assert_eq!(sent, ["click_at", "hover", "scroll"], "only what was said yes to");
+    }
 }
 
 #[test]

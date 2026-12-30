@@ -71,8 +71,8 @@ impl deskhand_core::LiveSource for MacLive {
     fn type_secret(&self, app: &str, secret: &deskhand_core::Secret) -> Result<Outcome, ErrorCode> { Platform::type_secret(&MacPlatform, app, secret) }
     fn foreground(&self, app: &str, action: &Action) -> Foreground { Platform::foreground(&MacPlatform, app, action) }
     /// What moves the front or sends to whichever app is in front: activating, launching to the front, quitting (the system hands the
-    /// front to another app), and every action that only works with its app in front (a pointer action, a `cmd` chord). Each of those
-    /// is taken one at a time across all apps; a plain write, a key without `cmd` or a press is not.
+    /// front to another app), and every action that only works with its app in front (without the private calls of `skylight`: a pointer
+    /// action, a `cmd` chord). Each of those is taken one at a time across all apps; anything else is not.
     fn uses_front(&self, app: &str, action: &Action) -> bool {
         action.wants_front() || matches!(action, Action::Quit) || Platform::foreground(&MacPlatform, app, action) != Foreground::NotNeeded
     }
@@ -96,6 +96,10 @@ pub mod indicator;
 // native Open panels: `file_picker_state` and `file_picker_choose`
 mod picker;
 mod displays;
+/// Background input: mouse events addressed to a window, focus lent to an app, windows on another Space.
+#[cfg(target_os = "macos")]
+mod skylight;
+mod target;
 // ---- wave3/windows: list, raise, move, resize, minimize, restore, close and full-screen a window ----
 #[cfg(target_os = "macos")]
 mod windows;
@@ -263,6 +267,7 @@ mod ax {
     extern "C" {
         fn AXIsProcessTrusted() -> bool;
         fn AXUIElementCreateApplication(pid: c_int) -> Ref;
+        fn AXUIElementGetPid(el: Ref, pid: *mut c_int) -> i32;
         fn GetFrontProcess(psn: *mut ProcessSerialNumber) -> i32;
         fn GetProcessPID(psn: *const ProcessSerialNumber, pid: *mut c_int) -> i32;
         fn AXUIElementSetMessagingTimeout(el: Ref, seconds: f32) -> i32;
@@ -301,44 +306,68 @@ mod ax {
     #[derive(Clone, Copy)]
     pub struct CgPoint { pub x: f64, pub y: f64 }
 
-    /// One mouse event delivered to a process (not through the window server and not to the real cursor).
-    /// `kind` is a CGEventType (see `mouse_type`). The modifier flags are cleared, so a key the person
-    /// happens to be holding cannot turn a click into a shift-click. Returns false if it could not be made.
-    pub fn post_mouse(pid: i32, kind: u32, button: u32, x: f64, y: f64, click_state: i64) -> bool {
-        const HID_SYSTEM_STATE: i32 = 1;
-        const CLICK_STATE_FIELD: u32 = 1; // kCGMouseEventClickState
+    /// A mouse event, not sent yet. `kind` is a CGEventType (see `mouse_type`). The modifier flags are cleared, so a key the person
+    /// happens to be holding cannot turn a click into a shift-click.
+    pub fn mouse_event(kind: u32, button: u32, x: f64, y: f64) -> Option<CFType> {
         // SAFETY: every ref comes from a Create call and is released by the wrapper.
+        with_source(|src| unsafe { CGEventCreateMouseEvent(src, kind, CgPoint { x, y }, button) })
+    }
+
+    /// A scroll-wheel event at a screen point, not sent yet. `units` is 0 for pixels, 1 for lines; `w1` is the vertical wheel and `w2`
+    /// the horizontal one, in the CG sign convention.
+    pub fn scroll_event(units: u32, w1: i32, w2: i32, x: f64, y: f64) -> Option<CFType> {
+        // SAFETY: as in `mouse_event`.
+        let ev = with_source(|src| unsafe { CGEventCreateScrollWheelEvent2(src, units, 2, w1, w2, 0) })?;
+        unsafe { CGEventSetLocation(ev.as_CFTypeRef(), CgPoint { x, y }) };
+        Some(ev)
+    }
+
+    fn with_source(make: impl FnOnce(Ref) -> Ref) -> Option<CFType> {
+        const HID_SYSTEM_STATE: i32 = 1;
         unsafe {
             let src = CGEventSourceCreate(HID_SYSTEM_STATE);
             let src = if src.is_null() { None } else { Some(CFType::wrap_under_create_rule(src)) };
-            let sref = src.as_ref().map_or(std::ptr::null(), |s| s.as_CFTypeRef());
-            let ev = CGEventCreateMouseEvent(sref, kind, CgPoint { x, y }, button);
-            if ev.is_null() { return false; }
-            let ev = CFType::wrap_under_create_rule(ev);
-            CGEventSetFlags(ev.as_CFTypeRef(), 0);
-            CGEventSetIntegerValueField(ev.as_CFTypeRef(), CLICK_STATE_FIELD, click_state);
-            CGEventPostToPid(pid, ev.as_CFTypeRef());
+            let ev = make(src.as_ref().map_or(std::ptr::null(), |s| s.as_CFTypeRef()));
+            if ev.is_null() { return None; }
+            CGEventSetFlags(ev, 0);
+            Some(CFType::wrap_under_create_rule(ev))
         }
+    }
+
+    pub fn set_field(ev: &CFType, field: u32, value: i64) { unsafe { CGEventSetIntegerValueField(ev.as_CFTypeRef(), field, value) } }
+    /// Deliver an event to a process (not through the window server and not to the real cursor).
+    pub fn post_event(pid: i32, ev: &CFType) { unsafe { CGEventPostToPid(pid, ev.as_CFTypeRef()) } }
+
+    /// One mouse event delivered to a process, which works out for itself which of its windows is there. False if it could not be made.
+    pub fn post_mouse(pid: i32, kind: u32, button: u32, x: f64, y: f64, click_state: i64) -> bool {
+        const CLICK_STATE_FIELD: u32 = 1; // kCGMouseEventClickState
+        let Some(ev) = mouse_event(kind, button, x, y) else { return false };
+        set_field(&ev, CLICK_STATE_FIELD, click_state);
+        post_event(pid, &ev);
         true
     }
 
-    /// One scroll-wheel event at a screen point, delivered to a process. `units` is 0 for pixels, 1 for
-    /// lines; `w1` is the vertical wheel and `w2` the horizontal one, in the CG sign convention.
+    /// One scroll-wheel event at a screen point, delivered to a process.
     pub fn post_scroll(pid: i32, units: u32, w1: i32, w2: i32, x: f64, y: f64) -> bool {
-        const HID_SYSTEM_STATE: i32 = 1;
-        // SAFETY: as in `post_mouse`.
-        unsafe {
-            let src = CGEventSourceCreate(HID_SYSTEM_STATE);
-            let src = if src.is_null() { None } else { Some(CFType::wrap_under_create_rule(src)) };
-            let sref = src.as_ref().map_or(std::ptr::null(), |s| s.as_CFTypeRef());
-            let ev = CGEventCreateScrollWheelEvent2(sref, units, 2, w1, w2, 0);
-            if ev.is_null() { return false; }
-            let ev = CFType::wrap_under_create_rule(ev);
-            CGEventSetFlags(ev.as_CFTypeRef(), 0);
-            CGEventSetLocation(ev.as_CFTypeRef(), CgPoint { x, y });
-            CGEventPostToPid(pid, ev.as_CFTypeRef());
-        }
-        true
+        scroll_event(units, w1, w2, x, y).inspect(|ev| post_event(pid, ev)).is_some()
+    }
+
+    /// How long a call to this element may wait for its app.
+    pub fn limit(el: &CFType, seconds: f32) { unsafe { AXUIElementSetMessagingTimeout(el.as_CFTypeRef(), seconds) }; }
+
+    /// An element's role, or the error code of asking.
+    pub fn role_status(el: &CFType) -> Result<String, i32> {
+        let key = CFString::new("AXRole");
+        let mut out: Ref = std::ptr::null();
+        let err = unsafe { AXUIElementCopyAttributeValue(el.as_CFTypeRef(), key.as_CFTypeRef(), &mut out) };
+        if err != 0 || out.is_null() { return Err(if err == 0 { -1 } else { err }); }
+        Ok(unsafe { CFType::wrap_under_create_rule(out) }.downcast_into::<CFString>().map(|s| s.to_string()).unwrap_or_default())
+    }
+
+    /// The process an element belongs to.
+    pub fn pid_of_element(el: &CFType) -> Option<i32> {
+        let mut pid: c_int = 0;
+        (unsafe { AXUIElementGetPid(el.as_CFTypeRef(), &mut pid) } == 0 && pid > 0).then_some(pid)
     }
 
     /// The deepest element at a screen point in an app (the app root is `root`).
@@ -388,11 +417,16 @@ mod ax {
     /// Seconds since the user last touched the keyboard or mouse (any input event, as the hardware
     /// reports it). Accessibility actions are not input events and do not reset it: measured, 0 resets
     /// in 12 actions against 0 in 12 samples with no action.
+    ///
+    /// Asked per kind of event and not for "any": an app that is sent a mouse press by us has the system note that its user is active, as an
+    /// event of no kind (type 0), which "any" counts. Measured: "any" went from 15.5 s to 0.5 s by a click posted to a background
+    /// app, and no real kind moved. That made our own click look like the person's hand, so a focus change it caused was theirs.
     pub fn user_idle_secs() -> Option<f64> {
         const HID_SYSTEM_STATE: i32 = 1;
-        const ANY_INPUT_EVENT: u32 = u32::MAX;
-        let s = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, ANY_INPUT_EVENT) };
-        (s.is_finite() && s >= 0.0).then_some(s)
+        // buttons, moves, drags, keys, modifiers, media keys, wheel, tablet, the other buttons, gestures
+        const KINDS: [u32; 19] = [1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 14, 22, 23, 24, 25, 26, 27, 29, 30];
+        KINDS.iter().map(|k| unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, *k) })
+            .filter(|s| s.is_finite() && *s >= 0.0).reduce(f64::min)
     }
 
     /// Whether Escape is physically down right now (virtual key 0x35), as the HID system state reports it.
@@ -548,7 +582,7 @@ mod ax {
         let mut children: Vec<CFType> = got[5].as_ref().and_then(|v| v.downcast::<CFArray>()).map(|a| {
             (0..a.len()).filter_map(|i| a.get(i).map(|p| unsafe { CFType::wrap_under_get_rule(*p) })).collect()
         }).unwrap_or_default();
-        if text(&got[0]).as_deref() == Some("AXApplication") { with_cold_window(el, &mut children); }
+        if text(&got[0]).as_deref() == Some("AXApplication") { with_unlisted_windows(el, &mut children); }
         Facts {
             role: text(&got[0]).unwrap_or_default(),
             subrole: text(&got[1]),
@@ -630,13 +664,39 @@ mod ax {
         attr(el, name)?.downcast_into::<CFString>().map(|s| s.to_string())
     }
 
-    pub fn children(el: &CFType) -> Vec<CFType> {
-        let mut kids: Vec<CFType> = match attr(el, "AXChildren").and_then(|v| v.downcast_into::<CFArray>()) {
+    /// What an element says its children are, and nothing else: of an app, not its windows on another Space.
+    pub fn listed_children(el: &CFType) -> Vec<CFType> {
+        match attr(el, "AXChildren").and_then(|v| v.downcast_into::<CFArray>()) {
             Some(a) => (0..a.len()).filter_map(|i| a.get(i).map(|p| unsafe { CFType::wrap_under_get_rule(*p) })).collect(),
             None => vec![],
-        };
-        if string_attr(el, "AXRole").as_deref() == Some("AXApplication") { with_cold_window(el, &mut kids); }
+        }
+    }
+
+    pub fn children(el: &CFType) -> Vec<CFType> {
+        let mut kids = listed_children(el);
+        if string_attr(el, "AXRole").as_deref() == Some("AXApplication") { with_unlisted_windows(el, &mut kids); }
         kids
+    }
+
+    /// The windows an app has and leaves out of `AXChildren`, added after the other children, so every other child keeps its place:
+    /// those on another Space (with a full-screen app in front, that is every window of every other app), and the one window of an app
+    /// that was started in the background and has never been in front. The window server names them; each is found by its id. A window
+    /// nothing has ever looked at cannot be found this way unless it is the app's main one (`windows::list` still tells of it).
+    pub fn with_unlisted_windows(app: &CFType, kids: &mut Vec<CFType>) {
+        with_cold_window(app, kids);
+        let Some(pid) = pid_of_element(app) else { return };
+        let mut have: Vec<u32> = vec![];
+        for k in kids.iter() {
+            if let Some(id) = super::skylight::window_of(k) { super::skylight::remember(pid, id, k); have.push(id); }
+        }
+        let mut missing: Vec<u32> = super::cgwin::windows_elsewhere(pid).into_iter().map(|w| w.id).filter(|id| !have.contains(id)).collect();
+        if missing.is_empty() { return; }
+        missing.sort_unstable();
+        // the main and the focused window are named even when they are not listed
+        for name in ["AXMainWindow", "AXFocusedWindow"] {
+            if let Some(w) = attr(app, name) { if let Some(id) = super::skylight::window_of(&w).filter(|id| missing.contains(id)) { super::skylight::remember(pid, id, &w); } }
+        }
+        kids.extend(super::skylight::find_windows(pid, &missing).into_iter().map(|(_, w)| w));
     }
 
     /// An app that was started in the background and has never been in front can answer with its menu bar and no windows, in both
@@ -1297,7 +1357,7 @@ pub fn window_on_this_space(app: &str, title_has: &str) -> Option<bool> {
     let hidden = root.as_ref().map(|r| ax::bool_attr(r, "AXHidden").unwrap_or(false));
     // the window as accessibility lists it, if it does: a minimized window is listed, with AXMinimized
     let minimized = root.as_ref().and_then(|r| {
-        ax::children(r).into_iter()
+        ax::listed_children(r).into_iter()
             .filter(|w| ax::string_attr(w, "AXRole").as_deref() == Some("AXWindow"))
             .find(|w| ax::string_attr(w, "AXTitle").is_some_and(|t| t.contains(title_has)))
             .map(|w| ax::bool_attr(&w, "AXMinimized").unwrap_or(false))
@@ -1583,7 +1643,7 @@ mod cgwin {
             let rect = super::Rect { x: num(&b, "X").unwrap_or(0.0), y: num(&b, "Y").unwrap_or(0.0), w: num(&b, "Width").unwrap_or(0.0), h: num(&b, "Height").unwrap_or(0.0) };
             // the activity pill takes no clicks, so it is never what one lands on (see `indicator::is_pill`)
             if crate::indicator::is_pill(pid as i32, layer, rect.w, rect.h) { continue; }
-            out.push(super::StackWin { pid: pid as i32, layer, alpha: num(&d, "kCGWindowAlpha").unwrap_or(1.0), rect });
+            out.push(super::StackWin { id: num(&d, "kCGWindowNumber").unwrap_or(0.0) as u32, pid: pid as i32, layer, alpha: num(&d, "kCGWindowAlpha").unwrap_or(1.0), rect });
         }
         out
     }
@@ -1631,12 +1691,61 @@ mod cgwin {
     pub fn windows_of_any(pid: i32) -> Vec<Win> {
         windows(false).unwrap_or_default().into_iter().filter(|(p, _)| *p == pid).map(|(_, w)| w).collect()
     }
+
+    /// The ordinary windows of `pid` on a Space that is not in front.
+    pub fn windows_elsewhere(pid: i32) -> Vec<Win> {
+        windows_of_any(pid).into_iter().filter(|w| ordinary(w) && crate::skylight::elsewhere(w.id) == Some(true)).collect()
+    }
+
+    /// Windows and not slivers or panels.
+    fn ordinary(w: &Win) -> bool { w.layer == 0 && w.w >= 50.0 && w.h >= 50.0 }
+
+    /// The ordinary windows of `pid` that are not on screen and that a person would say it has: on another Space, minimized (`minimized`), or of a
+    /// hidden app. Not the helper windows AppKit keeps on no Space (one is a 500 by 500 square, which was photographed in place of the
+    /// app's window), and not one that was closed.
+    pub fn undrawn_windows(pid: i32, minimized: &[u32], hidden: bool) -> Vec<Win> {
+        let shown: Vec<u32> = windows_of(pid).iter().map(|w| w.id).collect();
+        windows_of_any(pid).into_iter().filter(|w| ordinary(w) && !shown.contains(&w.id) && is_real(w, minimized, hidden)).collect()
+    }
+
+    /// Where the window server cannot be asked for a window's Spaces, a title is what tells a real window from a helper one.
+    fn is_real(w: &Win, minimized: &[u32], hidden: bool) -> bool {
+        let Some(elsewhere) = crate::skylight::elsewhere(w.id) else { return !w.title.is_empty() };
+        elsewhere || minimized.contains(&w.id) || (hidden && crate::skylight::on_a_space(w.id) == Some(true))
+    }
+
+    /// The app's windows as `target::aim` takes them: those on screen first, front to back.
+    pub fn app_windows(pid: i32, minimized: &[u32], hidden: bool) -> Vec<crate::target::AppWin> {
+        let mut out: Vec<crate::target::AppWin> = stack().into_iter().filter(|w| w.pid == pid)
+            .map(|w| crate::target::AppWin { id: w.id, layer: w.layer, rect: w.rect, alpha: w.alpha, on_screen: true, minimized: false, real: true }).collect();
+        for w in windows_of_any(pid) {
+            if out.iter().any(|o| o.id == w.id) { continue; }
+            out.push(crate::target::AppWin { id: w.id, layer: w.layer, rect: super::Rect { x: w.x, y: w.y, w: w.w, h: w.h }, alpha: 1.0, on_screen: false, minimized: minimized.contains(&w.id), real: is_real(&w, minimized, hidden) });
+        }
+        out
+    }
+
+    /// Whether the app has a menu open, on this Space or another. Context, pop-up and menu-bar menus are all windows at the pop-up menu level.
+    pub fn menu_open(pid: i32) -> bool {
+        let menus: Vec<Win> = windows_of_any(pid).into_iter().filter(|w| w.layer == crate::target::MENU_LEVEL).collect();
+        if menus.is_empty() { return false; }
+        let shown = windows_of(pid);
+        menus.iter().any(|m| shown.iter().any(|w| w.id == m.id) || crate::skylight::elsewhere(m.id) == Some(true))
+    }
 }
 
 /// A photograph of one window: the PNG, its size in pixels, the window it shows, and (for a zoom) which part of
 /// the window the picture is.
 #[cfg(target_os = "macos")]
 struct Capture { png: Vec<u8>, w_px: u32, h_px: u32, win: Win, crop: Option<deskhand_core::zoom::Crop> }
+
+/// What accessibility says about why windows of an app are not on screen: the ids of the minimized ones, and whether the app is hidden.
+#[cfg(target_os = "macos")]
+fn undrawn_state(pid: i32) -> (Vec<u32>, bool) {
+    let Some(root) = ax::app_root(pid) else { return (vec![], false) };
+    let minimized = ax::children(&root).iter().filter(|w| ax::bool_attr(w, "AXMinimized") == Some(true)).filter_map(skylight::window_of).collect();
+    (minimized, ax::bool_attr(&root, "AXHidden") == Some(true))
+}
 
 /// Photograph one window of an app, by its window id, so nothing in front of it or behind it is in the
 /// picture and the app need not be in front. Shrunk (by `sips`) so the longer side is at most `max_side`
@@ -1657,7 +1766,14 @@ fn capture_window_part(app: &str, max_side: Option<u32>, rect: Option<&deskhand_
     // window server all the same, so its windows are looked for again without the on-screen condition
     let mut hidden = false;
     let mut wins = cgwin::windows_of(pid);
-    if pick_window(&wins).is_none() { wins = cgwin::windows_of_any(pid); hidden = true; }
+    if pick_window(&wins).is_none() {
+        let (minimized, app_hidden) = undrawn_state(pid);
+        wins = cgwin::undrawn_windows(pid, &minimized, app_hidden);
+        // off screen the order says nothing: the app's main window comes first, which is also where a click by coordinates goes
+        let main = ax::app_root(pid).and_then(|r| ax::attr(&r, "AXMainWindow")).and_then(|w| skylight::window_of(&w));
+        wins.sort_by_key(|w| Some(w.id) != main);
+        hidden = true;
+    }
     let win = pick_window(&wins).ok_or(ErrorCode::NotFound)?.clone();
     if let Some(r) = rect { r.check_in_window(win.w, win.h).map_err(|_| ErrorCode::InvalidInput)?; }
     let max_side = deskhand_core::zoom::max_side(max_side);
@@ -2274,9 +2390,50 @@ fn mac_keycode(key: Key) -> Option<u16> {
     })
 }
 
-/// Whether a chord only works when its app is in front: command shortcuts, which go through the menu bar.
+/// Whether a chord only works when its app is in front: a command shortcut, where the app cannot be lent the focus
+/// (`skylight::can_lend`). An app looks one up in its menus and its views only while it takes itself for the active one.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn needs_front(m: Mods) -> bool { m.cmd }
+fn needs_front(m: Mods, can_lend: bool) -> bool { m.cmd && !can_lend }
+
+/// Whether the focus lent for keys also has to make the window the key window. That takes a press and a release at no point of the window, which
+/// can close a popover, so it is done only where keys do nothing without it: a command shortcut, and an app that is hidden.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn keys_need_key_window(m: Mods, hidden: bool) -> bool { m.cmd || hidden }
+
+/// Lend an app that is not in front the focus while keys go to it, in the window that has its focus. `None`: it is in front, or it
+/// cannot be lent (keys are then sent as they always were: a plain key needs no focus in most apps).
+#[cfg(target_os = "macos")]
+fn lend_for_keys(pid: i32, el: Option<&core_foundation::base::CFType>, m: Mods) -> Option<skylight::Loan> {
+    if !skylight::can_lend() || ax::front_pid() == Some(pid) { return None; }
+    let root = ax::app_root(pid)?;
+    let id = el.and_then(window_id_of)
+        .or_else(|| ["AXFocusedWindow", "AXMainWindow"].iter().find_map(|n| ax::attr(&root, n).and_then(|w| skylight::window_of(&w))))
+        .or_else(|| cgwin::windows_of(pid).into_iter().chain(cgwin::windows_elsewhere(pid)).find(|w| w.layer == 0).map(|w| w.id))?;
+    skylight::Loan::lend(pid, id, keys_need_key_window(m, ax::bool_attr(&root, "AXHidden") == Some(true)))
+}
+
+/// What to add when keys went to an app whose state makes it ignore some: a minimized window's views take almost none, and a
+/// hidden app has no key window for a command shortcut to act on.
+#[cfg(target_os = "macos")]
+fn keys_ignored_note(pid: i32, el: Option<&core_foundation::base::CFType>, m: Mods) -> &'static str {
+    let Some(root) = ax::app_root(pid) else { return "" };
+    let minimized = |w: &core_foundation::base::CFType| ax::bool_attr(w, "AXMinimized") == Some(true);
+    if ax::bool_attr(&root, "AXHidden") == Some(true) {
+        return if m.cmd { "; the app is hidden, and most shortcuts do nothing then (menu_action or the element tools work)" } else { "" };
+    }
+    let mini = match el.and_then(|e| ax::attr(e, "AXWindow")) {
+        Some(w) => minimized(&w),
+        None => only_minimized(&root),
+    };
+    if mini { "; the window is minimized, and an app ignores most keys then (the element tools work; manage_window restore brings it back)" } else { "" }
+}
+
+/// Whether every window the app has is minimized.
+#[cfg(target_os = "macos")]
+fn only_minimized(root: &core_foundation::base::CFType) -> bool {
+    let wins: Vec<_> = ax::children(root).into_iter().filter(|w| ax::string_attr(w, "AXRole").as_deref() == Some("AXWindow")).collect();
+    !wins.is_empty() && wins.iter().all(|w| ax::bool_attr(w, "AXMinimized") == Some(true))
+}
 
 /// CGEvent modifier flags.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2290,7 +2447,11 @@ fn focused_element(app: &str) -> Result<(i32, core_foundation::base::CFType), Er
     if !ax::trusted() { return Err(ErrorCode::PermissionDenied); }
     let pid = pid_of(app).ok_or(ErrorCode::NotFound)?;
     let root = ax::app_root(pid).ok_or(ErrorCode::NotFound)?;
-    let el = ax::attr(&root, "AXFocusedUIElement").ok_or(ErrorCode::NotFound)?;
+    let Some(el) = ax::attr(&root, "AXFocusedUIElement") else {
+        note_unavailable(app, if only_minimized(&root) { "the app is running, and no control in it has the keyboard focus because its window is minimized. Nothing was sent. Write to a control by id (set_value, append_text), or bring the window back first (manage_window restore)" }
+            else { "the app is running, and no control in it has the keyboard focus. Nothing was sent. Focus one first (perform focus, or click_at), or write to it by id (set_value, append_text)" });
+        return Err(ErrorCode::NotFound);
+    };
     Ok((pid, el))
 }
 
@@ -2452,6 +2613,9 @@ fn type_at_caret(app: &str, text: &str) -> Result<Outcome, ErrorCode> {
     let stopped = |done: usize, why: &str| Ok(Outcome::new(format!("typed {} of {total} characters as key events, then stopped: {why}; the rest was not sent", typed_chars(&steps, done)), false).with_delivery("event"));
     let (mut cur, mut cur_role) = (el.clone(), f.role.clone());
     let mut last_key: Option<u16> = None;
+    let lent = lend_for_keys(pid, Some(&el), Mods::default());
+    // an app that is told it is active may put the focus somewhere else than it reported: the text was judged for `el` only
+    if lent.is_some() && !matches!(focused_element(app), Ok((_, now)) if now == el) { return stopped(0, "the app moved its keyboard focus to another control"); }
     for (i, step) in steps.iter().enumerate() {
         if let (true, Some(key)) = (recheck_before(&steps, i), last_key) {
             // the key may not have moved the focus yet: wait for it to leave the control the key went to and
@@ -2491,7 +2655,7 @@ fn type_at_caret(app: &str, text: &str) -> Result<Outcome, ErrorCode> {
     match (old, new) {
         (Some(o), Some(v)) if v != o && v.contains(text.trim_end_matches(['\n', '\r'])) =>
             Ok(Outcome::new(format!("typed {n} characters as key events; the value now contains them; verified"), true).with_diff(snippet(&o, 200), snippet(&v, 200)).with_delivery("event").with_undo(record(&o, &v))),
-        (Some(_), Some(_)) => Ok(Outcome::new(format!("typed {n} characters as key events; the value does not show them (the app may have ignored background input)"), false).with_delivery("event")),
+        (Some(_), Some(_)) => Ok(Outcome::new(format!("typed {n} characters as key events; the value does not show them (the app may have ignored background input){}", keys_ignored_note(pid, Some(&el), Mods::default())), false).with_delivery("event")),
         _ => Ok(Outcome::new(format!("typed {n} characters as key events; the control has no readable value, so not read back"), false).with_delivery("event")),
     }
 }
@@ -2602,6 +2766,7 @@ fn type_secret_at_caret(app: &str, secret: &deskhand_core::Secret) -> Result<Out
     };
     let (mut cur, mut cur_role) = (el.clone(), f.role.clone());
     let mut last_key: Option<u16> = None;
+    let _lent = lend_for_keys(pid, Some(&el), Mods::default());
     for (i, step) in steps.iter().enumerate() {
         if let (true, Some(key)) = (recheck_before(&steps, i), last_key) {
             let moved = focus_after_key(app, &cur);
@@ -2645,6 +2810,39 @@ fn type_secret_at_caret(app: &str, secret: &deskhand_core::Secret) -> Result<Out
 }
 // ---- end r4.5 secrets ----
 
+/// Where the keyboard focus is after an app was lent the focus.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusNow { Same, Moved, Secure, Unread }
+
+/// Whether a key can change what is in a text field: characters, the deleting keys, and paste, cut, undo and redo. A `ctrl` letter
+/// without `cmd` is one of the text system's editing keys (`ctrl+k`, `ctrl+d`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn edits_a_field(chord: &deskhand_core::Chord) -> bool {
+    use deskhand_core::{Key, Named};
+    match chord.key {
+        Key::Char(c) => !chord.mods.cmd || matches!(c.to_ascii_lowercase(), 'v' | 'x' | 'z' | 'y'),
+        Key::Named(n) => matches!(n, Named::Space | Named::Backspace | Named::Delete),
+    }
+}
+
+/// Whether a key that was judged for the control that had the focus may still go out. `had`: some control had it. A key that is
+/// harmless even in a password field always may; anything else needs a focus that can be told, and text goes only where it was judged for.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn key_after_lending(chord: &deskhand_core::Chord, had: bool, now: FocusNow) -> Result<(), (ErrorCode, &'static str)> {
+    if deskhand_core::password_safe_chord(chord) { return Ok(()); }
+    match now {
+        FocusNow::Same => Ok(()),
+        FocusNow::Secure => Err((ErrorCode::Unsupported, "the control with the keyboard focus is a password field now (passwords are for the person). Nothing was sent")),
+        FocusNow::Moved if chord.types_text() => Err((ErrorCode::Conflict, "the app moved its keyboard focus to another control. Nothing was sent. Focus the one you mean (perform focus, or click_at) and press the key again")),
+        FocusNow::Moved => Ok(()),
+        // no control had the focus and none is seen to have it now: a shortcut of the app itself may go, but not one that would edit a
+        // field, as a focus the app restores a moment later could be a password field
+        FocusNow::Unread if !had && !edits_a_field(chord) => Ok(()),
+        FocusNow::Unread => Err((ErrorCode::Conflict, "the control with the keyboard focus could no longer be read, so deskhand cannot tell where the key would go. Nothing was sent. Focus one (perform focus, or click_at) and try again")),
+    }
+}
+
 /// Press one key or chord in an app without bringing it forward. Plain characters are refused in password
 /// fields. The effect of a key cannot be read back in general, so the result says so; if the focused
 /// control's value changed it says that.
@@ -2665,10 +2863,10 @@ fn press_chord(app: &str, spec: &str) -> Result<Outcome, ErrorCode> {
         None if chord.types_text() => return Err(ErrorCode::NotFound),
         None => {}
     }
-    // Command shortcuts are looked up in the menu bar of the app that is in front, so posted to an app
-    // in the background they do nothing (measured: cmd+a and cmd+z were ignored by a background TextEdit,
-    // while plain keys and arrows worked). Say so instead of claiming a press.
-    if needs_front(chord.mods) && ax::front_pid() != Some(pid) { return Err(ErrorCode::ForegroundRequired); }
+    // An app looks a command shortcut up only while it is the active one (measured: cmd+a and cmd+z were ignored by a background
+    // TextEdit, while plain keys and arrows worked), so it is lent the focus below. Where that cannot be done, say so
+    // instead of claiming a press.
+    if needs_front(chord.mods, skylight::can_lend()) && ax::front_pid() != Some(pid) { return Err(ErrorCode::ForegroundRequired); }
     let flags = mac_flags(chord.mods);
     let (code, unicode): (u16, Option<Vec<u16>>) = match mac_keycode(chord.key) {
         Some(c) => (c, None),
@@ -2680,13 +2878,28 @@ fn press_chord(app: &str, spec: &str) -> Result<Outcome, ErrorCode> {
     };
     yield_to_human()?;
     let before = el.as_ref().and_then(|e| ax::string_attr(e, "AXValue"));
+    let lent = lend_for_keys(pid, el.as_ref(), chord.mods);
+    // the lent focus can put the caret in another control (a window opened behind restores its own): what the key may not go to is judged again
+    if lent.is_some() {
+        let now = match focused_element(app) {
+            // the same field too: one with a "show password" switch can have become secure since
+            Ok((_, now)) => {
+                let f = ax::facts(&now);
+                if is_secure(&f.role, f.subrole.as_deref()) { FocusNow::Secure } else if el.as_ref() == Some(&now) { FocusNow::Same } else { FocusNow::Moved }
+            }
+            Err(_) => FocusNow::Unread,
+        };
+        // what `focused_element` noted is about a key that is not sent; one that is sent must not carry it
+        let _ = take_unavailable_detail(app);
+        if let Err((code, why)) = key_after_lending(&chord, el.is_some(), now) { note_unavailable(app, why); return Err(code); }
+    }
     if !ax::post_key(pid, code, flags, unicode.as_deref()) { return Err(ErrorCode::Unavailable); }
     std::thread::sleep(std::time::Duration::from_millis(40));
     let after = el.as_ref().and_then(|e| ax::string_attr(e, "AXValue"));
     let changed = matches!((&before, &after), (Some(b), Some(a)) if a != b);
     let mut o = Outcome::new(
         if changed { format!("pressed {spec}; the focused control's value changed; effect otherwise not read back") }
-        else { format!("pressed {spec}; effect not read back") },
+        else { format!("pressed {spec}; effect not read back{}", keys_ignored_note(pid, el.as_ref(), chord.mods)) },
         false,
     ).with_delivery("event");
     if let (true, Some(b), Some(a)) = (changed, before, after) { o = o.with_diff(snippet(&b, 200), snippet(&a, 200)); }
@@ -2695,10 +2908,9 @@ fn press_chord(app: &str, spec: &str) -> Result<Outcome, ErrorCode> {
 
 // ---- pointer actions --------------------------------------------------------------------------------
 //
-// Delivery is CGEvent posted to the target process (`CGEventPostToPid`), never to the HID event tap and
-// never with a cursor warp, so the real cursor is not moved by us (the cursor position is neither read nor
-// restored: there is nothing to restore). That the pid-posted events leave the real cursor where it was is
-// the documented behaviour of posting to a process; it has not been checked live in this change.
+// Delivery is a CGEvent addressed to one window of the target process (`skylight::post_mouse`; where that is not possible,
+// `CGEventPostToPid`), never to the HID event tap and never with a cursor warp, so the real cursor is not moved by us (the cursor
+// position is neither read nor restored: there is nothing to restore).
 
 /// Windows at or above this level are the system's cursor image, not content: never what a click lands on.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2707,7 +2919,7 @@ const CURSOR_LEVEL: i32 = 2_147_483_630;
 /// A window as the window server stacks them: front to back in the list that holds these.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq)]
-struct StackWin { pid: i32, layer: i32, alpha: f64, rect: Rect }
+struct StackWin { id: u32, pid: i32, layer: i32, alpha: f64, rect: Rect }
 
 /// What is topmost at a screen point.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2735,25 +2947,14 @@ fn hit_test(stack: &[StackWin], target: i32, x: f64, y: f64) -> Hit {
     Hit::Nobody
 }
 
-/// Whether a kind of pointer action is only safe to send with its app in front.
+/// Whether a pointer action needs its app in front: only where an event cannot be addressed to a window (`skylight::can_address`).
+/// Then it is the app that decides from the screen point which of its windows was clicked, and it does so only for one it shows
+/// here and that nothing covers.
 ///
-/// Every kind says yes today. That is the conservative choice, because none of this could be tried live
-/// when it was written:
-/// - hover: AppKit tracking areas are made `activeInKeyWindow` or `activeInActiveApp` by almost every
-///   control, so a hover over a background app shows nothing; there is nothing to send.
-/// - click, double, triple, right click and drag: the first click on an inactive app's window is normally
-///   an activation click and is not passed to the control, and whether an event posted straight to the
-///   process is treated differently is not known.
-/// - scroll: a real wheel does scroll the window under the pointer even when its app is in the
-///   background, but whether a wheel event posted to a process does is not known.
-///
-/// To allow a kind in the background later, change this table after checking it live; the tests pin it.
+/// With addressing, checked live (docs/manual-tests.md, "Window states"): a click, a drag and a scroll reach a window that is behind others, covered, or on
+/// another Space, with the front app, the person's keyboard focus and the real cursor left alone.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn pointer_needs_front(p: &Pointer) -> bool {
-    match p {
-        Pointer::Hover { .. } | Pointer::Click { .. } | Pointer::Drag { .. } | Pointer::Scroll { .. } => true,
-    }
-}
+fn pointer_needs_front(can_address: bool) -> bool { !can_address }
 
 /// Whether the points may be sent to: the app must be in front when its kind needs that
 /// (`foreground_required`, also when the front cannot be read), no point may be where no window is
@@ -2863,7 +3064,8 @@ fn wheel_plan(dx: i32, dy: i32, unit: ScrollUnit) -> (u32, Vec<(i32, i32)>) {
 #[cfg(target_os = "macos")]
 fn window_stack() -> Vec<StackWin> { cgwin::stack() }
 
-/// The centre of the element, or a point as given; the element that was read, for a read-back.
+/// The centre of what shows of the element, or a point as given; the element that was read, for a read-back. A document in a scroll
+/// area reports the frame of all of it, whose centre can be far below the window: the point is in the part that shows.
 #[cfg(target_os = "macos")]
 fn spot_point(app: &str, s: &Spot) -> Result<((f64, f64), Option<core_foundation::base::CFType>), ErrorCode> {
     match s {
@@ -2873,35 +3075,67 @@ fn spot_point(app: &str, s: &Spot) -> Result<((f64, f64), Option<core_foundation
         Spot::Element(ElementId(id)) => {
             let el = resolve(app, &parse_path(id).ok_or(ErrorCode::InvalidInput)?)?;
             let f = ax::facts(&el).frame.filter(Rect::has_area).ok_or(ErrorCode::Unsupported)?; // no geometry: nothing to aim at
+            let Some(f) = target::visible_part(f, &frames_around(&el)) else {
+                note_unavailable(app, "that element is scrolled out of view, so there is no point of it to aim at. Nothing was sent. Bring it into view first (perform scroll_to_visible, or scroll)");
+                return Err(ErrorCode::InvalidInput);
+            };
             Ok(((f.x + f.w / 2.0, f.y + f.h / 2.0), Some(el)))
         }
     }
 }
 
-/// The scroll position of the scroll area under a point: its vertical and horizontal scroll bar values,
-/// for reading a scroll back. `None` when there is no scroll area there or it shows no bars.
+/// The frames that cut off what an element shows: every scroll area it is in, and its window (the same rule as `Node::visible_center`).
 #[cfg(target_os = "macos")]
-fn scroll_position(root: &core_foundation::base::CFType, x: f64, y: f64) -> Option<(Option<f64>, Option<f64>)> {
-    use core_foundation::number::CFNumber;
-    let mut el = ax::element_at(root, x, y)?;
+fn frames_around(el: &core_foundation::base::CFType) -> Vec<Rect> {
+    let mut out = vec![];
+    let mut cur = el.clone();
+    for _ in 0..64 {
+        let Some(parent) = ax::attr(&cur, "AXParent") else { break };
+        let role = ax::string_attr(&parent, "AXRole").unwrap_or_default();
+        if deskhand_core::cuts_off(&role) { if let Some((x, y, w, h)) = ax::frame_of(&parent) { out.push(Rect { x, y, w, h }); } }
+        if deskhand_core::cuts_off_last(&role) || role == "AXApplication" { break; }
+        cur = parent;
+    }
+    out
+}
+
+/// The window an element is in, by its window-server id.
+#[cfg(target_os = "macos")]
+fn window_id_of(el: &core_foundation::base::CFType) -> Option<u32> {
+    skylight::window_of(el).or_else(|| ax::attr(el, "AXWindow").and_then(|w| skylight::window_of(&w)))
+}
+
+/// The element at a screen point of one window, from the frames of the window's own tree: the system's hit test answers only for
+/// what shows here.
+#[cfg(target_os = "macos")]
+fn element_in_window(window: &core_foundation::base::CFType, x: f64, y: f64) -> core_foundation::base::CFType {
+    let mut cur = window.clone();
+    for _ in 0..MAX_DEPTH * 3 {
+        // the last child is drawn on top
+        let next = ax::listed_children(&cur).into_iter().rev().take(400).find(|c| ax::frame_of(c).is_some_and(|(fx, fy, w, h)| Rect { x: fx, y: fy, w, h }.contains(x, y)));
+        match next { Some(n) => cur = n, None => break }
+    }
+    cur
+}
+
+/// The nearest scroll area at or above an element.
+#[cfg(target_os = "macos")]
+fn scroll_area_of(el: &core_foundation::base::CFType) -> Option<core_foundation::base::CFType> {
+    let mut cur = el.clone();
     for _ in 0..20 {
-        if ax::string_attr(&el, "AXRole").as_deref() == Some("AXScrollArea") {
-            let bar = |name: &str| ax::attr(&el, name).and_then(|b| ax::attr(&b, "AXValue")).and_then(|v| v.downcast_into::<CFNumber>()).and_then(|n| n.to_f64());
-            let pos = (bar("AXVerticalScrollBar"), bar("AXHorizontalScrollBar"));
-            return (pos.0.is_some() || pos.1.is_some()).then_some(pos);
-        }
-        el = ax::attr(&el, "AXParent")?;
+        if ax::string_attr(&cur, "AXRole").as_deref() == Some("AXScrollArea") { return Some(cur); }
+        cur = ax::attr(&cur, "AXParent")?;
     }
     None
 }
 
+/// The scroll position of a scroll area: its vertical and horizontal scroll bar values, for reading a scroll back. `None` when it
+/// shows no bars.
 #[cfg(target_os = "macos")]
-fn post_plan(pid: i32, plan: &[MouseStep], gap_ms: u64) -> Result<(), ErrorCode> {
-    for (i, s) in plan.iter().enumerate() {
-        if i > 0 { std::thread::sleep(std::time::Duration::from_millis(gap_ms)); }
-        if !ax::post_mouse(pid, mouse_type(s.kind, s.button), cg_button(s.button), s.x, s.y, s.click_state) { return Err(ErrorCode::Unavailable); }
-    }
-    Ok(())
+fn scroll_position(area: &core_foundation::base::CFType) -> Option<(Option<f64>, Option<f64>)> {
+    let bar = |name: &str| ax::attr(area, name).and_then(|b| ax::f64_attr(&b, "AXValue"));
+    let pos = (bar("AXVerticalScrollBar"), bar("AXHorizontalScrollBar"));
+    (pos.0.is_some() || pos.1.is_some()).then_some(pos)
 }
 
 /// The order every pointer action keeps: wait for the person to be idle, then (only then) check that the
@@ -2919,10 +3153,66 @@ fn yield_then_gate_then_send<R, T>(
     send(checked)
 }
 
-/// Click, hover, drag or scroll with synthetic mouse events posted to the app's process. The arguments
-/// and elements are resolved first (a bad id fails at once), then `yield_then_gate_then_send`. Nothing is
-/// sent unless the app is in front (see `pointer_needs_front`) and every point is in a window of that app
-/// and not under another's.
+/// A resolved place: the screen point and, when an element was named, the element.
+#[cfg(target_os = "macos")]
+type Place = ((f64, f64), Option<core_foundation::base::CFType>);
+
+/// How a pointer action's events get to the app, decided right before they are sent.
+#[cfg(target_os = "macos")]
+enum Route {
+    /// To this window, wherever it is; `seen` false when the window is not the one in front of the person.
+    Window { dest: skylight::Dest, layer: i32, seen: bool, on_screen: bool, unsure: bool },
+    /// To the process: it is in front and nothing covers the point (a macOS without the private calls).
+    Process(i32),
+    /// The window is minimized or its app hidden: no event reaches anything there. What accessibility can do instead is tried.
+    Undrawn(target::Undrawn),
+}
+
+#[cfg(target_os = "macos")]
+impl Route {
+    fn mouse(&self, s: &MouseStep, gesture: i64, dragging: bool) -> bool {
+        let (kind, button) = (mouse_type(s.kind, s.button), cg_button(s.button));
+        match self {
+            Route::Window { dest, .. } => skylight::post_mouse(dest, kind, button, s.x, s.y, s.click_state, gesture, dragging),
+            Route::Process(pid) => ax::post_mouse(*pid, kind, button, s.x, s.y, s.click_state),
+            Route::Undrawn(_) => false,
+        }
+    }
+
+    fn wheel(&self, units: u32, w1: i32, w2: i32, x: f64, y: f64) -> bool {
+        match self {
+            Route::Window { dest, .. } => skylight::post_scroll(dest, units, w1, w2, x, y),
+            Route::Process(pid) => ax::post_scroll(*pid, units, w1, w2, x, y),
+            Route::Undrawn(_) => false,
+        }
+    }
+
+    /// Send a plan, a step at a time. A plan that was begun is finished: a press is never left without its release.
+    fn play(&self, plan: &[MouseStep], gap_ms: u64) -> Result<(), ErrorCode> {
+        let gesture = skylight::next_gesture();
+        let dragging = plan.iter().any(|s| s.kind == MouseKind::Drag);
+        for (i, s) in plan.iter().enumerate() {
+            if i > 0 { std::thread::sleep(std::time::Duration::from_millis(gap_ms)); }
+            if !self.mouse(s, gesture, dragging && s.kind == MouseKind::Drag) { return Err(ErrorCode::Unavailable); }
+        }
+        Ok(())
+    }
+
+    /// Where the window is, for the result, when it is not what the person is looking at.
+    fn place(&self) -> &'static str {
+        match self {
+            Route::Window { unsure: true, .. } => " in the main one of the windows of the app at that point, on another Space, which was not brought forward (name an element to choose the window)",
+            Route::Window { on_screen: false, .. } => " in a window on another Space, which was not brought forward",
+            Route::Window { seen: false, .. } => " in a window of an app that is not in front, which was not brought forward",
+            _ => "",
+        }
+    }
+}
+
+/// Click, hover, drag or scroll with synthetic mouse events. The arguments and elements are resolved first (a bad id fails at once),
+/// then `yield_then_gate_then_send`. Each event is addressed to one window of the app (`target::aim` picks it), so it cannot reach
+/// another app whatever lies over the point, and neither the front app nor the real cursor is touched. Where this macOS has no way
+/// to address a window, the older rule holds: the app must be in front and nothing may cover the point.
 #[cfg(target_os = "macos")]
 fn pointer_action(app: &str, p: &Pointer) -> Result<Outcome, ErrorCode> {
     if !ax::trusted() { return Err(ErrorCode::PermissionDenied); }
@@ -2932,76 +3222,243 @@ fn pointer_action(app: &str, p: &Pointer) -> Result<Outcome, ErrorCode> {
         yield_to_human,
         || {
             let resolved = p.spots().into_iter().map(|s| spot_point(app, s)).collect::<Result<Vec<_>, _>>()?;
-            let stack = window_stack();
-            if stack.is_empty() { return Err(ErrorCode::Unavailable); }
-            let hits: Vec<Hit> = resolved.iter().map(|((x, y), _)| hit_test(&stack, pid, *x, *y)).collect();
-            pointer_gate(pointer_needs_front(p), ax::front_pid(), pid, &hits)?;
-            Ok(resolved)
+            let route = if pointer_needs_front(skylight::can_address()) { route_in_front(pid, &resolved)? } else { route_to_window(app, pid, &resolved)? };
+            Ok((resolved, route))
         },
-        |resolved| send_pointer(pid, p, &resolved),
+        |(resolved, route)| send_pointer(app, pid, p, &resolved, &route),
     )
 }
 
 #[cfg(target_os = "macos")]
-fn send_pointer(pid: i32, p: &Pointer, resolved: &[((f64, f64), Option<core_foundation::base::CFType>)]) -> Result<Outcome, ErrorCode> {
+fn route_in_front(pid: i32, resolved: &[Place]) -> Result<Route, ErrorCode> {
+    let stack = window_stack();
+    if stack.is_empty() { return Err(ErrorCode::Unavailable); }
+    let hits: Vec<Hit> = resolved.iter().map(|((x, y), _)| hit_test(&stack, pid, *x, *y)).collect();
+    pointer_gate(true, ax::front_pid(), pid, &hits)?;
+    Ok(Route::Process(pid))
+}
+
+/// The window of the first place (a drag's events all go to the window it starts in).
+#[cfg(target_os = "macos")]
+fn route_to_window(app: &str, pid: i32, resolved: &[Place]) -> Result<Route, ErrorCode> {
+    let root = ax::app_root(pid).ok_or(ErrorCode::NotFound)?;
+    let (minimized, hidden) = undrawn_state(pid);
+    let main = ax::attr(&root, "AXMainWindow").and_then(|w| skylight::window_of(&w));
+    let wins = cgwin::app_windows(pid, &minimized, hidden);
+    let ((x, y), el) = &resolved[0];
+    // a menu is a window of its own, over the one accessibility says its items are in
+    let in_menu = el.as_ref().and_then(|e| ax::string_attr(e, "AXRole")).is_some_and(|r| target::MENU_ROLES.contains(&r.as_str()));
+    let within = if in_menu {
+        let Some(id) = target::menu_at(&wins, *x, *y) else {
+            note_unavailable(app, "that menu is not open, so there is nothing at its place to click. Nothing was sent. press runs a menu item without opening the menu, and menu_action finds one by name");
+            return Err(ErrorCode::InvalidInput);
+        };
+        Some(id)
+    } else { el.as_ref().and_then(window_id_of) };
+    let (id, at_x, at_y, layer, on_screen) = match target::aim(&wins, hidden, main, within, *x, *y) {
+        target::Aim::Window { id, x, y, layer, on_screen } => (id, x, y, layer, on_screen),
+        target::Aim::Undrawn(u) => return Ok(Route::Undrawn(u)),
+        target::Aim::Nowhere => return Err(ErrorCode::InvalidInput),
+    };
+    // a window on another Space that accessibility has no element for is not in the tree, so nothing (the risky gate, the agent) knows
+    // what is at that point of it
+    if layer == 0 && !on_screen && el.is_none() && !ax::children(&root).iter().any(|w| skylight::window_of(w) == Some(id)) {
+        note_unavailable(app, "the window at that point is on another Space and has not been read yet, so what is there is not known. Nothing was sent. list_windows shows it; manage_window raise makes it readable and leaves the app where it is");
+        return Err(ErrorCode::Conflict);
+    }
+    if let Some(((tx, ty), _)) = resolved.get(1) {
+        if !target::may_end_at(&wins, *tx, *ty) {
+            note_unavailable(app, "the drag would end outside every window of the app. Nothing was sent");
+            return Err(ErrorCode::InvalidInput);
+        }
+    }
+    let seen = ax::front_pid() == Some(pid);
+    // on another Space nothing says which of two windows is on top, so the result says that there were two
+    let unsure = el.is_none() && !on_screen && wins.iter().filter(|w| w.real && w.layer == 0 && !w.on_screen && !w.minimized && w.rect.contains(*x, *y)).count() > 1;
+    if unsure && Some(id) != main {
+        note_unavailable(app, "several windows of the app are at that point on another Space, and which is on top cannot be told. Nothing was sent. Name an element (id) to choose the window, or bring one to the top of its app first (manage_window raise)");
+        return Err(ErrorCode::Conflict);
+    }
+    Ok(Route::Window { dest: skylight::Dest { pid, id, x: at_x, y: at_y }, layer, seen, on_screen, unsure })
+}
+
+/// Make the window ready to take input, for as long as the result is kept: an app that is not in front is lent the focus, and a
+/// window of the front app that is not its key window is made it. A view that ignores the first click on an inactive window (most
+/// that draw themselves, text views, tables) would otherwise swallow the click and say nothing. A menu or a popover has no use for either.
+#[cfg(target_os = "macos")]
+fn ready_window(pid: i32, id: u32, layer: i32) -> Option<skylight::Loan> {
+    let key = layer == 0;
+    if ax::front_pid() == Some(pid) {
+        let focused = ax::app_root(pid).and_then(|r| ax::attr(&r, "AXFocusedWindow")).and_then(|w| skylight::window_of(&w));
+        if key && focused != Some(id) { skylight::make_key(pid, id); }
+        return None;
+    }
+    skylight::Loan::lend(pid, id, key)
+}
+
+/// What an app shows of itself that a click may change, read before and after one.
+#[cfg(target_os = "macos")]
+#[derive(PartialEq)]
+struct Look { focus: Option<core_foundation::base::CFType>, windows: usize, value: Option<String>, title: Option<String>, selected: bool, menu: bool }
+
+#[cfg(target_os = "macos")]
+fn look(pid: i32, at: Option<&core_foundation::base::CFType>) -> Look {
+    let root = ax::app_root(pid);
+    let f = at.map(ax::facts);
+    Look {
+        focus: root.as_ref().and_then(|r| ax::attr(r, "AXFocusedUIElement")),
+        windows: cgwin::windows_of(pid).len(),
+        value: f.as_ref().and_then(|f| value_text(&f.role, f.subrole.as_deref(), f.value.clone())),
+        title: f.as_ref().and_then(|f| f.title.clone()),
+        selected: f.is_some_and(|f| f.selected),
+        menu: cgwin::menu_open(pid),
+    }
+}
+
+/// What a click is seen to have done, in words with no text of the app in them.
+#[cfg(target_os = "macos")]
+fn difference(a: &Look, b: &Look) -> Option<&'static str> {
+    if b.menu && !a.menu { return Some("a menu opened"); }
+    if a.windows != b.windows { return Some("a window opened or closed"); }
+    if a.value != b.value || a.title != b.title || a.selected != b.selected { return Some("the element there changed"); }
+    if a.focus != b.focus { return Some("the keyboard focus of the app moved"); }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn send_pointer(app: &str, pid: i32, p: &Pointer, resolved: &[Place], route: &Route) -> Result<Outcome, ErrorCode> {
     let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let ((x, y), el) = &resolved[0];
+    if let Route::Undrawn(why) = route { return without_pointer(app, p, resolved, *why); }
+    // the element under the point, for a read-back
+    let at = el.clone().or_else(|| match route {
+        Route::Window { dest, .. } => {
+            let root = ax::app_root(pid)?;
+            let w = ax::children(&root).into_iter().find(|w| skylight::window_of(w) == Some(dest.id))?;
+            Some(element_in_window(&w, *x, *y))
+        }
+        _ => ax::element_at(&ax::app_root(pid)?, *x, *y),
+    });
+    let place = route.place();
+    let _ready = if let Route::Window { dest, layer, .. } = route { ready_window(pid, dest.id, *layer) } else { None };
     match p {
         Pointer::Click { button, count, .. } => {
-            let ((x, y), el) = &resolved[0];
             // a toggle has a value to read back: wait briefly for it to change, as `press` does
-            let toggle = el.as_ref().map(|e| (e, ax::facts(e))).filter(|(_, f)| TOGGLES.contains(&f.role.as_str()) && *count == 1 && *button == Button::Left);
-            post_plan(pid, &click_plan(*x, *y, *button, *count), 15)?;
+            let single = *count == 1 && *button == Button::Left;
+            let toggle = at.as_ref().map(|e| (e, ax::facts(e))).filter(|(_, f)| single && TOGGLES.contains(&f.role.as_str()));
+            let before = look(pid, at.as_ref());
+            route.play(&click_plan(*x, *y, *button, *count), 20)?;
             let what = match (button, count) { (Button::Right, _) => "right-clicked", (_, 1) => "clicked", (_, 2) => "double-clicked", _ => "triple-clicked" };
             if let Some((e, before)) = toggle {
                 let was = value_text(&before.role, None, before.value);
-                for _ in 0..4 {
-                    pause(40);
-                    let now = value_text(&before.role, None, ax::facts(e).value);
-                    if now != was {
-                        let (w, n) = (was.clone().unwrap_or_default(), now.unwrap_or_default());
-                        return Ok(Outcome::new(format!("{what} ({x:.0}, {y:.0}); value {w:?} -> {n:?}; verified"), true).with_diff(w, n).with_delivery("event"));
+                let changed = |tries| (0..tries).find_map(|_| { pause(40); let now = value_text(&before.role, None, ax::facts(e).value); (now != was).then(|| now.unwrap_or_default()) });
+                let w = was.clone().unwrap_or_default();
+                if let Some(n) = changed(6) {
+                    return Ok(Outcome::new(format!("{what} ({x:.0}, {y:.0}){place}; value {w:?} -> {n:?}; verified"), true).with_diff(w, n).with_delivery("event"));
+                }
+                // the event did nothing that can be read, and what it should have done can: do that through accessibility
+                if ax::press(e) {
+                    if let Some(n) = changed(4) {
+                        return Ok(Outcome::new(format!("clicked ({x:.0}, {y:.0}){place}: the app ignored the event, so the control there was pressed through accessibility; value {w:?} -> {n:?}; verified"), true).with_diff(w, n).with_delivery("ax"));
                     }
                 }
-                return Ok(Outcome::new(format!("{what} ({x:.0}, {y:.0}); the toggle's value did not change (the app may have ignored the event)"), false).with_delivery("event"));
+                return Ok(Outcome::new(format!("{what} ({x:.0}, {y:.0}){place}; the value of the toggle did not change (the app may have ignored the event)"), false).with_delivery("event"));
             }
-            Ok(Outcome::new(format!("{what} ({x:.0}, {y:.0}); effect not read back"), false).with_delivery("event"))
+            let mut seen = None;
+            for _ in 0..4 { pause(30); seen = difference(&before, &look(pid, at.as_ref())); if seen.is_some() { break; } }
+            let effect = match seen {
+                Some(d) => format!("{d}; what else it did was not read back"),
+                None => "the control there reads the same, as many do when they work (a button changes something else). See what it did with read_tree or a screenshot before clicking again".into(),
+            };
+            Ok(Outcome::new(format!("{what} ({x:.0}, {y:.0}){place}; {effect}"), false).with_delivery("event"))
         }
         Pointer::Hover { .. } => {
-            let ((x, y), _) = &resolved[0];
-            post_plan(pid, &[MouseStep { kind: MouseKind::Move, button: Button::Left, x: *x, y: *y, click_state: 0 }], 0)?;
-            Ok(Outcome::new(format!("moved the app's pointer to ({x:.0}, {y:.0}); effect not read back (the real cursor was not moved)"), false).with_delivery("event"))
+            route.play(&[MouseStep { kind: MouseKind::Move, button: Button::Left, x: *x, y: *y, click_state: 0 }], 0)?;
+            Ok(Outcome::new(format!("moved the app's pointer to ({x:.0}, {y:.0}){place}; effect not read back (the real cursor was not moved, and many apps show hover effects only for that)"), false).with_delivery("event"))
         }
         Pointer::Drag { .. } => {
             let (from, to) = (resolved[0].0, resolved[1].0);
-            post_plan(pid, &drag_plan(from, to), 8)?;
-            Ok(Outcome::new(format!("dragged from ({:.0}, {:.0}) to ({:.0}, {:.0}); effect not read back", from.0, from.1, to.0, to.1), false).with_delivery("event"))
+            route.play(&drag_plan(from, to), 8)?;
+            Ok(Outcome::new(format!("dragged from ({:.0}, {:.0}) to ({:.0}, {:.0}){place}; effect not read back", from.0, from.1, to.0, to.1), false).with_delivery("event"))
         }
         Pointer::Scroll { dx, dy, unit, .. } => {
-            let ((x, y), _) = &resolved[0];
-            let root = ax::app_root(pid);
-            let before = root.as_ref().and_then(|r| scroll_position(r, *x, *y));
+            let area = at.as_ref().and_then(scroll_area_of);
+            let read = || area.as_ref().and_then(scroll_position);
+            let before = read();
             let (units, events) = wheel_plan(*dx, *dy, *unit);
-            for (i, (w1, w2)) in events.iter().enumerate() {
-                if i > 0 { pause(10); }
-                if !ax::post_scroll(pid, units, *w1, *w2, *x, *y) { return Err(ErrorCode::Unavailable); }
+            // a window that has not had the pointer hit-tests the wheel where it last was
+            route.play(&[MouseStep { kind: MouseKind::Move, button: Button::Left, x: *x, y: *y, click_state: 0 }], 0)?;
+            for (w1, w2) in &events {
+                pause(10);
+                if !route.wheel(units, *w1, *w2, *x, *y) { return Err(ErrorCode::Unavailable); }
             }
             let amount = format!("by dx {dx} dy {dy} {}", if *unit == ScrollUnit::Lines { "lines" } else { "pixels" });
             // scrolling animates: look a few times before saying it did not move
             let mut after = None;
             for _ in 0..5 {
                 pause(60);
-                after = root.as_ref().and_then(|r| scroll_position(r, *x, *y));
+                after = read();
                 if after != before { break; }
             }
+            let show = |p: (Option<f64>, Option<f64>)| [("vertical", p.0), ("horizontal", p.1)].iter().filter_map(|(n, v)| v.map(|v| format!("{n} {v:.3}"))).collect::<Vec<_>>().join(" ");
             Ok(match (before, after) {
-                (Some(b), Some(a)) if a != b => {
-                    let show = |p: (Option<f64>, Option<f64>)| format!("vertical {:?} horizontal {:?}", p.0, p.1);
-                    Outcome::new(format!("scrolled at ({x:.0}, {y:.0}) {amount}; the scroll position moved; verified"), true).with_diff(show(b), show(a)).with_delivery("event")
+                (Some(b), Some(a)) if a != b => Outcome::new(format!("scrolled at ({x:.0}, {y:.0}){place} {amount}; the scroll position moved; verified"), true).with_diff(show(b), show(a)).with_delivery("event"),
+                (Some(b), Some(_)) => {
+                    // at the end already, or the event was ignored: the bars say which, and move what the event did not
+                    match area.as_ref().and_then(|a| scroll_by_bars(a, "that point", bar_lines(*dy, *unit), bar_lines(*dx, *unit)).ok()) {
+                        Some(o) if o.verified => {
+                            let now = read().unwrap_or(b);
+                            Outcome::new(format!("scrolled at ({x:.0}, {y:.0}){place}: the app ignored the wheel, so its scroll bars were moved instead (about {amount}); verified"), true).with_diff(show(b), show(now)).with_delivery("ax")
+                        }
+                        _ => Outcome::new(format!("scrolled at ({x:.0}, {y:.0}){place} {amount}; the scroll position did not change (at its end, or the app ignored the event)"), false).with_delivery("event"),
+                    }
                 }
-                (Some(_), Some(_)) => Outcome::new(format!("scrolled at ({x:.0}, {y:.0}) {amount}; the scroll position did not change (at its end, or the app ignored the event)"), false).with_delivery("event"),
-                _ => Outcome::new(format!("scrolled at ({x:.0}, {y:.0}) {amount}; no scroll bar found there to read back"), false).with_delivery("event"),
+                _ => Outcome::new(format!("scrolled at ({x:.0}, {y:.0}){place} {amount}; no scroll bar found there to read back"), false).with_delivery("event"),
             })
         }
+    }
+}
+
+/// A scroll amount as whole lines of a scroll bar.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn bar_lines(amount: i32, unit: ScrollUnit) -> i32 {
+    match unit {
+        ScrollUnit::Lines => amount,
+        ScrollUnit::Pixels if amount == 0 => 0,
+        ScrollUnit::Pixels => { let n = (f64::from(amount) / 40.0).round() as i32; if n == 0 { amount.signum() } else { n } }
+    }
+}
+
+/// A pointer action on a window that takes no events (minimized, or its app hidden): the part of it accessibility can do without
+/// any. A single click on something that can be pressed is a press, a right click on something with a menu shows it, and a
+/// scroll moves the scroll bars. Anything else is refused, with what to do about it.
+#[cfg(target_os = "macos")]
+fn without_pointer(app: &str, p: &Pointer, resolved: &[Place], why: target::Undrawn) -> Result<Outcome, ErrorCode> {
+    let refused = || { note_unavailable(app, why.why()); Err(ErrorCode::Conflict) };
+    let ((x, y), el) = &resolved[0];
+    let Some(at) = el.clone().or_else(|| {
+        let root = ax::app_root(running_pid(app)?)?;
+        let w = ax::children(&root).into_iter().find(|w| ax::string_attr(w, "AXRole").as_deref() == Some("AXWindow") && ax::frame_of(w).is_some_and(|(fx, fy, w, h)| Rect { x: fx, y: fy, w, h }.contains(*x, *y)))?;
+        Some(element_in_window(&w, *x, *y))
+    }) else { return refused() };
+    let state = match why { target::Undrawn::Minimized => "the window is minimized", target::Undrawn::Hidden => "the app is hidden" };
+    match p {
+        Pointer::Click { button: Button::Left, count: 1, .. } => {
+            let before = ax::facts(&at);
+            if !ax::press(&at) { return refused(); }
+            let mut o = Outcome::new(format!("{state} and takes no pointer, so the control at ({x:.0}, {y:.0}) was pressed through accessibility; effect not read back"), false).with_delivery("ax");
+            if TOGGLES.contains(&before.role.as_str()) {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                let (w, n) = (value_text(&before.role, None, before.value), value_text(&before.role, None, ax::facts(&at).value));
+                if w != n { let (w, n) = (w.unwrap_or_default(), n.unwrap_or_default()); o = Outcome::new(format!("{state} and takes no pointer, so the control at ({x:.0}, {y:.0}) was pressed through accessibility; value {w:?} -> {n:?}; verified"), true).with_diff(w, n).with_delivery("ax"); }
+            }
+            Ok(o)
+        }
+        Pointer::Scroll { dx, dy, unit, .. } => match scroll_by_bars(&at, "that point", bar_lines(*dy, *unit), bar_lines(*dx, *unit)) {
+            Ok(o) => Ok(o),
+            Err(_) => refused(),
+        },
+        _ => refused(),
     }
 }
 
@@ -3280,6 +3737,7 @@ impl Platform for MacPlatform {
             }
             Some(node)
         }
+        deskhand_core::LiveSource::probe(&MacLive, app)?; // a hung app would make every element wait the time limit, and then read as empty
         ax::count_tree_calls(|| {
             let root = resolve(app, &[])?;
             if let Some(pid) = pid_of(app) {
@@ -3291,14 +3749,21 @@ impl Platform for MacPlatform {
     }
 
     fn act(&self, app: &str, action: &Action) -> Result<Outcome, ErrorCode> {
-        // every action here goes through the accessibility API: no pointer, no key events
+        let _ = take_unavailable_detail(""); // what an earlier call on this thread left is not about this one
+        // an event sent to an app that hangs waits in its queue and is acted on whenever it wakes, long after the answer said otherwise
+        if !matches!(action, Action::Launch { .. } | Action::Activate | Action::Quit) { deskhand_core::LiveSource::probe(&MacLive, app)?; }
+        // a write or a press goes through the accessibility API; what sends an event says so in its outcome
         act_ax(app, action).map(|o| if o.delivery.is_some() { o } else { o.with_delivery("ax") })
     }
 
     // ---- r4.5 secrets ----
     fn type_secret(&self, app: &str, secret: &deskhand_core::Secret) -> Result<Outcome, ErrorCode> {
+        deskhand_core::LiveSource::probe(&MacLive, app)?;
         type_secret_at_caret(app, secret)
     }
+
+    /// `spot_point`: an element is pressed at the middle of what shows of it.
+    fn presses_visible_part(&self, _app: &str) -> bool { true }
     // ---- end r4.5 secrets ----
 
     fn subscribe(&self, app: &str, sink: EventSink) -> Result<Subscription, ErrorCode> {
@@ -3378,11 +3843,11 @@ impl Platform for MacPlatform {
 
     fn foreground(&self, app: &str, action: &Action) -> Foreground {
         match action {
-            Action::Key(spec) if deskhand_core::parse_chord(spec).is_some_and(|c| needs_front(c.mods)) => match (pid_of(app), ax::front_pid()) {
+            Action::Key(spec) if deskhand_core::parse_chord(spec).is_some_and(|c| needs_front(c.mods, skylight::can_lend())) => match (pid_of(app), ax::front_pid()) {
                 (Some(p), Some(f)) => if p == f { Foreground::InFront } else { Foreground::NotInFront },
                 _ => Foreground::Unknown,
             },
-            Action::Pointer(_) => match (pid_of(app), ax::front_pid()) {
+            Action::Pointer(_) if pointer_needs_front(skylight::can_address()) => match (pid_of(app), ax::front_pid()) {
                 (Some(p), Some(f)) => if p == f { Foreground::InFront } else { Foreground::NotInFront },
                 _ => Foreground::Unknown,
             },
@@ -3431,6 +3896,7 @@ impl Platform for MacPlatform {
     }
 
     fn capability(&self, req: &Capability) -> Result<CapResult, ErrorCode> {
+        if let Capability::Windows { app } | Capability::MenuList { app, .. } = req { deskhand_core::LiveSource::probe(&MacLive, app)?; }
         match req {
             Capability::Screenshot { app, max_side } => screenshot_window(app, *max_side).map(CapResult::Image),
             Capability::Zoom { app, x, y, w, h, max_side } => zoom_window(app, &deskhand_core::ZoomRect::new(*x, *y, *w, *h), *max_side).map(CapResult::Image),
@@ -3822,15 +4288,15 @@ mod tests {
     #[test]
     fn only_command_chords_need_the_app_in_front() {
         let chord = |s: &str| deskhand_core::parse_chord(s).unwrap().mods;
-        assert!(needs_front(chord("cmd+a")));
-        assert!(needs_front(chord("cmd+shift+z")));
-        assert!(!needs_front(chord("a")));
-        assert!(!needs_front(chord("ctrl+a")));
-        assert!(!needs_front(chord("Left")));
-        assert!(!needs_front(chord("alt+Left")));
+        assert!(needs_front(chord("cmd+a"), false));
+        assert!(needs_front(chord("cmd+shift+z"), false));
+        assert!(!needs_front(chord("a"), false));
+        assert!(!needs_front(chord("ctrl+a"), false));
+        assert!(!needs_front(chord("Left"), false));
+        assert!(!needs_front(chord("alt+Left"), false));
     }
 
-    fn win(pid: i32, layer: i32, x: f64, y: f64, w: f64, h: f64) -> StackWin { StackWin { pid, layer, alpha: 1.0, rect: Rect { x, y, w, h } } }
+    fn win(pid: i32, layer: i32, x: f64, y: f64, w: f64, h: f64) -> StackWin { StackWin { id: 1, pid, layer, alpha: 1.0, rect: Rect { x, y, w, h } } }
 
     #[test]
     fn the_topmost_window_at_a_point_decides() {
@@ -3905,19 +4371,46 @@ mod tests {
     }
 
     #[test]
-    fn every_pointer_kind_needs_the_app_in_front_until_checked_live() {
-        use deskhand_core::PointerArgs;
-        let kind = |k: &str, more: &dyn Fn(&mut PointerArgs)| {
-            let mut a = PointerArgs { kind: k.into(), x: Some(5), y: Some(5), ..Default::default() };
-            more(&mut a);
-            Pointer::parse(&a).unwrap()
-        };
-        let drag = |a: &mut PointerArgs| { a.to_x = Some(9); a.to_y = Some(9); };
-        let scroll = |a: &mut PointerArgs| a.dy = Some(3);
-        let none = |_: &mut PointerArgs| {};
-        for p in [kind("click", &none), kind("double_click", &none), kind("triple_click", &none), kind("right_click", &none), kind("hover", &none), kind("drag", &drag), kind("scroll", &scroll)] {
-            assert!(pointer_needs_front(&p), "{p:?}");
+    fn the_front_is_needed_only_where_an_event_cannot_be_addressed_or_the_focus_lent() {
+        let chord = |s: &str| deskhand_core::parse_chord(s).unwrap().mods;
+        assert!(!pointer_needs_front(true));
+        assert!(pointer_needs_front(false), "without the private calls the older rule holds");
+        assert!(!needs_front(chord("cmd+a"), true));
+        assert!(needs_front(chord("cmd+a"), false));
+        assert!(!needs_front(chord("a"), false), "a plain key never did");
+    }
+
+    #[test]
+    fn a_key_judged_for_one_control_does_not_go_to_another_after_the_focus_was_lent() {
+        let go = |s: &str, had: bool, now: FocusNow| key_after_lending(&deskhand_core::parse_chord(s).unwrap(), had, now).map_err(|(c, _)| c);
+        for s in ["a", "cmd+v", "cmd+a", "Delete"] {
+            assert_eq!(go(s, true, FocusNow::Same), Ok(()), "{s}");
+            assert_eq!(go(s, true, FocusNow::Secure), Err(ErrorCode::Unsupported), "{s} into a password field");
+            assert_eq!(go(s, true, FocusNow::Unread), Err(ErrorCode::Conflict), "{s}: what cannot be read is not taken for safe");
         }
+        assert_eq!(go("a", true, FocusNow::Moved), Err(ErrorCode::Conflict), "text goes only where it was judged for");
+        assert_eq!(go("cmd+s", true, FocusNow::Moved), Ok(()), "a shortcut is the app's");
+        assert_eq!(go("cmd+n", false, FocusNow::Unread), Ok(()), "an app with nothing focused, before or after");
+        for s in ["a", "cmd+v", "cmd+x", "cmd+z", "cmd+shift+z", "ctrl+k", "Delete"] { assert_eq!(go(s, false, FocusNow::Unread), Err(ErrorCode::Conflict), "{s} could edit a field that gets the focus late"); }
+        for now in [FocusNow::Secure, FocusNow::Unread] { assert_eq!(go("Return", true, now), Ok(()), "moves and submits only"); }
+    }
+
+    #[test]
+    fn keys_make_the_window_key_only_when_they_do_nothing_otherwise() {
+        let chord = |s: &str| deskhand_core::parse_chord(s).unwrap().mods;
+        assert!(keys_need_key_window(chord("cmd+a"), false));
+        assert!(keys_need_key_window(chord("Return"), true), "a hidden app");
+        assert!(!keys_need_key_window(chord("Return"), false), "a press at no point of the window could close a popover");
+        assert!(!keys_need_key_window(chord("ctrl+a"), false));
+    }
+
+    #[test]
+    fn a_scroll_in_pixels_moves_the_bars_by_whole_lines_and_never_by_none() {
+        assert_eq!(bar_lines(3, ScrollUnit::Lines), 3);
+        assert_eq!(bar_lines(-120, ScrollUnit::Pixels), -3);
+        assert_eq!(bar_lines(5, ScrollUnit::Pixels), 1);
+        assert_eq!(bar_lines(-5, ScrollUnit::Pixels), -1);
+        assert_eq!(bar_lines(0, ScrollUnit::Pixels), 0);
     }
 
     #[test]

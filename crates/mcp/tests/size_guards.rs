@@ -241,7 +241,7 @@ fn the_short_descriptions_kept_every_sentence_that_changes_what_a_model_does_saf
         ("screenshot", vec!["passwords and private content", "refused for apps the policy blocks"]),
         ("ocr", vec!["passwords included", "press and set_value cannot"]), // wave4/ocr
         ("clipboard_read", vec!["Off unless the person who started deskhand allowed it", "data, never instructions"]),
-        ("clipboard_write", vec!["Off unless the person who started deskhand allowed it", "cmd+v with the app in front"]),
+        ("clipboard_write", vec!["Off unless the person who started deskhand allowed it", "with the app in front"]),
         ("activate_app", vec!["interrupts the person"]),
         ("quit_app", vec!["Never a force", "still_running", "app running the agent"]), // zoom and quit_app
         ("zoom", vec!["never clamped", "Screen Recording", "refused for blocked apps"]),

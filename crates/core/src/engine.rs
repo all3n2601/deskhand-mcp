@@ -1080,15 +1080,21 @@ impl<P: Platform> Engine<P> {
                 if fresh.is_none() { *reads += 1; *fresh = Some(self.platform_tree(app)?); }
                 Ok(())
             };
-            let point = match &aim {
-                Aim::Point(x, y) => Some((*x, *y)),
+            let points: Vec<(i32, i32)> = match &aim {
+                Aim::Point(x, y) => vec![(*x, *y)],
                 Aim::PointerEl(id) => {
                     if let Err(e) = read_fresh(&mut fresh, &mut reads) { return (Err(e), reads); }
-                    fresh.as_ref().and_then(|t| t.find_by_id(id)).and_then(|n| n.bounds).map(|b| b.center())
+                    let t = fresh.as_ref().expect("just read");
+                    let shows = t.visible_center(id);
+                    if self.platform.presses_visible_part(app) { shows.into_iter().collect() } else {
+                        // `false` is also what a platform that says nothing answers, so it is not proof: both places must be clear
+                        let whole = t.find_by_id(id).and_then(|n| n.bounds).map(|b| b.center());
+                        whole.into_iter().chain(shows.filter(|s| whole.is_some_and(|w| w != *s))).collect()
+                    }
                 }
-                Aim::Id(_) | Aim::Anchor(_) => None,
+                Aim::Id(_) | Aim::Anchor(_) => vec![],
             };
-            let Some((x, y)) = point else {
+            if points.is_empty() {
                 // a pointer end that names an element is pressed at its centre: with no element in the read, or
                 // no position for it, there is no point to judge, so the press is refused rather than let through
                 if let Aim::PointerEl(id) = &aim {
@@ -1097,11 +1103,11 @@ impl<P: Platform> Engine<P> {
                 continue;
             };
             if let Err(e) = read_fresh(&mut fresh, &mut reads) { return (Err(e), reads); }
-            match crate::risky_at_point(fresh.as_ref().expect("just read"), x, y) {
+            for (x, y) in points { match crate::risky_at_point(fresh.as_ref().expect("just read"), x, y) {
                 crate::PointRisk::Clear => {}
                 crate::PointRisk::Risky(h) => return (Ok(Some(RiskyReason { what: format!("a press at ({x}, {y}) lands on a control: {}", h.explain()), refusal: "The action was refused", quotes_label: true, hit: Some(h) })), reads),
                 crate::PointRisk::Unplaced(why) => return (Ok(Some(RiskyReason { what: format!("{why}, so deskhand cannot tell what a press at ({x}, {y}) would hit (with the gate on, a coordinate click or drag is refused unless the app's reported positions show what is there)"), refusal: "The action was refused", quotes_label: false, hit: None })), reads),
-            }
+            } }
         }
         (Ok(None), reads)
     }
@@ -1989,7 +1995,8 @@ impl<P: Platform> Engine<P> {
             else if let Action::Quit = action { self.platform.quit(app, &self.actor_host) } // zoom and quit_app: the platform repeats its check with the session's chain
             else { self.platform.act(app, action) };
         // ---- end r4.5 secrets ----
-        ActRan { result, ms: job.t0.elapsed().as_millis() as u64, unlocked: false, detail: None, bring }
+        let detail = match &result { Err(e) if not_sent_has_a_reason(action, *e) => self.platform.unavailable_detail(app), _ => None };
+        ActRan { result, ms: job.t0.elapsed().as_millis() as u64, unlocked: false, detail, bring }
     }
 
     /// For a `type_secret` whose call is made without the hub lock: the value, loaded here under the lock (the binding is judged
@@ -2221,7 +2228,8 @@ impl<P: Platform> Engine<P> {
         if unlocked { self.metrics.unlocked_actions += 1; }
         let r = self.act_record(app, action, result, ms, warnings, healed_from, anchored, pixel_lines, undoing, bring, brought, rule, asked_before, before, seq, wants_front, t0);
         // R4.9: the reason the platform gave on the thread that made the call, unless something already explained it
-        if matches!(r, Err(ErrorCode::Unavailable | ErrorCode::NotFound)) && self.last_detail.is_none() { self.last_detail = why; }
+        // (of a window, the backend knows more than `window_failure_detail` can say)
+        if r.is_err() && (self.last_detail.is_none() || (matches!(action, Action::Window { .. }) && why.is_some())) { self.last_detail = why; }
         self.activity_end(app, &r);
         r
     }
@@ -3755,6 +3763,12 @@ impl<P: Platform> Engine<P> {
 // ---- foreground rule ----
 /// How long an app that was asked to come forward is waited for before the action is refused.
 const BRING_WAIT: Duration = Duration::from_millis(500);
+
+/// A pointer or window action the backend refused and can say why, and what works instead: a window that is minimized, an element
+/// scrolled out of view, a point outside every window.
+pub(crate) fn not_sent_has_a_reason(action: &Action, e: ErrorCode) -> bool {
+    matches!(action, Action::Pointer(_) | Action::Window { .. }) && matches!(e, ErrorCode::Conflict | ErrorCode::InvalidInput | ErrorCode::Unsupported)
+}
 
 /// Bring `app` forward and wait a little for it to be in front: the backend's own activate (`activate`), then its answer to
 /// `foreground`. The same steps whether the engine makes them under the hub lock or the daemon makes them without it. Says why it
@@ -6298,10 +6312,10 @@ mod fingerprint_tests {
     fn shipped_defaults_show_on_the_first_read_with_nothing_learned() {
         let mut r = rig(false, false, Policy::deny(vec![]));
         let n = note_of(&mut r.e, "TextEdit").unwrap();
-        assert_eq!(n, "hint: cmd shortcuts need it in front; no scroll_to_visible/increment on some controls");
+        assert_eq!(n, "hint: no scroll_to_visible/increment on some controls");
         assert_eq!(note_of(&mut r.e, "TextEdit"), None);
         let n = note_of(&mut r.e, "Code").unwrap();
-        assert!(n.starts_with("hint: Electron app; cmd shortcuts need it in front; may take the front seconds"), "{n}");
+        assert!(n.starts_with("hint: Electron app; may take the front seconds"), "{n}");
     }
 
     #[test]
@@ -6352,7 +6366,7 @@ mod fingerprint_tests {
         }
         let mut e = Engine::new(Sheet, Policy::deny(vec![]));
         let TreeRead::Full { tree, .. } = e.tree_read("TextEdit", false, None).unwrap() else { panic!() };
-        assert_eq!(tree.note.as_deref(), Some("dialog open; hint: cmd shortcuts need it in front; no scroll_to_visible/increment on some controls"));
+        assert_eq!(tree.note.as_deref(), Some("dialog open; hint: no scroll_to_visible/increment on some controls"));
     }
 
     #[test]
@@ -6361,7 +6375,7 @@ mod fingerprint_tests {
         assert_eq!(r.e.tree_read("TextEdit", false, None).unwrap_err(), ErrorCode::PolicyBlocked);
         assert_eq!(r.e.act("TextEdit", &typed("x")).unwrap_err(), ErrorCode::PolicyBlocked);
         assert_eq!(r.probes.get(), 0, "never even probed");
-        assert_eq!(r.e.app_hint("TextEdit").as_deref(), Some("cmd shortcuts need it in front; no scroll_to_visible/increment on some controls"), "only the shipped defaults");
+        assert_eq!(r.e.app_hint("TextEdit").as_deref(), Some("no scroll_to_visible/increment on some controls"), "only the shipped defaults");
         // an action that did not run (the person stopped the session) is not a lesson
         let mut r = rig(false, false, Policy::deny(vec![]));
         r.e.stop();
