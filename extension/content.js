@@ -263,10 +263,13 @@
 
   function roleOf(el) {
     const explicit = clean(el.getAttribute("role")).split(" ")[0];
-    if (explicit && ARIA_ROLES[explicit]) return ARIA_ROLES[explicit];
-    if (isEditable(el)) return "AXTextArea";
+    const aria = explicit ? ARIA_ROLES[explicit] : undefined;
+    // what a person writes in is a field, whatever container its role says it is: a container's text is read out line by line, a
+    // field's only where it is no secret
+    if (isEditable(el) && (!aria || UNKEYED.has(aria))) return "AXTextArea";
+    if (aria) return aria;
     // a group the page named says what the controls in it are for ("Cover letter": Attach), to the reader and to the daemon, which tells
-    // look-alikes apart by what they are in (after the line above: what a person writes in is a field, never a container read through)
+    // look-alikes apart by what they are in
     if ((explicit === "group" || explicit === "radiogroup") && (clean(el.getAttribute("aria-label")) || clean(el.getAttribute("aria-labelledby")))) return "AXGroup";
     const f = TAG_ROLES[el.tagName];
     return f ? f(el) : null;
@@ -303,7 +306,7 @@
     if (el.tagName === "INPUT" && ["button", "submit", "reset"].includes((el.getAttribute("type") || "").toLowerCase()) && clean(el.value)) {
       return cut(clean(el.value));
     }
-    const isTextRole = ["BUTTON", "A", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL"].includes(el.tagName) || el.hasAttribute("role");
+    const isTextRole = ["BUTTON", "A", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL"].includes(el.tagName) || (el.hasAttribute("role") && !isEditable(el)); // (what is written in a field is its value, not its name)
     if (isTextRole) {
       const txt = clean(visibleText(el));
       if (txt) return cut(txt);
@@ -440,7 +443,7 @@
     }
     if (el.nodeType === Node.ELEMENT_NODE && isFrame(el)) return isHidden(el) ? [] : frameNode(el, depth, budget);
     if (el.nodeType !== Node.ELEMENT_NODE || SKIP.has(el.tagName) || isHidden(el)) return [];
-    if (dropMarked.has(el) || openOption(el)) { budget.left--; return [{ role: "AXMenuItem", title: dropLabel(el), children: [], el }]; } // an option of a dropdown browser_select_option opened
+    if ((dropMarked.has(el) && !isEditable(el)) || openOption(el)) { budget.left--; return [{ role: "AXMenuItem", title: dropLabel(el), children: [], el }]; } // an option of a dropdown browser_select_option opened
     const role = roleOf(el);
     if (role && LEAF_ROLES.has(role)) {
       budget.left--;

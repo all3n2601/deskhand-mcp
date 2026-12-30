@@ -425,3 +425,34 @@ fn a_label_the_filter_does_not_find_as_typed_is_tried_by_its_beginning_but_must_
     assert_eq!((r.w.borrow().value.as_str(), r.w.borrow().filter.as_str(), r.w.borrow().open), ("Select...", "", false), "nothing chosen, nothing left typed or open");
     assert!(pressed_options(&r).is_empty());
 }
+
+/// A page that swaps its dropdown for another button right after it was asked about it, before the outline is read.
+struct Swaps { asked: RefCell<u32>, pressed: Rc<RefCell<Vec<String>>> }
+impl Platform for Swaps {
+    fn tree(&self, app: &str) -> Result<Node, ErrorCode> {
+        let there = if *self.asked.borrow() < 2 { Node::new("", "AXPopUpButton").with_title("State").with_key("s.1#state") } else { Node::new("", "AXButton").with_title("Withdraw application").with_key("s.2") };
+        let mut t = Node::new("", "AXApplication").with_title(app).with_children(vec![Node::new("", "AXWebArea").with_title("Apply").with_children(vec![there])]);
+        t.assign_ids();
+        Ok(t)
+    }
+    fn act(&self, app: &str, a: &Action) -> Result<Outcome, ErrorCode> {
+        if let Action::Click(ElementId(id)) = a { self.pressed.borrow_mut().push(self.tree(app)?.find_by_id(id).map(|n| n.title.clone()).unwrap_or_default()); }
+        Ok(Outcome::new("did it", false))
+    }
+    fn capability(&self, _: &Capability) -> Result<CapResult, ErrorCode> {
+        *self.asked.borrow_mut() += 1;
+        let s = DropdownState { kind: "custom".into(), key: Some("s.1#state".into()), control: Some("0.0".into()), value: Some("Select...".into()), ..Default::default() };
+        Ok(CapResult::Text { text: serde_json::to_string(&s).unwrap() })
+    }
+}
+
+#[test]
+fn a_control_that_went_away_while_it_was_looked_at_is_not_pressed_at_its_old_place() {
+    let pressed = Rc::new(RefCell::new(vec![]));
+    let mut b = Local(Engine::new(Swaps { asked: RefCell::new(0), pressed: pressed.clone() }, Policy::deny(vec![])));
+    let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_select_option", "arguments": {"app": "Chrome", "id": "0.0", "option": "Ohio"}}});
+    let v: Value = serde_json::from_str(&handle(&mut b, &req.to_string()).unwrap()).unwrap();
+    let t = v["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(v["result"]["isError"].as_bool().unwrap() && t.starts_with("error: not_found"), "{t}");
+    assert!(pressed.borrow().is_empty(), "pressed {:?}", pressed.borrow());
+}

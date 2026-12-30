@@ -2087,6 +2087,16 @@ const hellos = (b) => b.sent.filter((m) => m.type === "hello");
   check("#73: a page event on a port that has closed does not throw", !threw);
 }
 {
+  // the page agent of a background tab waits by the worker's clock (its page's timers are slowed): only a page agent of a tab, and never long
+  const b = makeBrowser();
+  const nap = (sender, ms) => new Promise((r) => { let kept = false; const t = Date.now(); for (const f of b.runtimeListeners) kept = f({ type: "deskhand-sleep", ms }, sender, (x) => r({ x, took: Date.now() - t })) === true || kept; if (!kept) r({ x: undefined }); });
+  const woke = await nap({ id: "fakeextid", tab: { id: 1 } }, 60);
+  check("a page agent's wait is answered", woke.x === true, JSON.stringify(woke));
+  const long = await nap({ id: "fakeextid", tab: { id: 1 } }, 3_600_000);
+  check("a wait is a second at most", long.x === true && long.took < 1500, JSON.stringify(long));
+  check("another extension's or an extension page's wait is not answered", (await nap({ id: "other", tab: { id: 1 } }, 1)).x === undefined && (await nap({ id: "fakeextid" }, 1)).x === undefined);
+}
+{
   // released is forgotten when the daemon goes away (a new session starts with nothing let go)
   const b = makeBrowser();
   const options = { id: "fakeextid", url: "chrome-extension://fakeextid/options.html" };

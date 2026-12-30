@@ -366,6 +366,11 @@ const g = await snap();
 const group = g.find((x) => x.role === "AXGroup" && x.title === "Cover letter");
 check("a named group holds its controls", group?.children.some((x) => x.role === "AXButton" && x.title === "Attach"), JSON.stringify(group));
 check("an editable element that calls itself a group is a field: its text is not read as the page's words", !g.some((x) => x.role === "AXGroup" && x.title === "Passcode") && !JSON.stringify(g).includes("my secret words"));
+for (const role of ["region", "form", "dialog", "list", "table", "heading", "option", "textbox"]) {
+  await put(`<div role="${role}" aria-label="Passcode" contenteditable="true">my secret words</div><div role="${role}" contenteditable="true">my secret words</div>`);
+  const seen = (await snap()).filter((x) => x.title === "Passcode" || x.title?.includes("secret words"));
+  check(`an editable element with the role ${role} is one field, its words never a name or read through`, seen.length === 1 && ["AXTextArea", "AXTextField"].includes(seen[0].role) && !JSON.stringify(seen).includes("my secret words"), JSON.stringify(seen));
+}
 
 // ---- the button beside a file input ----
 const token = "0123456789abcdef-0123456789abcdef";
