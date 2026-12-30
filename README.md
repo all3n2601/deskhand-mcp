@@ -89,7 +89,7 @@ Copy the binary somewhere stable, for example `~/bin/deskhand`, and use that pat
 | **Verified, not hopeful** | A write sets the value through accessibility and reads it back. If the app ignored it, the answer says so. If the UI moved between your read and your action, the engine re-finds the element you meant (same role, title and ancestors) or refuses; it never acts on whatever now sits at the old id. |
 | **You hold the controls** | Allow and deny lists for apps and sites, per-action approvals a person grants, a risky-label gate (Send, Delete, Buy...), budgets, a taint guard against prompt injection from the app's own text, and pressing Escape twice halts every action. The policy is set by whoever starts deskhand, never by the model. See [docs/trust.md](docs/trust.md). |
 | **A record you can check** | Every call goes into an append-only, hash-chained audit log (`deskhand audit --verify`). Typed text is logged by length only. Any run can be recorded, replayed and viewed as one HTML file. |
-| **Stays out of your way** | Actions by element id work on an app in the background, and the engine counts and reports any focus an action steals ([docs/focus.md](docs/focus.md)). Pointer actions need the app in front (see [Limits](#limits)). |
+| **Stays out of your way** | Actions by element id work on an app in the background, and the engine counts and reports any focus an action steals ([docs/focus.md](docs/focus.md)). On macOS clicks, drags, scrolls and `cmd` shortcuts reach a window that is behind others or on another Space too, with the front app and your cursor left alone. |
 | **Small and fast** | About 5 ms to start, a 7 MB binary, and one tool list of about 51 KB for 60 tools (see [Numbers](#numbers)). |
 
 ## How it works
@@ -116,7 +116,7 @@ The policy is set by whoever starts deskhand, from flags, a policy file, or both
 | `--max-actions-per-minute N` | budgets for actions, bytes read and focus steals |
 | `--taint-guard enforce` | refuse an action steered by text that came from the app |
 | `--clipboard read\|write\|both` | the clipboard is **off** unless you turn it on |
-| `--foreground block\|ask\|allow` | what to do when a pointer action needs an app that is not in front |
+| `--foreground block\|ask\|allow` | what to do when a pointer action needs an app that is not in front (Windows and Linux; on macOS it does not) |
 | `--daemon` | go through a running `deskhand daemon`: sessions, leases and the audit log |
 
 ```json
@@ -153,7 +153,7 @@ deskhand audit --verify                   # check the hash chain of the audit lo
 | Read | `list_apps`, `read_tree` (`query`, `since` deltas, closed menus collapsed, OCR for apps with no tree), `find`, `read_text`, `element_at`, `ocr`, `list_windows`, `menu_list`, `watch_events`, `wait_for` |
 | Act by element | `press`, `set_value`, `append_text`, `type_text`, `type_secret`, `press_key`, `perform`, `scroll`, `menu_action`, `undo`, `run_steps` |
 | Apps and windows | `launch_app`, `activate_app`, `quit_app`, `manage_window`, `open_resource` |
-| Pointer (app in front, or `--foreground`) | `click_at`, `hover`, `drag`, `scroll` |
+| Pointer (in the background on macOS; elsewhere app in front, or `--foreground`) | `click_at`, `hover`, `drag`, `scroll` |
 | Pictures and displays | `screenshot`, `zoom`, `ocr`, `list_displays` (macOS) |
 | Pickers and media | `file_picker_state`, `file_picker_choose` (macOS), `get_media_state`, `media_control` |
 | Clipboard (off unless you turn it on) | `clipboard_read`, `clipboard_write` |
@@ -229,7 +229,7 @@ A short version; the full tables, with where deskhand is ahead and where it is b
 | Human approval | yes | yes | no built-in dialog | consent countdown | no |
 | Secrets the model never sees | yes | yes (you type it) | not found in docs | not found in docs | a secrets file (not a boundary) |
 | Verifiable audit log | hash-chained, exportable | call recording | activity events | none by default | session save |
-| Background pointer input | no (app must be in front by default) | yes on macOS | where supported | partly | not applicable |
+| Background pointer input | yes on macOS | yes on macOS | where supported | partly | not applicable |
 
 deskhand is the smaller and the more controllable one; the others are further along in reach and maturity. Read the page before choosing.
 
@@ -249,7 +249,7 @@ One machine (Apple silicon, macOS 27). Munim Computer Use 0.20.1 was measured on
 
 ## Limits
 
-- **Pointer tools need the app in front.** `click_at`, `hover`, `drag` and pointer `scroll` return `foreground_required` unless the app is frontmost and nothing covers the point. This is deliberate (decision D1 in [docs/roadmap.md](docs/roadmap.md): no private macOS APIs). `--foreground allow` (or `ask`, with a person's approval) brings the app forward for that one action and hands the front back; it never moves your real pointer and never overrides the stop key, budgets, the risky gate or the app lists. It cannot deliver a click to an app that stays in the background. Everything addressed by element id works in the background, and `cmd` shortcuts need the app in front too (or `--foreground`); `menu_action` is the background route. See [Foreground actions and the pointer](docs/focus.md#foreground-actions-and-the-pointer).
+- **Pointer tools in the background are macOS only, and use private calls.** `click_at`, `drag`, pointer `scroll` and `cmd` shortcuts reach a window that is behind others, covered, or on another Space without bringing it forward or moving your pointer. A minimized window or a hidden app takes no pointer: deskhand uses accessibility there or says why not. `hover` seldom shows a hover effect, and an app is free to ignore any of it, which the result then says. Apple can change the private calls; without them (or with `DESKHAND_PRIVATE_API=off`), and always on Windows and Linux, a pointer action returns `foreground_required` unless the app is in front and nothing covers the point, and `--foreground allow` (or `ask`, with your approval) brings it forward for that one action and hands the front back. See [Foreground actions and the pointer](docs/focus.md#foreground-actions-and-the-pointer).
 - **Not yet checked live:** the foreground bring-forward and hand-back and the pointer overlay are tested against the fake platform, not against real apps ([docs/manual-tests.md](docs/manual-tests.md)).
 - **No Linux or Windows download.** Only macOS has a signed release; the others are built from source.
 - **Not measured:** task success with a model in the loop, a real tokenizer, apps other than Finder, TextEdit and Calculator, Windows and Linux timings, and the browser tools against a real signed-in browser.

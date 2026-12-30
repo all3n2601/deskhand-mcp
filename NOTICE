@@ -18,4 +18,12 @@ Related projects (compared with or interoperated with, not code):
   its tool names are mentioned, in docs/migrating-from-deskhand-mcp.md; no
   code is shared.
 
+Techniques learned from other projects (no code copied):
+
+- cua-driver, part of Cua, https://github.com/trycua/cua, MIT: mouse events
+  addressed to a window of a background app on macOS (the event fields and the
+  window-local point), and reaching accessibility windows on another Space.
+- yabai, https://github.com/koekeishiya/yabai, MIT, by Asmund Vikane: the
+  window-server records that focus a window and make it the key window.
+
 Every line of Rust in this repository was written for deskhand.

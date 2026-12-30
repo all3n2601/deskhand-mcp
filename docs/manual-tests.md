@@ -963,3 +963,54 @@ The four runs above were each done twice: once on `da3ba96` and once on the fina
 - `deskhand browser install --browser firefox` always writes the registry value on Windows, even with `--dir` (there is no flag to skip it), which is why the test parks the key at once and arms it later.
 
 Cleanup done: the downloaded installers and extracted copies stay in the scratch folder (outside the repos) for later runs; nothing was installed; no scheduled task, service or file association was made.
+
+## Window states on macOS, 30 December 2026
+
+Every native tool against a window in every state a person leaves one in. macOS 27.3.1, one display (1512x982), the person away. **Fixture only:** a throwaway AppKit app (`crates/platform-macos/tests/fixture/Fixture.swift`: buttons, checkbox, text field, long text area, canvas, pop-up, sheet) that writes a line for every event that reaches it, so a cell below is what the app received and not what the tool said. A second copy of it was the cover. Nothing of the person's was read or acted on.
+
+Before is `6a313be` (0.13.6), after is this change. `ok` = arrived and took effect; `refused` = nothing sent, with the reason; `wrong` = answered with another window's picture; `none` = sent, no effect.
+
+| Tool | Behind another app | Covered whole | Another Space | Full screen, another app in front | In front | Minimized | App hidden |
+|---|---|---|---|---|---|---|---|
+| `list_windows`, `read_tree` | ok, ok | ok, ok | ok (1), ok | ok, ok | ok, ok | ok, ok | ok, ok |
+| `press`, `set_value` | ok, ok | ok, ok | ok (1), ok | ok, ok | ok, ok | ok, ok | ok, ok |
+| `type_text`, `press_key` (plain key) | ok, ok | ok, ok | ok, ok | ok, ok | ok, ok | refused, refused (2) | ok, ok |
+| `press_key` `cmd+a` | refused, **ok** | refused, **ok** | refused, **ok** | refused, **ok** | ok, ok | refused, none (3) | refused, none (3) |
+| `click_at` an element | refused, **ok** | refused, **ok** | refused, **ok** | refused, **ok** | refused (4), **ok** | refused, **ok** (5) | refused, **ok** (5) |
+| `click_at` a point; double; right; `drag` | refused, **ok** | refused, **ok** | refused, **ok** | refused, **ok** | refused (4), **ok** | refused, refused (6) | refused, refused (6) |
+| `scroll` at a point | refused, **ok** | refused, **ok** | refused, **ok** | refused, **ok** | refused (4), **ok** | refused, **ok** (5) | refused, **ok** (5) |
+| `scroll` an element by lines | ok, ok | ok, ok | ok, ok | ok, ok | ok, ok | ok, ok | ok, ok |
+| `hover` | refused, none (7) | refused, none (7) | refused, none (7) | refused, none (7) | refused (4), none (7) | refused, refused | refused, refused |
+| `screenshot`, `zoom`, `ocr` | ok, ok | ok, ok | wrong, **ok** | ok, ok | ok, ok | wrong, **ok** | wrong, **ok** |
+
+Each cell is before, after. In every cell, before and after, the front app and the cursor were the same afterwards, and the cover received nothing. The covered column was also run after the change with controls that ignore the first click on an inactive window: the same results.
+
+1. Before, only for a window that accessibility already knew (this fixture's one main window). An app whose windows were opened on another Space had none in `list_windows`.
+2. Keys go to a key window, and an app with only minimized windows has none. The answer says so; `set_value` and `append_text` work.
+3. The chord is delivered and the app does nothing with it. The answer says it may have been ignored.
+4. A full-screen overlay window of the Screenshot app was open on this Mac, and counted as covering every point. On a Mac without one, the old build clicks a window that is in front.
+5. Through accessibility (a press, the scroll bars), which the answer says.
+6. `conflict`: such a window takes no mouse events. The old Swift engine moved it to a virtual display for this; that was not brought back.
+7. The event is posted, but AppKit hover is drawn from tracking areas, which follow the real cursor. It worked only in a full-screen window in front.
+
+| While the task runs | Before | After |
+|---|---|---|
+| App hung (`SIGSTOP`): click, key, scroll, press, read, list | `press` and `read_tree` 18 s, `list_windows` 8 s and "no windows" | `unavailable` in about 2 s each; nothing arrives when it wakes, and it works again then |
+| Window moved or resized between read and act, click by id | refused | ok; a point from before the move that is now outside is refused |
+| Sheet open, click its button | refused | ok |
+| Pop-up menu opened by click, item clicked by id (also on another Space) | refused | ok |
+| Window closed | refused; `list_windows` says none | the same |
+| Window reopened; app quit; app started again | refused; refused; refused | ok; refused; ok |
+| Three windows, click by id in each; a point where they overlap | refused | ok; the topmost gets it |
+| Window flipped front and back while six clicks run | refused | six of six arrive |
+| App that comes forward when it is pressed | not run | the front stays with, or goes back to, the person's app |
+
+**Chromium** (Chrome for Testing 146 with a throwaway profile, page events logged): click, right, double, drag and scroll arrive in the background. On another Space all but the wheel do; that scroll is reported as not verified.
+
+**How to run it again:** `cargo test -p deskhand-platform-macos --test window_states -- --ignored --test-threads=1` (add `DESKHAND_LIVE_FRONT=1` for the states that take the front for some seconds). Needs Accessibility, Screen Recording and `swiftc`; it builds the fixture in `$TMPDIR/deskhand-fixture`.
+
+**Through a daemon:** the matrix was run in-process (`deskhand mcp`). A click, a scroll, `cmd+a` and `list_windows` on the covered fixture were also run through a daemon on its own socket, with the same results.
+
+**Fallback:** with `DESKHAND_PRIVATE_API=off` the fixture behind another app gave the "before" results: every pointer tool and `cmd+a` answered `foreground_required`, nothing was sent, and the rest worked.
+
+**Not run:** a second display (there was none), a window covered only in part as a state of its own (the same path as covered), Safari, TextEdit, Calculator or any other real app, an Electron app, another macOS version.
