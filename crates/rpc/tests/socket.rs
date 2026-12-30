@@ -593,6 +593,7 @@ fn scripted_daemon(path: &Path, connections: usize, hang_up_after_trees: Option<
                 let result = match req["method"].as_str().unwrap() {
                     "session.open" => serde_json::json!({"session": format!("s{n}")}),
                     "act" if req["params"]["action"].to_string().contains("hang up") => break, // no answer: gone
+                    "capability" if req.to_string().contains("hang up") => break,
                     "act" => serde_json::json!({"summary": "ok", "verified": true, "elapsed_ms": 0, "focus_stolen": false}),
                     "tree" => {
                         if hang_up_after_trees.is_some_and(|k| trees >= k) && n == 0 { break; } // no answer: gone
@@ -642,6 +643,29 @@ fn a_read_the_daemon_went_away_under_is_asked_again_and_an_action_is_not() {
     drop(c);
     daemon.join().unwrap();
     let _ = std::fs::remove_file(&path);
+}
+
+/// The daemon may have done it before it went: a second try would open the page, or send the form, twice.
+#[test]
+fn a_capability_that_changes_something_is_never_asked_again() {
+    use deskhand_core::{BrowserOp, Capability};
+    let writes = [
+        Capability::ClipboardWrite { text: "hang up".into() },
+        Capability::Browser { app: "Chrome".into(), op: BrowserOp::OpenTab { url: "https://a.test/hang up".into() } },
+        Capability::Browser { app: "Chrome".into(), op: BrowserOp::UploadFile { id: "0.1".into(), paths: vec!["/hang up".into()] } },
+    ];
+    for (n, w) in writes.iter().enumerate() {
+        let path = std::env::temp_dir().join(format!("dh-once-{}-{n}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let daemon = scripted_daemon(&path, 2, None);
+        let mut c = Client::connect(&path).unwrap();
+        assert_eq!(c.capability(w).unwrap_err(), ErrorCode::Unavailable, "{w:?}");
+        // asked again, it would have used up the only other connection
+        assert!(c.tree("TextEdit").is_ok(), "{w:?}");
+        drop(c);
+        daemon.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 #[test]
