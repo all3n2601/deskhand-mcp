@@ -447,7 +447,7 @@ pub(crate) fn call<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Opti
             match request(b, &a.app, BrowserOp::UploadFile { id, paths: a.paths }) {
                 Ok(CapResult::Done { summary, .. }) => ToolResult::ok(summary),
                 Ok(_) => ToolResult::err("error: unsupported: unexpected answer".into()),
-                Err(e) if e.text.starts_with("error: unsupported") && !e.text.contains("Detail") => ToolResult::err(format!("error: unsupported: {} is not a file input, nor a button next to exactly one: nothing was uploaded. browser_form_snapshot lists the file inputs (kind file); a page that makes one only when its button is pressed needs the person", token(&name))),
+                Err(e) if e.text.starts_with("error: unsupported") && !e.text.contains("Detail") => ToolResult::err(format!("error: unsupported: {} is not a file input of the page itself, nor a button next to exactly one (or this browser cannot be given files: Firefox and Zen have no debugger): nothing was uploaded. browser_form_snapshot lists the file inputs (kind file); a page that makes one only when its button is pressed needs the person", token(&name))),
                 // a refused file or a refused site both say policy_blocked: say which kind this is, without saying which file or why
                 Err(e) if e.text.contains("policy_blocked") => ToolResult::err("error: policy_blocked: the site policy does not allow this tab's address, or a file is refused: uploads are off unless the person started the daemon with --upload-dirs, and each file must be inside one of those folders, an ordinary readable file up to 100 MB, and not a key, credential or history file. Nothing was attached. Do not look for another way to attach it; ask the person".into()),
                 Err(e) if e.text.contains("verify_failed") => ToolResult::err("error: verify_failed: the input did not end up holding exactly those files (the page may have cleared or replaced them): read_tree and inspect before retrying".into()),
@@ -612,7 +612,8 @@ pub(crate) fn call<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Opti
             match request(b, &a.app, op) {
                 Ok(CapResult::Text { text }) => ToolResult::ok(text),
                 Ok(CapResult::PageText { head, challenges, body }) => {
-                    // a challenge's node is named as browser_form_snapshot names it
+                    // a challenge's node is named as browser_form_snapshot names it: by the page as it is now, not by an older read
+                    if challenges.iter().any(|c| c.id.is_some()) { if let Err(c) = view(b, &a.app, false) { return Some(refusal(b, &a.app, c)); } }
                     let refs = b.refs();
                     let named: Vec<ChallengeInfo> = challenges.into_iter().map(|mut c| { c.id = c.id.as_deref().map(|id| refs.name(&a.app, id)); c }).collect();
                     ToolResult::ok(format!("{head}{}{body}", deskhand_core::format_challenges_block(&named, |id| id.to_string())))
@@ -632,7 +633,7 @@ pub(crate) fn call<B: Backend>(b: &mut B, name: &str, arguments: &Value) -> Opti
         }
         "browser_frames" => {
             let a: AppArg = match args(arguments) { Ok(a) => a, Err(e) => return Some(e) };
-            match frame_list(b, &a.app, true) {
+            match frame_list(b, &a.app) {
                 Ok(l) => ToolResult::ok(l.render()),
                 Err(e) => e,
             }
@@ -659,11 +660,13 @@ pub(crate) struct FrameList {
     pub more: bool,
 }
 
-/// The frames of the current tab's page now. With `refresh`, the outline is read again right after, as `form_view` does: the
-/// ids of a frame's node are positions in the page as it is now.
-pub(crate) fn frame_list<B: Backend>(b: &mut B, app: &str, refresh: bool) -> Result<FrameList, ToolResult> {
+/// The frames of the current tab's page now. The outline is read right after, as `form_view` does: the ids of a
+/// frame's node are positions in the page as it is now.
+pub(crate) fn frame_list<B: Backend>(b: &mut B, app: &str) -> Result<FrameList, ToolResult> {
     let l = match request(b, app, BrowserOp::Frames)? {
         CapResult::Frames { page, frames, more } => {
+            // the outline first: the names below are of the elements in it
+            if let Err(c) = view(b, app, false) { return Err(ToolResult::err(why(c, Some(app)))); }
             let refs = b.refs();
             let frames = frames.into_iter().map(|mut f| {
                 // a challenge's own node (inside an entered frame, it is not the frame's) is named as the session names nodes
@@ -674,9 +677,6 @@ pub(crate) fn frame_list<B: Backend>(b: &mut B, app: &str, refresh: bool) -> Res
         }
         _ => return Err(ToolResult::err("error: unsupported: unexpected answer".into())),
     };
-    if refresh {
-        if let Err(c) = view(b, app, false) { return Err(ToolResult::err(why(c, Some(app)))); }
-    }
     Ok(l)
 }
 
