@@ -1,4 +1,4 @@
-export const title = "tabs kept for a lease: a daemon killed or a session ended mid-form leaves the tab and what was typed; the next session takes it over";
+export const title = "tabs kept for a lease: a daemon killed or a session ended mid-form leaves the tab and what was typed; the same agent goes on in it, another one takes it over";
 export const rows = "tab lease";
 export async function run(c) {
   const { assert, check, tool, delay } = c;
@@ -38,31 +38,27 @@ export async function run(c) {
     assert(g.title === "Deskhand", `not in the group: ${JSON.stringify(g)}`);
     assert((await c.inPage(url, `document.getElementById("name").value`)) === "half way", "the typed text is gone");
   });
-  await check("the daemon is back and the extension attaches: the tab is listed as kept from an earlier session, not as yours", async () => {
+  await check("the daemon is back and the extension attaches: the tab is the same agent's again, without being chosen", async () => {
     await c.startDaemon();
     await back();
     const line = await tabLineOf(url);
-    assert(/kept from an earlier session/.test(line) && !/yours/.test(line), line || "the tab is not listed");
+    assert(/yours: you opened it/.test(line) && !/kept from/.test(line), line || "the tab is not listed");
     return line.slice(0, 120);
   });
   let id;
-  await check("a select takes it over: it is the agent's again, the field still holds the text, and a fill continues it", async () => {
-    id = Number(/^tab (\d+)/.exec(await tabLineOf(url))[1]);
-    const r = await tool("browser_select_tab", { tab: id, show: false });
-    assert(!r.error && /yours: you opened it/.test(r.text), r.text);
-    assert(/yours: you opened it/.test(await tabLineOf(url)), "not listed as yours");
+  await check("the field still holds the text, and a fill continues it", async () => {
     const t = (await tool("read_tree")).text;
     assert(/half way/.test(t), "the page agent does not see the text: " + t.slice(0, 300));
     const f = await tool("browser_fill", { id: c.refOf(t, "TextField", "Full name"), text: "finished" });
     assert(!f.error && (await c.inPage(url, `document.getElementById("name").value`)) === "finished", f.text);
   });
-  await check("a session that ends leaves its tab too: the MCP process is killed, the tab stays, and the next one finds it kept", async () => {
+  await check("a session that ends leaves its tab too: the MCP process is killed, the tab stays, and the next one, which is another client, finds it kept and not its own", async () => {
     c.stopMcp();
     await delay(1500);
     assert(await groupOf(url), "the tab was closed with its session");
     await c.startMcp();
     const line = await tabLineOf(url);
-    assert(/kept from an earlier session/.test(line), line || "not listed");
+    assert(/kept from an earlier session/.test(line) && !/yours/.test(line), line || "not listed");
   });
   await check("taken over and closed, it is gone: nothing is left behind for the next scenario", async () => {
     id = Number(/^tab (\d+)/.exec(await tabLineOf(url))[1]);

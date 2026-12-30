@@ -2,7 +2,7 @@
 // native host the browser launches (`deskhand-browser-host`), the daemon (`deskhand daemon --browser-bridge`), and `deskhand mcp` as a
 // stdio MCP client. Nothing of the person's is touched:
 //   - the browser is Chrome for Testing (Playwright's cache, DESKHAND_CHROME, or `playwright install chromium`), never Chrome, Zen or
-//     Firefox, always `--headless=new` (no window, nothing takes the front), with a `--user-data-dir` under the work directory;
+//     Firefox, `--headless=new` (no window, nothing takes the front) unless the run asks for windows (`--headed`, see run.mjs), with a `--user-data-dir` under the work directory;
 //   - the native-messaging manifest is written into that profile's `NativeMessagingHosts` and the host copied into the work directory
 //     (`deskhand browser install --dir --host-dir`), never into a real browser's directory. On Windows a browser reads the registry, not
 //     that directory, so the run writes exactly one key, HKCU\Software\Chromium\NativeMessagingHosts\dev.deskhand.engine (the one
@@ -90,7 +90,7 @@ const shortTmp = () => (isWin ? tmpdir() : tmpdir().length > 40 ? "/tmp" : tmpdi
 
 /**
  * Start the stack. Options: `artifacts` (a directory for logs and screens: it must be one the run owns, see run.mjs), `allowSites` (daemon
- * --allow-sites), `fixtures` (a function (req, res, port, url) -> bool serving a request), `log` (a line logger), `register` (called with the
+ * --allow-sites), `fixtures` (a function (req, res, port, url) -> bool serving a request), `headed` (a browser with windows, started in the background), `browserFlags`, `log` (a line logger), `register` (called with the
  * stack as soon as it exists, so a caller can stop a half-started one on a signal).
  * The upload folder (`S.uploadDir`, with one file in it) lives in the work directory, never in `artifacts`.
  * If anything fails while starting, everything started so far is stopped and the work directory removed before the error is thrown.
@@ -120,7 +120,7 @@ export async function createStack(opts) {
   const uploadDir = join(work, "upload");
   mkdirSync(uploadDir, { recursive: true });
   writeFileSync(join(uploadDir, "resume.txt"), "A plain text résumé used by the browser_upload_file check.\n");
-  const S = { uploadDir, work, profile, sock, bridge, audit, audit_path: audit, home, chrome, deskhand, artifacts, env, extDir, hostDir, cleanups, log };
+  const S = { headed: opts.headed === true, uploadDir, work, profile, sock, bridge, audit, audit_path: audit, home, chrome, deskhand, artifacts, env, extDir, hostDir, cleanups, log };
 
   const logFile = (name) => join(artifacts, name);
   // stop everything, whatever has been started so far (safe to call twice, and while the stack is only half up)
@@ -197,41 +197,74 @@ export async function createStack(opts) {
     cleanups.push(() => S.daemon?.kill("SIGKILL"));
     await S.startDaemon();
 
-    // ---- the browser ----
+    // ---- the browser (can be quit and started again on the same profile: that is a test) ----
     const version = spawnSync(chrome, ["--version"], { encoding: "utf8" }).stdout.trim();
     S.version = version;
     const sandboxOff = process.env.DESKHAND_E2E_NO_SANDBOX === "1" || (platform() === "linux" && (process.env.CI || process.getuid?.() === 0));
     const flags = [
-      "--headless=new", `--user-data-dir=${profile}`, `--load-extension=${extDir}`, `--disable-extensions-except=${extDir}`,
+      ...(S.headed ? [] : ["--headless=new", "--disable-gpu"]), `--user-data-dir=${profile}`, `--load-extension=${extDir}`, `--disable-extensions-except=${extDir}`,
       "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
       "--password-store=basic", "--use-mock-keychain", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1", // nothing but this machine can be reached, whatever a fixture names
-       "--window-size=1280,1024", "--disable-gpu", "--disable-dev-shm-usage", ...(sandboxOff ? ["--no-sandbox"] : []), "about:blank",
+      S.headed ? "--window-size=900,640" : "--window-size=1280,1024", "--disable-dev-shm-usage", ...(sandboxOff ? ["--no-sandbox"] : []), ...(opts.browserFlags ?? []),
     ];
-    writeFileSync(logFile("browser.log"), `${version}\n${chrome} ${flags.join(" ")}\n\n`);
-    const browser = spawn(chrome, flags, { env, stdio: ["ignore", "ignore", "pipe"], detached: !isWin, windowsHide: true });
-    S.browser = browser;
-    cleanups.push(() => { killTree(browser.pid); try { browser.kill("SIGKILL"); } catch {} });
     let browserErr = "";
-    browser.stderr.on("data", (c) => { browserErr += c; appendFileSync(logFile("browser.log"), c); });
-    const wsUrl = await new Promise((res) => {
-      const t = setTimeout(() => res(null), 30_000);
-      const tick = () => { const m = browserErr.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(t); res(m[1]); } else if (browser.exitCode === null) setTimeout(tick, 100); else { clearTimeout(t); res(null); } };
-      tick();
-    });
-    if (!wsUrl) throw new Error("Chrome for Testing did not start:\n" + browserErr.slice(-800));
-    if (process.env.DESKHAND_E2E_FAIL_AFTER_START === "1") throw new Error("DESKHAND_E2E_FAIL_AFTER_START: failing on purpose with the daemon and the browser running");
-
-    // ---- DevTools, at the browser level: to look at the real page and to flip the extension's switch; never to act on the page ----
-    const cdpSocket = new WebSocket(wsUrl);
-    await new Promise((res, rej) => { cdpSocket.onopen = res; cdpSocket.onerror = () => rej(new Error("no DevTools socket")); });
-    let cid = 0; const cwait = new Map();
-    cdpSocket.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && cwait.has(d.id)) { cwait.get(d.id)(d); cwait.delete(d.id); } };
-    cleanups.push(() => { try { cdpSocket.close(); } catch {} });
+    let cdpSocket, cid = 0; const cwait = new Map();
     const cdp = (method, params = {}, sessionId, timeout = 15_000) => new Promise((res) => {
-      const id = ++cid; cwait.set(id, res); cdpSocket.send(JSON.stringify({ id, method, params, sessionId }));
+      const id = ++cid; cwait.set(id, res);
+      try { cdpSocket.send(JSON.stringify({ id, method, params, sessionId })); } catch (e) { cwait.delete(id); return res({ error: { message: String(e) } }); }
       setTimeout(() => { if (cwait.delete(id)) res({ error: { message: `${method} timed out` } }); }, timeout);
     });
     S.cdp = cdp;
+    /** Start the browser on the run's profile. `extra`: more flags or an address (default a blank page). */
+    S.startBrowser = async (extra = ["about:blank"]) => {
+      const args = [...flags, ...extra];
+      appendFileSync(logFile("browser.log"), `${version}\n${chrome} ${args.join(" ")}\n\n`);
+      browserErr = "";
+      let alive;
+      if (S.headed && platform() === "darwin") {
+        // with windows, and without taking the front from whoever is at the machine: LaunchServices starts it in the background (`open -g`)
+        const app = chrome.slice(0, chrome.indexOf(".app/") + 4), errFile = join(work, "browser.stderr");
+        writeFileSync(errFile, "");
+        const keep = Object.entries(env).filter(([k]) => /^(HOME|TMPDIR|TEMP|TMP|XDG_|DESKHAND_)/.test(k)).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
+        const o = spawnSync("open", ["-g", "-n", "-a", app, "--stderr", errFile, ...keep, "--args", ...args], { encoding: "utf8" });
+        if (o.status !== 0) throw new Error("open failed: " + o.stderr);
+        S.browserPid = () => pidsMatching(profile).find((p) => !/--type=|crashpad/.test(spawnSync("ps", ["-o", "command=", "-p", String(p)], { encoding: "utf8" }).stdout)) ?? null;
+        S.killBrowser = () => { for (const p of pidsMatching(profile)) if (p !== S.daemon?.pid) { try { process.kill(p, "SIGKILL"); } catch {} } };
+        const t0 = Date.now();
+        alive = () => Date.now() - t0 < 5_000 || S.browserPid() !== null;
+        const read = setInterval(() => { try { browserErr = readFileSync(errFile, "utf8"); } catch {} }, 100);
+        cleanups.push(() => clearInterval(read));
+      } else {
+        const browser = spawn(chrome, args, { env, stdio: ["ignore", "ignore", "pipe"], detached: !isWin, windowsHide: true });
+        S.browser = browser;
+        S.browserPid = () => (browser.exitCode === null ? browser.pid : null);
+        S.killBrowser = () => { killTree(browser.pid); try { browser.kill("SIGKILL"); } catch {} };
+        browser.stderr.on("data", (c) => { browserErr += c; appendFileSync(logFile("browser.log"), c); });
+        alive = () => browser.exitCode === null;
+      }
+      const wsUrl = await new Promise((res) => {
+        const t = setTimeout(() => res(null), 30_000);
+        const tick = () => { const m = browserErr.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(t); res(m[1]); } else if (alive()) setTimeout(tick, 100); else { clearTimeout(t); res(null); } };
+        tick();
+      });
+      if (!wsUrl) throw new Error("Chrome for Testing did not start:\n" + browserErr.slice(-800));
+      if (process.env.DESKHAND_E2E_FAIL_AFTER_START === "1") throw new Error("DESKHAND_E2E_FAIL_AFTER_START: failing on purpose with the daemon and the browser running");
+      // ---- DevTools, at the browser level: to look at the real page and to flip the extension's switch; never to act on the page ----
+      cdpSocket = new WebSocket(wsUrl);
+      await new Promise((res, rej) => { cdpSocket.onopen = res; cdpSocket.onerror = () => rej(new Error("no DevTools socket")); });
+      cdpSocket.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && cwait.has(d.id)) { cwait.get(d.id)(d); cwait.delete(d.id); } };
+    };
+    cleanups.push(() => S.killBrowser?.());
+    cleanups.push(() => { try { cdpSocket?.close(); } catch {} });
+    /** Quit the browser the way a person does (it saves its session), and wait until it is gone. */
+    S.quitBrowser = async () => {
+      void cdp("Browser.close", {}, undefined, 3_000);
+      for (let i = 0; i < 100 && S.browserPid() !== null; i++) await delay(100);
+      S.killBrowser();
+      await delay(300);
+    };
+    await S.startBrowser();
+
     const targets = async () => (await cdp("Target.getTargets")).result?.targetInfos ?? [];
     /** Run `expression` in the page whose address starts with `urlPrefix` (the newest one); returns its value. */
     S.inPage = async (urlPrefix, expression) => {
@@ -275,6 +308,16 @@ export async function createStack(opts) {
     const idFromKey = (key) => createHash("sha256").update(Buffer.from(key, "base64")).digest().subarray(0, 16).toString("hex").replace(/[0-9a-f]/g, (h) => String.fromCharCode("a".charCodeAt(0) + parseInt(h, 16)));
     S.extensionId = idFromKey(manifest.key);
     const ours = async () => (await targets()).find((t) => t.type === "service_worker" && t.url === `chrome-extension://${S.extensionId}/background.js`);
+    /** Evaluate in the extension's service worker, which sees tabs, groups and windows (a page cannot). Attaching keeps the worker alive, so it lets go at once. */
+    S.worker = async (expression) => {
+      const sw = await ours();
+      if (!sw) throw new Error("no service worker");
+      const { result: { sessionId } } = await cdp("Target.attachToTarget", { targetId: sw.targetId, flatten: true });
+      const v = await cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
+      await cdp("Target.detachFromTarget", { sessionId });
+      if (v.error || v.result?.exceptionDetails) throw new Error("worker eval: " + JSON.stringify(v.error ?? v.result.exceptionDetails.exception?.description ?? v.result.exceptionDetails.text));
+      return v.result?.result?.value;
+    };
     for (let i = 0; i < 100 && !(await ours()); i++) await delay(200);
     if (!(await ours())) throw new Error(`the extension did not load (no service worker for ${S.extensionId}); browser said:\n` + browserErr.slice(-800));
     /**
