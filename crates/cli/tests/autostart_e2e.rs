@@ -105,6 +105,40 @@ fn a_server_that_finds_no_daemon_starts_one_and_the_daemon_outlives_it() {
     assert!(err.contains("already running"), "and says the flags after `--` did not apply: {err}");
 }
 
+/// An agent that ran `deskhand daemon &` itself: the daemon carried the session's mark in its environment and ended with the session.
+#[test]
+fn a_daemon_started_by_hand_carries_nothing_of_the_session_that_started_it() {
+    let h = Home::new();
+    let mut c = bin();
+    c.args(["daemon", "--fake", "--socket"]).arg(&h.sock).arg("--audit").arg(&h.audit)
+        .env("DESKHAND_AUDIT", &h.audit).env("DESKHAND_NO_INDICATOR", "1").env("AGENT_HOST_SESSION", "mark-5150").env("SOME_API_KEY", "key-5150");
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let t0 = std::time::Instant::now();
+    while !doctor_ok(&h.sock) {
+        assert!(t0.elapsed() < std::time::Duration::from_secs(15), "the daemon did not come up");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let pid = child.id().to_string();
+    // what another program reads of it: `ps -E` on a Mac, /proc on Linux
+    let seen = if cfg!(target_os = "macos") {
+        String::from_utf8_lossy(&Command::new("ps").args(["-E", "-ww", "-o", "command=", "-p", &pid]).output().unwrap().stdout).into_owned()
+    } else {
+        String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/environ")).unwrap()).into_owned()
+    };
+    assert!(seen.contains("DESKHAND_NO_INDICATOR"), "its environment can be read, and its own settings are kept: {seen}");
+    assert!(!seen.contains("5150"), "{seen}");
+    // the same process, so whoever started it still has it
+    assert!(child.try_wait().unwrap().is_none());
+    // a server with the same flags still knows it as the daemon it would have started, and so starts it again if it ends
+    let mut m = h.mcp(&[]);
+    assert_eq!(m.handshake(), Some(60));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let r = m.request("tools/call", json!({"name": "list_apps", "arguments": {}})).unwrap();
+    assert_ne!(r["result"]["isError"], json!(true), "{r}");
+    m.finish();
+}
+
 #[test]
 fn servers_that_start_together_start_one_daemon() {
     let h = Home::new();

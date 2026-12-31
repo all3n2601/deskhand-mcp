@@ -2216,14 +2216,33 @@ fn working_with_files(name: &str) -> (Setup, PathBuf, PathBuf) {
 #[test]
 fn a_field_that_does_not_end_up_holding_the_files_is_verify_failed() {
     let (s, ok, _) = uploading("upload-verify");
-    *s.br.upload_reply.lock().unwrap() = Some(json!({"files": [], "cleared": true})); // the page emptied it again
+    *s.br.upload_reply.lock().unwrap() = Some(json!({"files": [], "cleared": true})); // empty, and the page was not seen getting it
+    assert_eq!(upload(&s, &[&ok.join("cv.pdf")]).unwrap_err(), ErrorCode::VerifyFailed);
+    assert_eq!(s.br.cmds("upload").len(), 1, "there is nothing in it to take out");
+    *s.br.upload_reply.lock().unwrap() = Some(json!({"files": [{"name": "other.pdf", "size": 9}]})); // another file
     assert_eq!(upload(&s, &[&ok.join("cv.pdf")]).unwrap_err(), ErrorCode::VerifyFailed);
     let cleared = s.br.cmds("upload");
-    assert_eq!((cleared.len(), cleared[1]["clear"].as_bool(), cleared[1]["files"].as_array().map(Vec::len)), (2, Some(true), Some(0)), "a field that holds the wrong thing is emptied again");
-    *s.br.upload_reply.lock().unwrap() = Some(json!({"files": [{"name": "other.pdf", "size": 9}]})); // another file
+    assert_eq!((cleared.len(), cleared[2]["clear"].as_bool(), cleared[2]["files"].as_array().map(Vec::len)), (3, Some(true), Some(0)), "a field that holds the wrong thing is emptied again");
+    *s.br.upload_reply.lock().unwrap() = Some(json!({"files": [], "cleared": true, "handed": [{"name": "other.pdf", "size": 9}], "shown": true})); // given another file
     assert_eq!(upload(&s, &[&ok.join("cv.pdf")]).unwrap_err(), ErrorCode::VerifyFailed);
     *s.br.upload_reply.lock().unwrap() = Some(json!({"files": [{"name": "cv.pdf", "size": 1}]})); // the right name, not the right file
     assert_eq!(upload(&s, &[&ok.join("cv.pdf")]).unwrap_err(), ErrorCode::VerifyFailed);
+}
+
+/// SmartRecruiters and other upload controls send the file themselves and empty the input. That was called `verify_failed`, for a
+/// résumé the page had taken, and the field was then "cleared": a second change event, which can take the file out again.
+#[test]
+fn a_page_that_takes_the_files_and_empties_the_field_is_not_a_failure() {
+    let (s, ok, _) = uploading("upload-taken");
+    let size = std::fs::metadata(ok.join("cv.pdf")).unwrap().len();
+    for (shown, says) in [(true, "now shows the name"), (false, "does not show the name yet")] {
+        *s.br.upload_reply.lock().unwrap() = Some(json!({"files": [], "cleared": true, "handed": [{"name": "cv.pdf", "size": size}], "shown": shown}));
+        match upload(&s, &[&ok.join("cv.pdf")]).unwrap() {
+            CapResult::Done { summary, verified } => assert!(!verified && summary.contains(says) && summary.contains("cv.pdf"), "{summary}"),
+            o => panic!("{o:?}"),
+        }
+    }
+    assert!(s.br.cmds("upload").iter().all(|c| c["clear"].as_bool() != Some(true)), "nothing is cleared after the page took it");
 }
 
 #[test]

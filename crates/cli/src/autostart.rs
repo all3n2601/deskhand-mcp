@@ -45,6 +45,34 @@ fn daemon_keeps(name: &str) -> bool {
     KEEP.contains(&name) || ["LC_", "XDG_"].iter().chain(OWN_SETTINGS).any(|p| name.starts_with(p))
 }
 
+/// Set across the one `exec` of `leave_the_session`, so that it is done once whatever is in the environment.
+#[cfg(unix)]
+const LEFT: &str = "DESKHAND_LEFT_SESSION";
+
+/// A daemon started by hand (`deskhand daemon &`), in the state one started by `--start-daemon` is in: with nothing of the session it was
+/// started from. An agent that ran the command gave it its session's mark, and the daemon ended, for every session, with that one.
+///
+/// What a process was started with is what others read of it, so taking the variables out here would not do: the program is started again
+/// in its own place (`exec`: the same pid, parent and files, so whoever waits for it or supervises it sees no difference). One that was
+/// not started from a terminal also leaves its process group; with a terminal, Ctrl-C goes on ending it.
+#[cfg(unix)]
+pub fn leave_the_session() {
+    use std::os::unix::process::CommandExt;
+    let again = std::env::var_os(LEFT).is_some();
+    // before any thread is started, and before the settings are read for the `fingerprint`
+    std::env::remove_var(LEFT);
+    if std::fs::File::open("/dev/tty").is_err() {
+        // SAFETY: takes nothing; it fails, and changes nothing, for the leader of a group
+        unsafe { libc::setsid(); }
+    }
+    if again || std::env::vars_os().all(|(k, _)| k.to_str().is_some_and(daemon_keeps)) { return; }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(std::env::args_os().skip(1)).env_clear().envs(std::env::vars_os().filter(|(k, _)| k.to_str().is_some_and(daemon_keeps))).env(LEFT, "1");
+    let e = cmd.exec(); // returns only when it failed
+    eprintln!("note: the daemon keeps the environment of the session that started it ({e}): a program that ends that session may end the daemon too");
+}
+
 /// Flags whose value is not a path. Any other flag's value may be one, and a relative path means another file in another folder.
 const NOT_PATHS: &[&str] = &[
     "--allow", "--deny", "--allow-sites", "--deny-sites", "--ask", "--ask-sites", "--ask-actions", "--approver", "--approval-ttl", "--risky", "--foreground",

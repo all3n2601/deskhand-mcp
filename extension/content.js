@@ -442,7 +442,13 @@
       return [{ role: "AXStaticText", title: "", value: cut(t), children: [] }];
     }
     if (el.nodeType === Node.ELEMENT_NODE && isFrame(el)) return isHidden(el) ? [] : frameNode(el, depth, budget);
-    if (el.nodeType !== Node.ELEMENT_NODE || SKIP.has(el.tagName) || isHidden(el)) return [];
+    if (el.nodeType === Node.ELEMENT_NODE && isHidden(el)) {
+      const title = dropAreaName(el);
+      if (!title) return [];
+      budget.left--;
+      return [{ role: "AXFileInput", title, value: valueOf(el, "AXFileInput"), children: [], el }];
+    }
+    if (el.nodeType !== Node.ELEMENT_NODE || SKIP.has(el.tagName)) return [];
     if ((dropMarked.has(el) && !isEditable(el)) || openOption(el)) { budget.left--; return [{ role: "AXMenuItem", title: dropLabel(el), children: [], el }]; } // an option of a dropdown browser_select_option opened
     const role = roleOf(el);
     if (role && LEAF_ROLES.has(role)) {
@@ -1416,7 +1422,7 @@
 
   function fieldInfo(el, id, role, scopes = new Map()) {
     const tag = el.tagName;
-    const f = { id, key: keyOf(el), name: nameOf(el), kind: "custom" };
+    const f = { id, key: keyOf(el), name: nameOf(el) || (role === "AXFileInput" && dropAreaName(el)) || "", kind: "custom" };
     const native = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (locked(el)) f.editable = false;
     if (dropField(el, f)) return f; // a dropdown the page built: browser_select_option chooses in it by label
@@ -1567,6 +1573,32 @@
     }
     return null;
   }
+  // A file input that is not displayed, inside a box that is and that says it takes files ("Click to upload or drag and drop here"):
+  // what the person sees is the box, and nothing in it is a button, so the input is listed in its place. Its name, or null for any
+  // other hidden input: one with no such words around it, one of several, one beside a button (the button stands for it) or a field.
+  const TAKES_FILES = /\b(click|tap|drag|drop|browse|choose|select)\b.*\b(upload|drop|attach|browse|files?)\b/i;
+  const MAX_AREA_TEXT = 160;
+  function dropAreaName(el) {
+    if (!isFileInput(el) || el.matches(":disabled") || el.getAttribute("aria-hidden") === "true" || (!el.hidden && styleOf(el).display !== "none")) return null;
+    const alone = (p) => p.tagName !== "FORM" && p !== el.ownerDocument.body && !p.shadowRoot && [...p.querySelectorAll("input, select, textarea, button, [role=button]")].every((x) => x === el || x === p);
+    let area = null;
+    let text = "";
+    for (let p = el.parentElement, i = 0; p && i < 6 && alone(p); p = p.parentElement, i++) {
+      const t = clean(p.innerText); // as it is laid out: words of two blocks are two words
+      if (t.length > MAX_AREA_TEXT) break;
+      if (!area && i < 3 && TAKES_FILES.test(t)) area = p;
+      if (area) text = t; // the widest box that is still only this field's: its label is beside the box, not in it
+    }
+    if (!area || buttonLike(area) || isHiddenDeep(area)) return null; // (a button already stands for its input)
+    return cut(nameOf(el) || text);
+  }
+  // how often the page shows each of these names now
+  function mentions(names) {
+    const text = clean(visibleText(document.body ?? document.documentElement));
+    return names.map((n) => text.split(clean(n)).length - 1);
+  }
+  const heldBy = (el) => [...(el.files ?? [])].map((f) => ({ name: f.name, size: f.size }));
+  const TAKEN_WAIT = 2500; // ms an upload control that emptied its input has to show the file's name
   function fileMark(id, count, token) {
     const named = live(id);
     if (!named) return { err: "not_found" };
@@ -1577,8 +1609,13 @@
     if (el.matches(":disabled") || el.hasAttribute("webkitdirectory") || el.hasAttribute("directory")) return { err: "unsupported" }; // a folder picker is another thing
     if (count > 1 && !el.multiple) return { err: "invalid_input" };
     endUpload();
-    const u = { el, token, change: 0, input: 0, on: null };
-    u.on = (e) => { if (e.type === "change") u.change++; else u.input++; };
+    const u = { el, token, change: 0, input: 0, on: null, handed: null, before: null };
+    u.on = (e) => {
+      if (e.type === "change") u.change++; else u.input++;
+      if (u.handed) return;
+      u.handed = heldBy(el); // what the page was given, before its own handler takes it out of the field
+      u.before = mentions(u.handed.map((f) => f.name));
+    };
     el.addEventListener("change", u.on, true);
     el.addEventListener("input", u.on, true);
     upload = u;
@@ -1586,11 +1623,21 @@
   }
   // the element a marked upload is for, to the debugger and only if it holds the token it was given
   const fileTarget = (token) => (upload && upload.token === token && upload.el.isConnected ? upload.el : null);
-  function fileDone() {
+  // An upload control often sends the file itself and empties the input, so an empty field is not a file that did not arrive: the
+  // answer also says what the page was given (`handed`) and whether it shows the names more often than before (`shown`).
+  async function fileDone() {
     const u = endUpload();
     if (!u) return { err: "not_found" };
-    const files = [...(u.el.files ?? [])].map((f) => ({ name: f.name, size: f.size }));
-    return { ok: { files, change: u.change, input: u.input, cleared: files.length === 0 } };
+    const files = heldBy(u.el);
+    const ok = { files, change: u.change, input: u.input, cleared: files.length === 0 };
+    if (ok.cleared && u.handed?.length) {
+      ok.handed = u.handed;
+      const names = u.handed.map((f) => f.name);
+      const listed = () => mentions(names).every((n, i) => n > u.before[i]);
+      const until = Date.now() + TAKEN_WAIT;
+      while (!(ok.shown = listed()) && Date.now() < until) await sleep(150);
+    }
+    return { ok };
   }
 
   // ---- credentials: fields the person fills in themselves ---------------------------------------------------------------------

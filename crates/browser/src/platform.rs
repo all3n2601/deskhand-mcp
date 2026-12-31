@@ -1262,16 +1262,28 @@ fn upload_file(conn: &Conn, session: &str, id: &str, paths: &[String]) -> Result
     if r.get("dialog").and_then(Value::as_bool) == Some(true) {
         return Ok(CapResult::Done { summary: format!("the files were chosen in {id}, then the page opened a dialog: browser_dialog shows it, and the field was not read back"), verified: false });
     }
-    let got: Vec<(String, u64)> = r.get("files").and_then(Value::as_array).map(|a| a.iter().map(|f| (str_of(f, "name"), f.get("size").and_then(Value::as_u64).unwrap_or(u64::MAX))).collect()).unwrap_or_default();
+    let listed_in = |key: &str| -> Vec<(String, u64)> { r.get(key).and_then(Value::as_array).map(|a| a.iter().map(|f| (str_of(f, "name"), f.get("size").and_then(Value::as_u64).unwrap_or(u64::MAX))).collect()).unwrap_or_default() };
+    let got = listed_in("files");
     let changes = r.get("change").and_then(Value::as_u64).unwrap_or(0);
     let cleared = r.get("cleared").and_then(Value::as_bool) == Some(true);
+    let names = want.iter().map(|(n, _)| quote(&pagetext::clean(n))).collect::<Vec<_>>().join(", ");
+    // The page was given exactly these files and then emptied the field itself: an upload control that sends them does that, and so does
+    // a page that refuses them. Neither is told apart for certain here, so it is said, and not called a failure: an agent that takes it
+    // for one attaches the file twice. Nothing is cleared: that would be a second change event, which such a control may take as "remove".
+    if cleared && got.is_empty() && listed_in("handed") == want {
+        let seen = if r.get("shown").and_then(Value::as_bool) == Some(true) {
+            "and now shows the name: it has most likely taken it. Do not upload it again unless the page says it was refused"
+        } else {
+            "and does not show the name yet: it may be uploading it, or have refused it. Read the page before uploading again, or it may be attached twice"
+        };
+        return Ok(CapResult::Done { summary: format!("gave the page {names} through {id}; the page emptied the field itself, as an upload control does, {seen}"), verified: false });
+    }
     // what the field holds is what was chosen (names and sizes), and the page did not empty it again
     if got != want || cleared {
         // what the field holds is not what was judged (the browser read another file, or the page swapped it): take it out again
-        conn.call_quiet(json!({"cmd": "upload", "clear": true, "tab": tab.tab, "el": el, "files": [], "expect_url": tab.url}));
+        if !got.is_empty() { conn.call_quiet(json!({"cmd": "upload", "clear": true, "tab": tab.tab, "el": el, "files": [], "expect_url": tab.url})); }
         return Err(ErrorCode::VerifyFailed);
     }
-    let names = want.iter().map(|(n, _)| quote(&pagetext::clean(n))).collect::<Vec<_>>().join(", ");
     Ok(CapResult::Done { summary: format!("selected {} in {id}: {names}; the field holds them ({changes} change event{}); the page was told and may already be reading or sending them: its own upload or submit control may do that too", if want.len() == 1 { "1 file".to_string() } else { format!("{} files", want.len()) }, if changes == 1 { "" } else { "s" }), verified: true })
 }
 

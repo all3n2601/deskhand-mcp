@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>Upload boxes</title>
+<!-- the two ways real job forms take a file that a plain file input does not show: a box with an input that is not displayed in it (Gem), and
+     a control that sends the file itself and empties its input (SmartRecruiters) -->
+<div><div>Resume *</div><div><div role="presentation" tabindex="0" id="box"><input type="file" id="boxed" tabindex="-1" style="display:none"><p id="says">Click to upload or drag and drop here</p></div></div></div>
+<label>Cover letter <input type="file" id="taking"></label><ul id="list"></ul>
+<label>Transcript <input type="file" id="refusing"></label><p id="why"></p>
+<script>
+  window.got = { boxed: [], taking: [], refusing: 0, emptied: 0 };
+  boxed.addEventListener("change", () => { for (const f of boxed.files) got.boxed.push(f.name); if (boxed.files.length) says.textContent = boxed.files[0].name; });
+  taking.addEventListener("change", () => {
+    if (!taking.files.length) { got.emptied++; list.textContent = ""; return; } // told "no file": the control takes the attachment off
+    const name = taking.files[0].name;
+    got.taking.push(name);
+    taking.value = "";
+    setTimeout(() => { const li = document.createElement("li"); li.textContent = name; list.append(li); }, 500);
+  });
+  refusing.addEventListener("change", () => { if (refusing.files.length) { got.refusing++; refusing.value = ""; why.textContent = "That file type is not accepted"; } });
+</script>

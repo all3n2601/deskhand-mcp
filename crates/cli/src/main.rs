@@ -691,6 +691,8 @@ fn main() -> ExitCode {
     }
 
     if cli.command == Command::Daemon {
+        #[cfg(unix)]
+        autostart::leave_the_session();
         say_why_when_signalled();
         let r = if cli.fake { run_daemon(FakePlatform::new("TextEdit"), &cli) } else { run_daemon(desktop(), &cli) };
         return match r {
