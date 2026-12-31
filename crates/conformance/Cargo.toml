@@ -1,6 +1,6 @@
 [package]
 name = "deskhand-conformance"
-version = "0.13.7"
+version = "0.13.8"
 edition = "2021"
 license = "Apache-2.0"
 description = "Backend-agnostic conformance scenarios for deskhand platform backends (see docs/conformance.md)."

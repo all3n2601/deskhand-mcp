@@ -8,6 +8,8 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+## [0.13.8] - 2026-12-31
+
 - **A daemon started by hand outlives the session too.** An agent that ran `deskhand daemon &` itself gave it its session's marker, and the daemon ended for everyone when that session did. The daemon now starts itself again in place (same pid) without the session's environment, and leaves its process group unless it was started from a terminal.
 - **`browser_upload_file` no longer calls an accepted file a failure.** Upload controls such as SmartRecruiters' take the file and empty the input; that was `verify_failed`, and the field was then cleared once more, which could take the file off again. The answer now says that the page was given the file and whether it shows the name.
 - **Upload boxes with a hidden input are listed.** "Click to upload or drag and drop here" (Gem and others) is a file input in the outline and the form, and `browser_upload_file` takes it.
@@ -429,7 +431,8 @@ First release of Deskhand as its own project: published to npm as [`deskhand-mcp
 - **"Chrome's native host is not connected" while a host was still alive.** Chrome's extension opens one native host per registered name, and the bridge remembered only the newest connection, so dropping it reported no host even if the older one was connected. The bridge now tracks every live host and fails only the calls that were waiting on the one that dropped.
 - **A native host that hung before running.** A host Chrome launched from a binary under `~/Desktop`, `~/Documents` or `~/Downloads` could block in macOS's protected-folder check before `main`. `install-native-host` now copies the binary to `~/Library/Application Support/deskhand/deskhand` and the wrappers run the copy.
 
-[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.7...HEAD
+[Unreleased]: https://github.com/all3n2601/deskhand-mcp/compare/v0.13.8...HEAD
+[0.13.8]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.8
 [0.13.7]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.7
 [0.13.6]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.6
 [0.13.5]: https://github.com/all3n2601/deskhand-mcp/releases/tag/v0.13.5
