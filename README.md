@@ -282,3 +282,7 @@ deskhand is compared with [munim-computer-use](https://github.com/munimtechnolog
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Privacy and terms
+
+deskhand runs on your machine and collects no data. Read the [privacy policy](docs/privacy.md) ([public page](https://all3n2601.github.io/deskhand-mcp/privacy.html)), the [terms of service](docs/terms.md) ([public page](https://all3n2601.github.io/deskhand-mcp/terms.html)) and, for the browser extension, the [extension privacy policy](docs/extension-privacy.md).
