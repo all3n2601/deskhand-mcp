@@ -8,6 +8,10 @@ This repository was `deskhand-mcp`, an accessibility-first MCP server (Swift on 
 
 ## [Unreleased]
 
+- **A daemon started by hand outlives the session too.** An agent that ran `deskhand daemon &` itself gave it its session's marker, and the daemon ended for everyone when that session did. The daemon now starts itself again in place (same pid) without the session's environment, and leaves its process group unless it was started from a terminal.
+- **`browser_upload_file` no longer calls an accepted file a failure.** Upload controls such as SmartRecruiters' take the file and empty the input; that was `verify_failed`, and the field was then cleared once more, which could take the file off again. The answer now says that the page was given the file and whether it shows the name.
+- **Upload boxes with a hidden input are listed.** "Click to upload or drag and drop here" (Gem and others) is a file input in the outline and the form, and `browser_upload_file` takes it.
+
 ## [0.13.7] - 2026-12-30
 
 - **The daemon outlives the session that started it, also in T3 Code.** T3 Code ends a session by killing every process whose *environment* carries the session's marker, so a daemon that inherited it died with the session however it was detached (the fix of 0.13.6 was not enough). The daemon is now started with a short list of variables (home, user, path, language, display, `DESKHAND_*`, `OTEL_*`) and none of the session's. A secret or setting the daemon used to pick up from another variable of the session has to come from a flag or the policy file.

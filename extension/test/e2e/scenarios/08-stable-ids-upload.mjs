@@ -71,4 +71,26 @@ export async function run(c) {
     assert((await state()).uploads.length === 0, "a file was attached");
     return r.text.split("\n")[0].slice(0, 160);
   });
+
+  await c.navigate("/e2e/upload-boxes.html");
+  const boxes = c.url("/e2e/upload-boxes.html"), cv = [join(c.uploadDir, "resume.txt")];
+  const got = async () => JSON.parse(await c.inPage(boxes, "JSON.stringify(got)"));
+  const outline = await read();
+  await check("a box that says it takes files is listed for the input in it that is not displayed, in the outline and the form, and takes a file", async () => {
+    const id = c.found(c.refOf(outline, "FileInput", "Resume * Click to upload or drag and drop here"), "the box");
+    assert(/file "Resume \* Click to upload/.test((await tool("browser_form_snapshot")).text), "not in the form");
+    const r = await tool("browser_upload_file", { id, paths: cv });
+    assert(!r.error && (await got()).boxed.join() === "resume.txt", r.text);
+  });
+  await check("a control that takes the file and empties its input is not a failure, and nothing more is sent to it that would take the file off again", async () => {
+    const r = await tool("browser_upload_file", { id: c.found(c.refOf(outline, "FileInput", "Cover letter"), "Cover letter"), paths: cv });
+    const g = await got();
+    assert(!r.error && /now shows the name/.test(r.text), r.text);
+    assert(g.taking.join() === "resume.txt" && g.emptied === 0 && (await c.inPage(boxes, "list.textContent")) === "resume.txt", JSON.stringify(g));
+    return r.text;
+  });
+  await check("a page that refuses the file is not reported as having taken it", async () => {
+    const r = await tool("browser_upload_file", { id: c.found(c.refOf(outline, "FileInput", "Transcript"), "Transcript"), paths: cv });
+    assert(/does not show the name yet/.test(r.text) && /or have refused it/.test(r.text) && (await got()).refusing === 1, r.text);
+  });
 }

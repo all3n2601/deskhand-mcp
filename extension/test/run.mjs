@@ -627,6 +627,23 @@ await evaluate(`document.getElementById("kpbox").remove(); document.activeElemen
   await new Promise((r) => setTimeout(r, 100));
   d = await run({ cmd: "file_done" });
   check("a page that empties the input again is seen", d.ok?.cleared === true && d.ok.files.length === 0 && d.ok.change >= 1, JSON.stringify(d));
+  check("and what it was given is said, with no name shown on the page", JSON.stringify(d.ok?.handed) === JSON.stringify([{ name: "cv.pdf", size: 9 }]) && d.ok.shown === false, JSON.stringify(d));
+  // an upload control that sends the file itself: empties its input, and lists the name a moment later
+  await evaluate(`document.getElementById("up5").addEventListener("change", (e) => { setTimeout(() => document.getElementById("up").insertAdjacentHTML("beforeend", "<p>cv.pdf</p>"), 400); }); true`);
+  for (const again of [false, true]) { // the second time the name is there already: only one more of it counts
+    await marked("Clearing upload");
+    await setFiles([join(dir, "cv.pdf")]);
+    d = await run({ cmd: "file_done" });
+    check(`a page that takes the file and lists it says so${again ? ", again" : ""}`, d.ok?.cleared === true && d.ok.shown === true && d.ok.handed?.length === 1, JSON.stringify(d));
+  }
+  // the box react-dropzone and others draw: the input in it is not displayed, and the box is no button
+  await evaluate(`document.getElementById("up").insertAdjacentHTML("beforeend", '<div id="dz"><div>Resume *</div><div><div role="presentation" tabindex="0"><input id="dz1" type="file" tabindex="-1" style="display:none"><p>Click to upload or drag and drop here</p></div></div></div><div><input type="file" style="display:none"><p>Our upload policy</p></div><div style="display:none"><div><input type="file" style="display:none"><p>Drop files here</p></div></div>'); true`);
+  const s4 = (await run({ cmd: "snapshot" })).ok;
+  const boxes = all(s4).filter((x) => x.role === "AXFileInput" && !/ upload$/.test(x.title ?? ""));
+  check("the hidden input of a box that says it takes files is listed, by the box's words and its label, and no other hidden one is", boxes.filter((x) => x.title !== "Resume").length === 1 && boxes.some((x) => x.title === "Resume * Click to upload or drag and drop here"), JSON.stringify(boxes));
+  const box = boxes.find((x) => /Click to upload/.test(x.title));
+  check("the form lists it too", (await run({ cmd: "form" })).ok.fields.some((f) => f.kind === "file" && f.name === box?.title), "not in the form");
+  check("and it takes a file", !!box && (await run({ cmd: "file_mark", el: box.id, count: 1, token })).ok?.multiple === false && await setFiles([join(dir, "cv.pdf")]) && (await run({ cmd: "file_done" })).ok?.files[0]?.name === "cv.pdf");
   await marked("Single upload");
   await marked("Multi upload");
   check("a second mark replaces the first one", !!(await target()) && (await evaluate(`__deskhand.fileTarget(${JSON.stringify(token)}) === document.getElementById("up2")`)) === true);
